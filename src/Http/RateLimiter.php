@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\DB;
  * - Minute window (kind `m`): the current UTC minute, `rate.per_minute`.
  * - Day window (kind `d`): the current day in the organization's time zone, `rate.per_day`.
  *   A health check is counted but never refused by it.
+ * - Pause (kind `p`, `window_start` = its end): a code 44 whose Retry-After reaches past the
+ *   current minute. Every request, health checks too, waits until the latest pause ends.
  */
 final class RateLimiter
 {
@@ -23,6 +25,10 @@ final class RateLimiter
     public const FORMAT = 'Y-m-d H:i:s';
     public const MINUTE = 'm';
     public const DAY = 'd';
+    public const PAUSE = 'p';
+
+    /** Throttle rows of Z02's interim store; no longer written, purged once they pass. */
+    private const LEGACY_THROTTLE = 't';
 
     /** Old windows are deleted when a new one opens; two days covers any time zone. */
     private const KEEP_SECONDS = 172800;
@@ -36,6 +42,15 @@ final class RateLimiter
     {
         $org = $config->organizationId;
         $minute = $this->minuteStart();
+        $paused = $this->db()->table(self::TABLE)->where('organization_id', $org)->where('window_kind', self::PAUSE)
+            ->where('window_start', '>', $this->now())->max('window_start');
+
+        if ($paused !== null) {
+            $until = new \DateTimeImmutable((string) $paused, new \DateTimeZone('UTC'));
+
+            throw new RateLimitException(RateLimitException::SCOPE_MINUTE, $until, 'local',
+                'Zoho asked to wait until ' . $until->format(DATE_ATOM) . ' (per-minute limit).', ['organization_id' => $org]);
+        }
 
         if (!$this->take($org, self::MINUTE, $minute, $config->perMinute)) {
             throw new RateLimitException(RateLimitException::SCOPE_MINUTE, $this->times->nextMinute(), 'local',
@@ -58,14 +73,23 @@ final class RateLimiter
         }
     }
 
-    /** Zoho answered code 44: no process sends to this organization again this minute. */
-    public function exhaustMinute(ZohoClientConfig $config): void
+    /**
+     * Zoho answered code 44: no process sends to this organization again this minute, nor before
+     * `$until` (its Retry-After) when that is later.
+     */
+    public function exhaustMinute(ZohoClientConfig $config, ?\DateTimeImmutable $until = null): void
     {
         $minute = $this->minuteStart();
         $this->open($config->organizationId, self::MINUTE, $minute);
         $this->db()->table(self::TABLE)->where($this->key($config->organizationId, self::MINUTE, $minute))
             ->where('used', '<', $config->perMinute)
             ->update(['used' => $config->perMinute, 'updated_at' => $this->now()]);
+
+        $end = $until?->setTimezone(new \DateTimeZone('UTC'))->format(self::FORMAT);
+
+        if ($end !== null && $end > (new \DateTimeImmutable($minute, new \DateTimeZone('UTC')))->modify('+1 minute')->format(self::FORMAT)) {
+            $this->db()->table(self::TABLE)->insertOrIgnore($this->key($config->organizationId, self::PAUSE, $end) + ['used' => 0, 'updated_at' => $this->now()]);
+        }
     }
 
     /** @return array{minute: int, day: int, per_minute: int, per_day: int} for the UI */
@@ -100,7 +124,7 @@ final class RateLimiter
                 ->where(function ($q) use ($now) {
                     $q->where(fn ($w) => $w->whereIn('window_kind', [self::MINUTE, self::DAY])
                         ->where('window_start', '<', $now->modify('-' . self::KEEP_SECONDS . ' seconds')->format(self::FORMAT)))
-                        ->orWhere(fn ($w) => $w->where('window_kind', RateWindowThrottleStore::KIND)->where('window_start', '<', $now->format(self::FORMAT)));
+                        ->orWhere(fn ($w) => $w->whereIn('window_kind', [self::LEGACY_THROTTLE, self::PAUSE])->where('window_start', '<', $now->format(self::FORMAT)));
                 })
                 ->delete();
         }

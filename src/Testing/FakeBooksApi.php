@@ -6,7 +6,8 @@ namespace Elcreator\aZoho\Testing;
 
 /**
  * Zoho Books v3 resources needed by Gate A: organizations, contacts, items, invoices,
- * customer payments, credit notes (apply and refund) and settings (taxes, currencies).
+ * customer payments, credit notes (apply and refund), settings (taxes, currencies, tax
+ * exemptions), the chart of accounts and invoice templates.
  *
  * Stateful: invoices start as `draft`, `status/sent` finalizes them, payments and credits
  * lower the balance and move the status to `partially_paid` / `paid`, void is refused once
@@ -24,6 +25,7 @@ final class FakeBooksApi
         'invoices' => 'invoices',
         'customerpayments' => 'customerpayments',
         'creditnotes' => 'creditnotes',
+        'chartofaccounts' => 'accountants',
     ];
 
     private const EPSILON = 0.00001;
@@ -77,6 +79,7 @@ final class FakeBooksApi
 
             return match ($resource) {
                 'settings' => $this->settings($method, $segments),
+                'chartofaccounts' => $this->chartOfAccounts($method, $segments, $query),
                 'contacts' => $this->contacts($method, $segments, $query, $body),
                 'items' => $this->items($method, $segments, $query, $body),
                 'invoices' => $this->invoices($method, $segments, $query, $body),
@@ -148,6 +151,15 @@ final class FakeBooksApi
     {
         $collection = $segments[1] ?? '';
 
+        if ($method === 'GET' && $collection === 'taxexemptions' && count($segments) === 2) {
+            // Tax exemptions exist in the US edition only (verified); the refusal's shape is to verify.
+            if (($this->org()['organization']['country_code'] ?? '') !== 'US') {
+                return self::error(400, FakeErrors::EDITION, 'This feature is not available for your organization.');
+            }
+
+            return self::ok(['tax_exemptions' => array_values($this->org()['tax_exemptions'] ?? [])]);
+        }
+
         if ($method !== 'GET' || !in_array($collection, ['taxes', 'currencies'], true) || count($segments) > 3) {
             return self::invalidUrl();
         }
@@ -161,6 +173,15 @@ final class FakeBooksApi
         }
 
         return self::ok([$collection => array_values($records)]);
+    }
+
+    private function chartOfAccounts(string $method, array $segments, array $query): FakeResponse
+    {
+        if ($method !== 'GET' || count($segments) > 1) {
+            return self::invalidUrl();
+        }
+
+        return $this->page(array_values($this->org()['accounts'] ?? []), $query, 'chartofaccounts', 'Chart of Accounts');
     }
 
     // ---- Contacts -----------------------------------------------------------------------
@@ -315,6 +336,10 @@ final class FakeBooksApi
     {
         $org = &$this->org();
         $id = $segments[1] ?? null;
+
+        if ($id === 'templates') {
+            return $method === 'GET' && count($segments) === 2 ? self::ok(['templates' => array_values($org['templates'] ?? [])]) : self::invalidUrl();
+        }
 
         if ($id === null) {
             return match ($method) {
@@ -754,6 +779,8 @@ final class FakeBooksApi
     {
         $org = $this->org();
         $applications = [];
+        // Running total per invoice: several rows for one invoice share its balance.
+        $applied = [];
 
         foreach (is_array($rows) ? $rows : [] as $row) {
             $invoice = $org['invoices'][(string) ($row['invoice_id'] ?? '')] ?? throw self::invalid('invoice_id');
@@ -767,10 +794,13 @@ final class FakeBooksApi
             }
 
             $amount = round((float) ($row['amount_applied'] ?? 0), 2);
+            $total = round(($applied[$invoice['invoice_id']] ?? 0.0) + $amount, 2);
 
-            if ($amount <= 0 || $amount > $invoice['balance'] + self::EPSILON) {
+            if ($amount <= 0 || $total > $invoice['balance'] + self::EPSILON) {
                 throw self::invalid('amount_applied');
             }
+
+            $applied[$invoice['invoice_id']] = $total;
 
             $applications[] = ['invoice_id' => $invoice['invoice_id'], 'invoice_number' => $invoice['invoice_number'], 'amount_applied' => $amount];
         }
@@ -857,7 +887,10 @@ final class FakeBooksApi
         return ['lines' => $lines, 'taxes' => array_values($taxes), 'sub_total' => round($subTotal, 2), 'tax_total' => round($taxTotal, 2)];
     }
 
-    /** Auto number, or the caller's with `ignore_auto_number_generation=true`; unique per org. */
+    /**
+     * Auto number, or the caller's with `ignore_auto_number_generation=true`; unique per org. An
+     * auto number a manual document already took is refused and the series does not advance (to verify).
+     */
     private function documentNumber(string $collection, string $field, string $counter, string $format, array $body, array $query, ?array $existing, ?string $id): string
     {
         $org = &$this->org();
@@ -874,13 +907,17 @@ final class FakeBooksApi
         }
 
         if (!$manual) {
-            return sprintf($format, ++$org['numbers'][$counter]);
+            $number = sprintf($format, $org['numbers'][$counter] + 1);
         }
 
         foreach ($org[$collection] as $otherId => $other) {
             if ((string) $otherId !== $id && $other[$field] === $number) {
                 throw self::fail(400, FakeErrors::DUPLICATE_NUMBER, 'This number has already been used.');
             }
+        }
+
+        if (!$manual) {
+            $org['numbers'][$counter]++;
         }
 
         return $number;

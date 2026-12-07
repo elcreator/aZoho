@@ -2,6 +2,11 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Security\Crypt;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
@@ -48,14 +53,46 @@ function azohoBoot(bool $migrate = true): Container
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     AzohoTestCore::$config = [];
+    $container->instance(Crypt::class, new Crypt(Crypt::generateKey()));
+    $container->singleton(ConnectionRepository::class);
+    Carbon::setTestNow();
+    $GLOBALS['azohoConnectionId'] = null;
 
     if ($migrate) {
         foreach ([...azohoMigrations('aFina'), ...azohoMigrations()] as $file) {
             (require $file)->up();
         }
+
+        $GLOBALS['azohoConnectionId'] = azohoConnection()->id();
     }
 
     return $container;
+}
+
+function azohoConnections(): ConnectionRepository
+{
+    return Container::getInstance()->make(ConnectionRepository::class);
+}
+
+/**
+ * A kernel connection with provider zoho, for the seeded EU organization unless `$settings`
+ * says otherwise. `$credentials` are stored encrypted when given.
+ */
+function azohoConnection(string $key = 'shop-eu', array $settings = [], string $status = 'active', ?array $credentials = null): Connection
+{
+    $connection = azohoConnections()->upsert(new ConnectionChange('zoho', 'accounting', '', $key, $status, $settings + [
+        'key' => $key,
+        'label' => 'Test shop',
+        'services' => ['books'],
+        'data_centre' => 'eu',
+        'organization_id' => FakeZohoBooks::ORGANIZATION_ID,
+    ]));
+
+    if ($credentials !== null) {
+        $connection = azohoConnections()->replaceCredentials($connection->id(), $connection->credentialsRevision(), $credentials);
+    }
+
+    return $connection;
 }
 
 /** A client factory whose Zoho hosts are served by `$fake`; any other request fails the test. */
@@ -136,7 +173,7 @@ function azohoRemoveTree(string $path): void
 /** Client config for the seeded EU organization; `$connection` overrides the connection settings. */
 function azohoClientConfig(array $connection = [], array $package = []): \Elcreator\aZoho\Http\ZohoClientConfig
 {
-    return \Elcreator\aZoho\Http\ZohoClientConfig::fromArray('00000000-0000-4000-8000-000000000001', $connection + [
+    return \Elcreator\aZoho\Http\ZohoClientConfig::fromArray($GLOBALS['azohoConnectionId'] ?? '00000000-0000-4000-8000-000000000001', $connection + [
         'data_centre' => 'eu',
         'organization_id' => FakeZohoBooks::ORGANIZATION_ID,
     ], $package);
@@ -161,7 +198,7 @@ function azohoClient(
         'config' => $config ?? azohoClientConfig(),
         'tokens' => $tokens ?? \Elcreator\aZoho\Testing\FakeAccessTokens::fromFake($http, $fake),
         'http' => $http,
-        'throttle' => new \Elcreator\aZoho\Http\RateWindowThrottleStore($clock),
+        'throttle' => new \Elcreator\aZoho\Http\KernelThrottleStore(azohoConnections(), $clock),
         'clock' => $clock,
         'times' => $times,
         'limiter' => new \Elcreator\aZoho\Http\RateLimiter($times),
@@ -192,4 +229,70 @@ function azohoCatch(callable $call): \Throwable
     }
 
     throw new \RuntimeException('Expected an exception, none was thrown.');
+}
+
+/** The package defaults, as merged under `cms.settings.aZoho`. */
+function azohoPackage(array $override = []): array
+{
+    return array_replace_recursive(require azohoPath('config/aZoho.php'), $override);
+}
+
+/**
+ * The OAuth and organization services on the fake, its clock and the suite's database, bound
+ * in the container as the provider would bind them.
+ *
+ * @return array{clients: \Elcreator\aZoho\Http\ZohoClientFactory, oauth: \Elcreator\aZoho\OAuth\OAuthService, organizations: \Elcreator\aZoho\Organization\OrganizationService, connections: \Elcreator\aZoho\Connections\ZohoConnections, logger: \Psr\Log\AbstractLogger}
+ */
+function azohoServices(FakeZohoBooks $fake, Factory $http, array $package = []): array
+{
+    $app = Container::getInstance();
+    $clock = new \Elcreator\aZoho\Support\Clock(fn () => $fake->now());
+    $logger = azohoLogger();
+    $connections = new \Elcreator\aZoho\Connections\ZohoConnections(azohoConnections());
+    $throttle = new \Elcreator\aZoho\Http\KernelThrottleStore(azohoConnections(), $clock);
+    $clients = new \Elcreator\aZoho\Http\ZohoClientFactory(azohoConnections(), $http, $throttle, azohoPackage($package), $clock, $logger);
+    $urls = new \Elcreator\aZoho\Support\SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/');
+    $oauth = new \Elcreator\aZoho\OAuth\OAuthService($connections, $clients, new \Elcreator\aZoho\OAuth\OAuthStates($clock), $urls, $logger);
+    $organizations = new \Elcreator\aZoho\Organization\OrganizationService($connections, $clients);
+
+    $app->instance(\Elcreator\aZoho\Connections\ZohoConnections::class, $connections);
+    $app->instance(\Elcreator\aZoho\Http\ThrottleStore::class, $throttle);
+    $app->instance(\Elcreator\aZoho\Http\ZohoClientFactory::class, $clients);
+    $app->instance(\Elcreator\aZoho\Support\SiteUrls::class, $urls);
+    $app->instance(\Elcreator\aZoho\OAuth\OAuthService::class, $oauth);
+    $app->instance(\Elcreator\aZoho\Organization\OrganizationService::class, $organizations);
+
+    return ['clients' => $clients, 'oauth' => $oauth, 'organizations' => $organizations, 'connections' => $connections, 'logger' => $logger];
+}
+
+/** A pending connection holding the fake's OAuth client, without organization. */
+function azohoPendingConnection(string $key = 'shop-new', string $dc = 'eu', array $credentials = []): Connection
+{
+    return azohoConnection($key, ['data_centre' => $dc, 'organization_id' => null], 'pending_auth', $credentials + [
+        'client_type' => 'server',
+        'client_id' => FakeZohoBooks::CLIENT_ID,
+        'client_secret' => FakeZohoBooks::CLIENT_SECRET,
+    ]);
+}
+
+/** Follows the fake's consent screen for an authorize URL and returns the callback query. */
+function azohoConsent(Factory $http, string $authorizeUrl): array
+{
+    $location = (string) $http->withoutRedirecting()->get($authorizeUrl)->header('Location');
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+
+    return $query;
+}
+
+/** Records string events fired on a fresh dispatcher; returns the list it fills. */
+function &azohoEvents(string $event): array
+{
+    $fired = [];
+    $events = new Dispatcher(Container::getInstance());
+    $events->listen($event, function (array $payload) use (&$fired) {
+        $fired[] = $payload;
+    });
+    Container::getInstance()->instance('events', $events);
+
+    return $fired;
 }

@@ -31,4 +31,5 @@ final class FakeErrors
     public const DUPLICATE_NAME = 3062;
     public const INVALID_STATE = 1015;
     public const ORGANIZATION = 6041;
+    public const EDITION = 1004;
 }

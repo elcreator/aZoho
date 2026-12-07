@@ -5,6 +5,7 @@
 namespace Elcreator\aZoho\Http;
 
 use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\RateLimitException;
@@ -30,7 +31,8 @@ use Psr\Log\NullLogger;
  * - Every request takes a slot from the shared RateLimiter first. While the connection is
  *   throttled (daily budget, code 45) nothing but a health check is sent.
  * - No other retries happen here: the delivery or job that called decides, from the exception
- *   (see OutcomeMapper). A write whose answer was lost is never sent again (InDoubtException).
+ *   (see OutcomeMapper). A write whose answer was lost, or that got a 5xx, is never sent again
+ *   (InDoubtException).
  * - One log line per request, without query string, body or token.
  */
 final class ZohoHttpClient
@@ -41,8 +43,6 @@ final class ZohoHttpClient
 
     private readonly RateLimiter $limiter;
 
-    private readonly ThrottleStore $throttle;
-
     private readonly ZohoErrorMap $errors;
 
     private readonly LoggerInterface $logger;
@@ -51,7 +51,7 @@ final class ZohoHttpClient
         private readonly ZohoClientConfig $config,
         private readonly AccessTokenProvider $tokens,
         private readonly Factory $http,
-        ?ThrottleStore $throttle = null,
+        private readonly ThrottleStore $throttle,
         ?LoggerInterface $logger = null,
         ?Clock $clock = null,
         ?RetryTimes $times = null,
@@ -61,7 +61,6 @@ final class ZohoHttpClient
         $this->clock = $clock ?? new Clock();
         $this->times = $times ?? new RetryTimes($this->clock);
         $this->limiter = $limiter ?? new RateLimiter($this->times);
-        $this->throttle = $throttle ?? new RateWindowThrottleStore($this->clock);
         $this->errors = $errors ?? new ZohoErrorMap();
         $this->logger = $logger ?? new NullLogger();
     }
@@ -116,7 +115,14 @@ final class ZohoHttpClient
         $status = null;
 
         try {
-            $this->admit($health);
+            if ($this->config->accountLevel) {
+                // Listing the login's organizations, once while connecting: no organization budget to count it against yet.
+                if ($method !== 'GET' || $health || preg_match('~^/organizations(/[A-Za-z0-9]{1,32})?$~', $path) !== 1) {
+                    throw new ConfigurationException(ConfigurationException::ORGANIZATION, 'The connection has no Zoho organization selected yet.', ['connection_id' => $this->config->connectionId]);
+                }
+            } else {
+                $this->admit($health);
+            }
 
             if (!str_starts_with($path, '/organizations')) {
                 $query = array_merge($query, ['organization_id' => $this->config->organizationId]);
@@ -125,7 +131,10 @@ final class ZohoHttpClient
             $response = $this->transmit($method, $path, $query, $json, $this->tokens->accessToken());
 
             if ($response->status() === 401) {
-                $this->admit($health);
+                if (!$this->config->accountLevel) {
+                    $this->admit($health);
+                }
+
                 $response = $this->transmit($method, $path, $query, $json, $this->tokens->accessToken(true));
             }
 
@@ -232,11 +241,11 @@ final class ZohoHttpClient
             return new ZohoResponse($status, $data, (int) ((hrtime(true) - $started) / 1_000_000), $requestId);
         }
 
-        throw $this->failure($response, is_array($data) ? $data : []);
+        throw $this->failure($method, $response, is_array($data) ? $data : []);
     }
 
     /** @param array<array-key, mixed> $envelope Zoho's `{"code": …, "message": …}`, when there is one */
-    private function failure(Response $response, array $envelope): AZohoException
+    private function failure(string $method, Response $response, array $envelope): AZohoException
     {
         $status = $response->status();
         $code = isset($envelope['code']) && is_numeric($envelope['code']) ? (int) $envelope['code'] : null;
@@ -246,7 +255,7 @@ final class ZohoHttpClient
             'http_status' => $status,
             'zoho_code' => $code,
             'zoho_message' => $zohoMessage !== '' ? $zohoMessage : null,
-            'organization_id' => $this->config->organizationId,
+            'organization_id' => $this->config->organizationId ?: null,
         ], static fn ($v) => $v !== null);
         $detail = "HTTP {$status}" . ($code !== null ? ", Zoho code {$code}" : '') . ($zohoMessage !== '' ? ": {$zohoMessage}" : '');
         $retryAfter = $this->times->retryAfter($response->header('Retry-After'));
@@ -259,6 +268,8 @@ final class ZohoHttpClient
             $status === 401 || $kind === ZohoErrorMap::AUTH => new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, "Zoho refused the access token. {$detail}.", $context),
             $kind === ZohoErrorMap::VALIDATION => new ValidationException(ValidationException::ZOHO, "Zoho refused the data ({$detail}).", $context),
             $kind === ZohoErrorMap::POLICY => new PolicyException(PolicyException::ZOHO, "Zoho refused the change ({$detail}).", $context),
+            // A gateway may answer 5xx after Zoho applied the write (§21.3): never a plain re-send.
+            $status >= 500 && $method !== 'GET' => new InDoubtException("Zoho failed during the write ({$detail}); it may have been applied.", $status, $context, $retryAfter),
             $status >= 500 => new TransientException(TransientException::SERVER, "Zoho failed ({$detail}).", $status, $retryAfter, $context),
             default => new TransientException(TransientException::UNKNOWN, "Zoho answered with an error aZoho does not know ({$detail}).", $status, $retryAfter, $context),
         };
@@ -271,7 +282,10 @@ final class ZohoHttpClient
 
         if ($kind === ZohoErrorMap::RATE_DAY) {
             $until = $retryAfter ?? $this->times->nextMidnight($config->timeZone);
-            $this->throttle->throttle($config->connectionId, $config->organizationId, $until, 'Zoho code 45');
+
+            if (!$config->accountLevel) {
+                $this->throttle->throttle($config->connectionId, $config->organizationId, $until, 'Zoho code 45');
+            }
 
             return new RateLimitException(RateLimitException::SCOPE_DAY, $until, 'zoho', "Zoho's daily API limit is reached ({$detail}).", $context);
         }
@@ -281,7 +295,9 @@ final class ZohoHttpClient
                 "Too many concurrent Zoho requests ({$detail}).", $context);
         }
 
-        $this->limiter->exhaustMinute($config);
+        if (!$config->accountLevel) {
+            $this->limiter->exhaustMinute($config, $retryAfter);
+        }
 
         return new RateLimitException(RateLimitException::SCOPE_MINUTE, $retryAfter ?? $this->times->nextMinute(), 'zoho',
             "Zoho's per-minute API limit is reached ({$detail}).", $context);
@@ -298,7 +314,7 @@ final class ZohoHttpClient
             'path' => Redactor::url($path),
             'status' => $status,
             'duration_ms' => (int) ((hrtime(true) - $started) / 1_000_000),
-            'organization_id' => $this->config->organizationId,
+            'organization_id' => $this->config->organizationId ?: null,
             'connection_id' => $this->config->connectionId,
             'request_id' => $requestId,
             'health' => $health ?: null,

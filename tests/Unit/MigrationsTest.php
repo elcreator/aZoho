@@ -151,3 +151,40 @@ it('runs the full kernel plus aZoho migration set on SQLite, without core permis
         ->and(Schema::hasTable('azoho_documents'))->toBeTrue()
         ->and(Schema::hasTable('permissions'))->toBeFalse();
 });
+
+it('keeps one organization claim per data centre and organization, re-runnably', function () {
+    $claims = require azohoPath('database/migrations/2026_12_07_100004_create_azoho_organization_claims.php');
+    $claims->up();
+    $claims->up();
+    $row = ['data_centre' => 'eu', 'organization_id' => '20000000001', 'connection_id' => '0b7c5d2e-1f3a-4c5b-9d6e-7f8091a2b3c4', 'claimed_at' => '2026-12-07 10:00:00'];
+    DB::table('azoho_organization_claims')->insert($row);
+
+    expect(fn () => DB::table('azoho_organization_claims')->insert(['connection_id' => 'another'] + $row))->toThrow(QueryException::class)
+        ->and(fn () => DB::table('azoho_organization_claims')->insert(['data_centre' => 'com'] + $row))->not->toThrow(QueryException::class)
+        ->and(azohoIndexes('azoho_organization_claims'))->toBe(['azoho_organization_claims_connection']);
+
+    $claims->down();
+
+    expect(Schema::hasTable('azoho_organization_claims'))->toBeFalse();
+});
+
+it('keys OAuth states by the kernel connection uuid', function () {
+    ($this->tables)()->up();
+    $uuid = require azohoPath('database/migrations/2026_12_07_100003_oauth_states_connection_uuid.php');
+    $uuid->up();
+    $uuid->up();
+
+    DB::table('azoho_oauth_states')->insert([
+        'state_hash' => str_repeat('a', 64), 'connection_id' => '0b7c5d2e-1f3a-4c5b-9d6e-7f8091a2b3c4', 'user_id' => 1,
+        'data_centre' => 'eu', 'redirect_uri' => 'https://shop.example.test/azoho/oauth/callback',
+        'expires_at' => '2026-12-07 10:10:00', 'created_at' => '2026-12-07 10:00:00',
+    ]);
+
+    expect(Schema::getColumnType('azoho_oauth_states', 'connection_id'))->toBe('varchar')
+        ->and(DB::table('azoho_oauth_states')->value('connection_id'))->toBe('0b7c5d2e-1f3a-4c5b-9d6e-7f8091a2b3c4')
+        ->and(azohoIndexes('azoho_oauth_states'))->toEqualCanonicalizing(['azoho_oauth_states_hash', 'azoho_oauth_states_expiry']);
+
+    $uuid->down();
+
+    expect(Schema::getColumnType('azoho_oauth_states', 'connection_id'))->toBe('integer');
+});

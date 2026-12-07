@@ -43,11 +43,17 @@ once a trial organization exists.
 | Token response `access_token, refresh_token, api_domain, token_type, expires_in=3600` | verified | |
 | Refresh returns no new refresh token | verified | |
 | `POST /oauth/v2/token/revoke?token=` | verified | Revokes the refresh token and every access token minted from it |
+| The revoke token accepted in the form body instead of the query string | to verify | The fake reads both. aZoho sends it in the body so no URL carries it |
 | Error strings `invalid_code`, `invalid_client`, `invalid_redirect_uri`, `unsupported_grant_type` | to verify | |
+| The error for a revoked or unknown refresh token: `invalid_code` or `invalid_grant` | to verify | `invalid_code` by default, `$refusedRefreshError` switches it. aZoho treats both, and `invalid_client`, as "reconnect needed" |
+| Token responses list the granted scopes in `scope` | to verify | Only with `$echoScope = true`. aZoho checks the scopes when the field is there and assumes the requested ones otherwise |
+| Self-client codes are exchanged without `redirect_uri` | to verify | aZoho sends none for a self-client code |
 | Token errors come with HTTP 200 and an `error` field | to verify | |
 | Refresh rate limit (believed 10 tokens per refresh token per 10 minutes) and its answer | to verify | 400 `{"error":"Access Denied","error_description":…}`; the limit is `$refreshLimit` |
 | Revoke response body | to verify | `{"status":"success"}`, also for an unknown token |
-| PKCE support | to verify | Not implemented |
+| Revoking a refresh token revokes that grant only, not the other grants of the login | to verify | aZoho revokes a new grant it refuses on reconnect and relies on the stored grant staying valid |
+| PKCE support | to verify | Not implemented. aZoho does not send `code_challenge` (`oauth.use_pkce = auto` stays off until verified) |
+| `accounts-server` in the callback has no path, port or query | to verify | aZoho refuses anything but `https://{allowlisted host}` |
 
 ## Books API: common
 
@@ -80,7 +86,8 @@ once a trial organization exists.
 ## HTTP client (`src/Http/ZohoHttpClient.php`)
 
 The client maps only the verified error codes (44, 45, 1070, see `src/Http/ZohoErrorMap.php`). Every other answer is
-classified by HTTP status: 401 is an auth failure (after one token refresh), 5xx is transient, and any other error
+classified by HTTP status: 401 is an auth failure (after one token refresh), 5xx is transient for a read and in doubt
+for a write (a gateway may answer 5xx after Zoho applied it), and any other error
 code, known or not, is transient until it is verified and added to the map with its kind. The codes the fake answers
 with (57, 4, 5, 1002, 1001, 3062, 1015, 6041) are therefore not relied on.
 
@@ -96,12 +103,17 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | `GET /settings/taxes` | verified | Seeded per organization |
 | `GET /settings/taxes/{id}` | to verify | |
 | `GET /settings/currencies[/{id}]` | to verify (endpoint) | Seeded per organization |
+| `GET /chartofaccounts` under scope `ZohoBooks.accountants.READ`; `account_type` values `bank`, `cash`, `income`, `other_current_liability` | to verify | Synthetic accounts for every organization, one `expense` account to prove the filter |
+| `GET /invoices/templates` with `templates[template_id, template_name, template_type, is_default]` | to verify | Two synthetic templates |
+| `GET /settings/taxexemptions` exists in the US edition only | verified | Other editions get 400 code 1004 (shape to verify); aZoho records the section as unavailable on any refusal |
+| An endpoint for custom payment modes | to verify | None. The snapshot lists the verified standard modes only |
+| `GET /organizations/{id}` returns `organization` with `time_zone` and `version` (the edition) | to verify | |
 | Contacts create, read, update, list | to verify (Appendix A verifies only the `language_code` and `customer_sub_type` values) | [`email` is the primary contact person's email; filter by `email` (case-insensitive) and `contact_name`; duplicate display names refused with code 3062] |
 | `customer_sub_type` individual/business | verified | [Default `business`] |
 | Items `POST /items` with `name` ≤ 100, `rate`, `sku`, `product_type` goods/service/digital_service, `tax_id` | verified | |
 | Items read, update, list | to verify | [Filter by `sku`; duplicate SKU refused] |
 | Invoices CRUD, `status/sent`, `status/void`, `status/draft` | verified | New invoices are `draft`. [`status/draft` only from `void`; void is refused once payments or credits are applied (code 1015); paid and void invoices cannot be edited] |
-| `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001] |
+| `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001, also an auto number a manual invoice already took, and the series then does not advance] |
 | Invoice body fields of Appendix A | verified | Stored as sent; totals are recomputed |
 | Ad-hoc lines without `item_id` | to verify | Accepted with a `name` |
 | Totals: line `item_total = rate × quantity`, tax per line, inclusive tax extracted from gross | to verify (rounding) | Rounded to 2 decimals per line |
@@ -109,7 +121,7 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Invoice list filters `status`, `reference_number`, `customer_id` | verified | |
 | Invoice list filter `invoice_number`; `status=unpaid` matching sent, partially paid, overdue and viewed | to verify | |
 | Customer payments `POST /customerpayments` with `invoices[invoice_id, amount_applied]` | verified | |
-| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`] |
+| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`; several rows for one invoice together may not exceed its balance, for payments and credits alike] |
 | Custom payment modes | to verify | Any non-empty string |
 | `DELETE /customerpayments/{id}` | to verify | Restores the invoice balances |
 | Credit notes CRUD, `status/open`, `status/draft`, `status/void` | verified | |
@@ -117,7 +129,22 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Apply `POST /creditnotes/{id}/invoices` | verified (endpoint); body and answer to verify | Body `{"invoices":[{invoice_id, amount_applied}]}`; answer `apply_to_invoices.invoices` |
 | Refund `POST /creditnotes/{id}/refunds` | verified (endpoint); body fields to verify | `date, amount, refund_mode, reference_number, from_account_id, description` |
 | Invoice statuses `overdue`, `viewed` | verified | Never produced by the fake |
-| Retainer invoices, webhooks, `customerpayments/{id}/refunds`, templates, accounts | — | Not in the Gate A fake |
+| Retainer invoices, webhooks, `customerpayments/{id}/refunds` | — | Not in the Gate A fake |
+
+## Connecting (`src/OAuth`, `src/Organization`)
+
+- Callback rules (§7.2): one-time hashed state (10 minutes, bound to manager, connection and data centre), the
+  `accounts-server` host checked against `DataCentre::allowedAccountsHosts()`, the token URL always built from the
+  enum, the `api_domain` of the answer checked like the client's. The data centre named by `accounts-server` is
+  recorded on the connection.
+- Refresh: single flight under the kernel connection lock with a 120 s margin. Zoho's refresh limit (believed 10
+  tokens per refresh token per 10 minutes) and its answer are to verify; aZoho treats that answer as transient.
+- Listing organizations uses no organization id and no slot of the per-organization budget (it happens once, while
+  connecting). Whether Zoho counts it against an organization's daily limit is to verify.
+- Snapshot sections (§8.3): organization and taxes must load. Currencies, chart of accounts, templates and tax
+  exemptions are kept as unavailable when Zoho refuses them. Exports never decide from the snapshot.
+- Not in Z03: "add another organization from the same Zoho login" (copying a grant into a new connection, §6.6),
+  the `azoho.metadata` background task and its daily schedule, and the manager screens.
 
 ## Fake server
 
@@ -131,10 +158,15 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 - **Journal:** every request with its method, host, path, query, decoded body, headers, status, fake-clock time,
   fault and DC. `writes()` lists the Books writes Zoho applied, including those whose answer was lost. Secrets are
   masked: the Authorization header shows `FakeZohoBooks::fingerprint($token)`, and `client_secret`,
-  `refresh_token`, `access_token`, `token`, `code_verifier`, `webhook_secret` (plus `code` on the accounts host)
+  `refresh_token`, `access_token`, `token`, `code_verifier`, `webhook_secret` (plus `code` and `state` on the accounts host)
   show `********`, as does any value shaped like a Zoho token.
 - **Faults:** `rateLimited(retryAfter, code)`, `serverError(status, retryAfter)`, `timeout()` (nothing applied),
   `timeoutAfterWrite()` (applied, answer lost) and `invalidJson(status)` (a body that is not JSON; applied first
   only with a 2xx status). Each fault matches a method and a path glob and applies a given number of times.
 - **Seed:** the OAuth client `FakeZohoBooks::CLIENT_ID` / `CLIENT_SECRET` (invented) and two EU organizations:
   `20000000001` (SK, EUR) and `20000000002` (CZ, CZK).
+  `addOrganization($org, $dc)` adds one in any data centre (a token sees only its own DC's organizations).
+- **OAuth switches:** `revokeRefreshTokens()` (the user revoked the app), `$refusedRefreshError` (`invalid_code` or
+  `invalid_grant`), `$refreshLimit` (0 refuses every refresh with the rate answer), `$echoScope`. Faults also
+  apply to the accounts host, e.g. `inject(Fault::serverError(), 'POST', '/oauth/v2/token/revoke')` for a failing
+  revoke.

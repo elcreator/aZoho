@@ -17,6 +17,9 @@ final class TransientException extends AZohoException
     public const INVALID_RESPONSE = 'azoho.http.invalid_response';
     public const UNKNOWN = 'azoho.zoho.unknown';
 
+    /** Zoho Accounts issued no token now (its rate limit or an error it does not explain). */
+    public const OAUTH = 'azoho.oauth.unavailable';
+
     /** @param array<string, mixed> $context */
     public function __construct(
         string $errorCode,

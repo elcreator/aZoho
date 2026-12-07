@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aZoho\Exceptions\RateLimitException;
-use Elcreator\aZoho\Http\RateWindowThrottleStore;
+use Elcreator\aZoho\Http\KernelThrottleStore;
 use Elcreator\aZoho\Http\ThrottleStore;
+use Elcreator\aZoho\Http\ZohoClientConfig;
+use Illuminate\Support\Facades\DB;
 use Elcreator\aZoho\Support\Clock;
 use Elcreator\aZoho\Testing\FakeAccessTokens;
 use Elcreator\aZoho\Testing\Fault;
@@ -16,7 +18,8 @@ beforeEach(function () {
     $this->http = azohoHttp($this->fake);
     $this->tokens = FakeAccessTokens::fromFake($this->http, $this->fake);
     $this->fake->clearJournal();
-    $this->store = new RateWindowThrottleStore(new Clock(fn () => $this->fake->now()));
+    $this->store = new KernelThrottleStore(azohoConnections(), new Clock(fn () => $this->fake->now()));
+    $this->id = azohoClientConfig()->connectionId;
 });
 
 it('throttles on code 45 until midnight, sends nothing but the health check meanwhile', function () {
@@ -37,7 +40,7 @@ it('throttles on code 45 until midnight, sends nothing but the health check mean
         ->and($other->scope)->toBe(RateLimitException::SCOPE_DAY)
         ->and($health->status)->toBe(200)
         ->and(array_map(fn ($c) => $c->path, $this->fake->calls()))->toBe(['/books/v3/contacts', '/books/v3/organizations/' . FakeZohoBooks::ORGANIZATION_ID])
-        ->and($this->store->throttledUntil('any', FakeZohoBooks::ORGANIZATION_ID)?->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00');
+        ->and($this->store->throttledUntil($this->id, FakeZohoBooks::ORGANIZATION_ID)?->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00');
 });
 
 it('sends again after midnight', function () {
@@ -48,7 +51,7 @@ it('sends again after midnight', function () {
     $this->fake->freeze('2026-12-08T00:00:01Z');
 
     expect($client->get('/contacts')->status)->toBe(200)
-        ->and($this->store->throttledUntil('any', FakeZohoBooks::ORGANIZATION_ID))->toBeNull();
+        ->and($this->store->throttledUntil($this->id, FakeZohoBooks::ORGANIZATION_ID))->toBeNull();
 });
 
 it('throttles until midnight of the organization time zone', function () {
@@ -60,21 +63,22 @@ it('throttles until midnight of the organization time zone', function () {
     expect($e->retryAt->format(DATE_ATOM))->toBe('2026-12-07T15:00:00+00:00');
 });
 
-it('keeps the other organization unthrottled', function () {
+it('keeps the connection of the other organization unthrottled', function () {
     $this->fake->inject(Fault::rateLimited(null, 45), 'GET', 'contacts');
     azohoCatch(fn () => azohoClient($this->fake, $this->http, tokens: $this->tokens)->get('/contacts'));
 
-    $second = azohoClient($this->fake, $this->http, azohoClientConfig(['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]), $this->tokens);
+    $other = azohoConnection('shop-cz', ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]);
+    $second = azohoClient($this->fake, $this->http, ZohoClientConfig::fromConnection($other), $this->tokens);
 
     expect($second->get('/contacts')->status)->toBe(200);
 });
 
 it('never shortens a longer throttle', function () {
-    $this->store->throttle('c', FakeZohoBooks::ORGANIZATION_ID, new DateTimeImmutable('2026-12-08T00:00:00Z'), 'Zoho code 45');
-    $this->store->throttle('c', FakeZohoBooks::ORGANIZATION_ID, new DateTimeImmutable('2026-12-07T10:10:00Z'), 'Zoho code 45');
-    $this->store->throttle('c', FakeZohoBooks::ORGANIZATION_ID, new DateTimeImmutable('2026-12-08T00:00:00Z'), 'again');
+    $this->store->throttle($this->id, FakeZohoBooks::ORGANIZATION_ID, new DateTimeImmutable('2026-12-08T00:00:00Z'), 'Zoho code 45');
+    $this->store->throttle($this->id, FakeZohoBooks::ORGANIZATION_ID, new DateTimeImmutable('2026-12-07T10:10:00Z'), 'Zoho code 45');
+    $this->store->throttle($this->id, FakeZohoBooks::ORGANIZATION_ID, new DateTimeImmutable('2026-12-08T00:00:00Z'), 'again');
 
-    expect($this->store->throttledUntil('c', FakeZohoBooks::ORGANIZATION_ID)?->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00');
+    expect($this->store->throttledUntil($this->id, FakeZohoBooks::ORGANIZATION_ID)?->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00');
 });
 
 it('goes through the ThrottleStore port the provider binds', function () {
@@ -108,9 +112,28 @@ it('goes through the ThrottleStore port the provider binds', function () {
         ['throttle', $connectionId, FakeZohoBooks::ORGANIZATION_ID, '2026-12-08T00:00:00+00:00', 'Zoho code 45'],
     ]);
 
-    $app = new Illuminate\Container\Container();
-    $app->instance('config', new Illuminate\Config\Repository());
+    $app = Illuminate\Container\Container::getInstance();
     (new Elcreator\aZoho\aZohoServiceProvider($app))->register();
 
-    expect($app->make(ThrottleStore::class))->toBeInstanceOf(RateWindowThrottleStore::class);
+    expect($app->make(ThrottleStore::class))->toBeInstanceOf(KernelThrottleStore::class);
+});
+
+it('keeps the window in the kernel connection without touching its revisions or status', function () {
+    $before = azohoConnections()->get($this->id);
+    $this->fake->inject(Fault::rateLimited(null, 45), 'GET', 'contacts');
+
+    azohoCatch(fn () => azohoClient($this->fake, $this->http, tokens: $this->tokens)->get('/contacts'));
+    $after = azohoConnections()->get($this->id);
+
+    expect($after->throttledUntil()?->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00')
+        ->and($after->isThrottled(new DateTimeImmutable('2026-12-07T23:59:59Z')))->toBeTrue()
+        ->and([$after->configRevision(), $after->credentialsRevision(), $after->status()])->toBe([$before->configRevision(), $before->credentialsRevision(), 'active'])
+        ->and(DB::table('azoho_rate_windows')->where('window_kind', 't')->count())->toBe(0);
+});
+
+it('treats a past kernel window as no throttle', function () {
+    azohoConnections()->throttle($this->id, new DateTimeImmutable('2026-12-07T09:00:00Z'));
+
+    expect($this->store->throttledUntil($this->id, FakeZohoBooks::ORGANIZATION_ID))->toBeNull()
+        ->and(azohoClient($this->fake, $this->http, tokens: $this->tokens)->get('/contacts')->status)->toBe(200);
 });

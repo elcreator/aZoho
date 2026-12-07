@@ -12,6 +12,9 @@ use Elcreator\aZoho\OAuth\DataCentre;
  * What ZohoHttpClient needs to know about one connection, validated when it is built: an
  * unknown data centre, a foreign `api_domain` or a missing organization fail here, before any
  * request. Settings resolve connection (`azoho` overrides) > package config > default.
+ *
+ * An account-level config (`forAccount()`) has no organization yet: its client may only read
+ * `/organizations`, which is how the organization gets chosen.
  */
 final readonly class ZohoClientConfig
 {
@@ -30,12 +33,13 @@ final readonly class ZohoClientConfig
         public int $perDay = 1800,
         public \DateTimeZone $timeZone = new \DateTimeZone('UTC'),
         public bool $logReads = false,
+        public bool $accountLevel = false,
     ) {
-        if (preg_match('~^[A-Za-z0-9]{1,32}$~', $organizationId) !== 1) {
+        if ($accountLevel ? $organizationId !== '' : preg_match('~^[A-Za-z0-9]{1,32}$~', $organizationId) !== 1) {
             throw new ConfigurationException(ConfigurationException::ORGANIZATION, 'The connection has no valid Zoho organization selected.', ['connection_id' => $connectionId]);
         }
 
-        $this->apiDomain = self::apiDomain($apiDomain, $dataCentre);
+        $this->apiDomain = self::checkApiDomain($apiDomain, $dataCentre);
 
         if ($timeout <= 0 || $connectTimeout <= 0 || $perMinute < 1 || $perDay < 1) {
             throw new \InvalidArgumentException('Timeouts and rate limits must be positive.');
@@ -46,7 +50,7 @@ final readonly class ZohoClientConfig
      * @param array<string, mixed> $connection the connection's plain settings (§6.3)
      * @param array<string, mixed> $package `cms.settings.aZoho`
      */
-    public static function fromArray(string $connectionId, array $connection, array $package = []): self
+    public static function fromArray(string $connectionId, array $connection, array $package = [], bool $accountLevel = false): self
     {
         $setting = static function (string $key, mixed $default) use ($connection, $package): mixed {
             $overrides = is_array($connection['azoho'] ?? null) ? $connection['azoho'] : [];
@@ -67,7 +71,7 @@ final readonly class ZohoClientConfig
         return new self(
             $connectionId,
             DataCentre::fromConfig($connection['data_centre'] ?? null),
-            (string) ($connection['organization_id'] ?? ''),
+            $accountLevel ? '' : (string) ($connection['organization_id'] ?? ''),
             is_string($apiDomain) && $apiDomain !== '' ? $apiDomain : null,
             (float) $setting('http.timeout', 30),
             (float) $setting('http.connect_timeout', 10),
@@ -75,7 +79,19 @@ final readonly class ZohoClientConfig
             (int) $setting('rate.per_day', 1800),
             $timeZone,
             filter_var($setting('log.reads', false), FILTER_VALIDATE_BOOL),
+            $accountLevel,
         );
+    }
+
+    /**
+     * A config without organization, for listing the organizations of the connection's Zoho login.
+     *
+     * @param array<string, mixed> $connection
+     * @param array<string, mixed> $package
+     */
+    public static function forAccount(string $connectionId, array $connection, array $package = []): self
+    {
+        return self::fromArray($connectionId, $connection, $package, true);
     }
 
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
@@ -89,7 +105,8 @@ final readonly class ZohoClientConfig
         return $this->dataCentre->booksBase($this->apiDomain);
     }
 
-    private static function apiDomain(?string $apiDomain, DataCentre $dataCentre): string
+    /** The validated `api_domain` (lower case, no trailing slash), or the data centre default for null. */
+    public static function checkApiDomain(?string $apiDomain, DataCentre $dataCentre): string
     {
         if ($apiDomain === null) {
             return $dataCentre->apiDomain();

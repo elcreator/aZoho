@@ -1,0 +1,55 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Support;
+
+use Elcreator\aZoho\aZohoServiceProvider;
+
+/**
+ * URLs aZoho hands out: the OAuth redirect URI registered in the Zoho API console, and the
+ * fixed manager page the callback returns to. Both come from the site's constants, never from
+ * request input, so the callback cannot be turned into an open redirect.
+ */
+final class SiteUrls
+{
+    public const CALLBACK_PATH = 'azoho/oauth/callback';
+
+    public function __construct(private readonly ?string $siteUrl = null, private readonly ?string $managerUrl = null)
+    {
+    }
+
+    /** `{site_url}azoho/oauth/callback` (§7.1). */
+    public function callback(): string
+    {
+        return rtrim($this->siteUrl ?? self::constant(['EVO_SITE_URL', 'MODX_SITE_URL'], '/'), '/') . '/' . self::CALLBACK_PATH;
+    }
+
+    /** The aZoho manager module, `modules/{md5(name)}` as `registerRoutingModule()` mounts it. */
+    public function module(): string
+    {
+        return rtrim($this->managerUrl ?? self::constant(['EVO_MANAGER_URL', 'MODX_MANAGER_URL'], '/manager/'), '/')
+            . '/modules/' . md5(aZohoServiceProvider::NAME);
+    }
+
+    /** Where the callback sends the browser: the module page with the outcome, never input. */
+    public function afterCallback(?string $connectionId, ?string $errorCode): string
+    {
+        $query = $errorCode === null ? ['oauth' => 'ok'] : ['oauth' => 'error', 'code' => $errorCode];
+        $fragment = $connectionId !== null && preg_match('~^[0-9a-f-]{36}$~', $connectionId) === 1 ? '#connection/' . $connectionId : '';
+
+        return $this->module() . '?' . http_build_query($query) . $fragment;
+    }
+
+    /** @param list<string> $names */
+    private static function constant(array $names, string $default): string
+    {
+        foreach ($names as $name) {
+            if (defined($name) && is_string(constant($name)) && constant($name) !== '') {
+                return constant($name);
+            }
+        }
+
+        return $default;
+    }
+}

@@ -115,7 +115,7 @@ final class FakeAccounts
         $row = $state->refreshTokens[$refresh] ?? null;
 
         if ($row === null || $row['revoked'] || $row['dc'] !== $dc || $row['client_id'] !== $clientId) {
-            return self::error('invalid_code');
+            return self::error($this->fake->refusedRefreshError);
         }
 
         $now = $this->fake->now()->getTimestamp();
@@ -152,7 +152,7 @@ final class FakeAccounts
             'api_domain' => $this->fake->apiDomain($row['dc']),
             'token_type' => 'Bearer',
             'expires_in' => FakeZohoBooks::TOKEN_TTL,
-        ];
+        ] + ($this->fake->echoScope ? ['scope' => implode(',', $row['scopes'])] : []);
     }
 
     /** Revoking a refresh token kills it and every access token minted from it. */

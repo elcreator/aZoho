@@ -84,6 +84,30 @@ enum DataCentre: string
         return rtrim($apiDomain ?? $this->apiDomain(), '/') . '/books/v3';
     }
 
+    /**
+     * The data centre of an `accounts-server` callback parameter (§7.2): an https URL whose
+     * host is on the allowlist, without path, port or credentials. Null for anything else.
+     */
+    public static function fromAccountsServer(string $url): ?self
+    {
+        $parts = parse_url(trim($url));
+
+        if (!is_array($parts) || strtolower($parts['scheme'] ?? '') !== 'https' || isset($parts['port']) || isset($parts['user'])
+            || isset($parts['query']) || isset($parts['fragment']) || !in_array($parts['path'] ?? '', ['', '/'], true)) {
+            return null;
+        }
+
+        $host = strtolower($parts['host'] ?? '');
+
+        foreach (self::cases() as $dc) {
+            if ($dc->accountsHost() === $host) {
+                return $dc;
+            }
+        }
+
+        return null;
+    }
+
     /** Hosts an `accounts-server` callback parameter may name (§7.2). */
     public static function allowedAccountsHosts(): array
     {

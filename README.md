@@ -3,15 +3,14 @@
 Zoho Books accounting for Evolution CMS shops, built on the aFina integration
 kernel: invoices, customer payments and credit notes exported from your orders, with Zoho status read back.
 
-> **Status: early development.** This is the package skeleton: configuration, database tables, permissions and a
-> fake Zoho Books server for tests. Connecting to Zoho and exporting documents follow in later steps. Nothing here
-> is ready for production use yet.
+> **Status: early development.** Connecting a Zoho Books organization works (OAuth, organization choice,
+> metadata snapshot). Exporting documents follows in later steps. Nothing here is ready for production use yet.
 
 ## Requirements
 
 - PHP 8.3+
 - Evolution CMS 3.5.9+
-- the aFina kernel (`elcreator/afina`)
+- the aFina kernel (`elcreator/afina`) with connection status transitions and the connection throttle (aFina card K33)
 
 Optional, never required: sCommerce (the order source, through the aFina sCommerce adapter, needs PHP 8.4), sTask
 (task UI only) and eMCP (read-only tools for AI agents).
@@ -28,6 +27,80 @@ connection store or the environment variables `AZOHO_CLIENT_ID` and `AZOHO_CLIEN
 The migrations add three tables of their own (`azoho_documents`, `azoho_oauth_states` and `azoho_rate_windows`), all
 derivable or short-lived. They also add the manager permissions `azoho_view` and `azoho_manage`, granted to the
 Administrator role.
+
+## Connecting Zoho Books
+
+A connection is one Zoho Books organization. It lives in the aFina kernel's connection store: settings in plain
+JSON, the OAuth client and tokens encrypted. Everything below needs the `azoho_manage` permission (Administrator
+role by default). Until the manager screens arrive, the steps are JSON endpoints of the aZoho manager module
+(`/manager/modules/{md5("aZoho")}/…`, manager session and CSRF token required) or console commands.
+
+### 1. Create the connection
+
+`POST connections` with `key` (lower-case letters, digits, `-`, `_`), `label`, `data_centre` (`us`, `eu`, `in`,
+`au`, `jp`, `ca`, `sa`, `uk`, `ae`, `cn`) and `client_type` (`server` or `self`). Add `client_id` and
+`client_secret` here, or leave them out and set `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET` in the environment for
+all connections. A value stored on the connection wins.
+
+Connections can also be declared in `core/custom/config/cms/settings/aZoho.php` under `connections` (key, label,
+data centre, optional organization id, per-connection settings, never secrets) and created with
+`php artisan azoho:connections:sync`. The command never deletes a connection and never overwrites a setting
+changed in the UI, unless you pass `--force`.
+
+### 2a. Server-based client (normal case)
+
+1. In the Zoho API Console, add a **Server-based Applications** client. Set the redirect URI to
+   `https://your-site/azoho/oauth/callback` (the site URL plus `azoho/oauth/callback`). Enable multi-DC if the
+   console offers it.
+2. Store the client id and secret on the connection (step 1) or in the environment.
+3. `POST connections/{id}/oauth/start` (optionally with `data_centre`) answers with `authorize_url`. Open it, sign
+   in to Zoho and accept. aZoho asks for offline access, so Zoho issues a refresh token.
+4. Zoho sends the browser back to `azoho/oauth/callback`. aZoho checks the one-time state (bound to you, the
+   connection and 10 minutes), checks that `accounts-server` is a Zoho accounts host, exchanges the code and
+   stores the tokens encrypted. The browser lands on the aZoho module with `?oauth=ok` or
+   `?oauth=error&code=azoho.oauth.…`.
+
+If Zoho answers from another data centre than the one you picked, aZoho uses and records that one. The callback
+is public (Zoho calls it from your browser without a manager session); the state is its authorization. With
+aCloudflare installed, aZoho announces the path through `aCloudflare.CollectBypass` so the edge never caches or
+challenges it. A refused state or accounts host fires the string event `azoho.WebhookRejected`
+`{route, reason, ip, at}` for aAnalytics or an edge rule.
+
+### 2b. Self client (intranet, staging, quick test)
+
+Use this when your browser cannot reach the site's callback URL.
+
+1. In the Zoho API Console, open **Self Client** and copy its client id and secret into the connection (step 1).
+2. `GET oauth/scopes` gives the scope string. In the console choose **Generate Code**, paste the scopes, pick a
+   duration and copy the code. It is valid for 2 minutes.
+3. `POST connections/{id}/oauth/self-client` with `data_centre` (the one of your Zoho account) and `code`.
+
+### 3. Choose the organization
+
+1. `GET connections/{id}/organizations` lists the organizations of the Zoho login (id, name, country, currency,
+   time zone, edition). You always choose, also when there is only one.
+2. `POST connections/{id}/organization` with `organization_id`. aZoho refuses an organization that another active
+   Zoho connection already uses, and refuses to switch to another organization once the connection holds Zoho
+   documents (create a new connection instead).
+3. aZoho then stores a snapshot of the organization's taxes, currencies, chart of accounts (bank, cash, income,
+   customer advances), invoice templates, tax exemptions (US edition only) and the standard payment modes, with
+   the time it was taken. The organization's time zone sets when the daily request budget resets.
+
+Refresh the snapshot with `POST connections/{id}/metadata/refresh` or `php artisan azoho:metadata [key]`
+(every connection with an organization when no key is given). A part Zoho refuses is listed as unavailable; the
+rest is kept.
+
+### Tokens, reconnect and disconnect
+
+Access tokens last an hour. aZoho renews one 2 minutes before it expires, under the kernel's connection lock, so
+many workers renew it once between them. If Zoho refuses the refresh token (revoked in Zoho, or the client was
+deleted), the connection moves to **needs reauth** and exports wait without using attempts. Run step 2a or 2b
+again on the same connection: it becomes active and the waiting exports continue.
+
+`POST connections/{id}/disconnect` with `confirm=1` disables the connection, revokes the refresh token at Zoho and
+wipes the tokens. If Zoho cannot be reached, the connection is still disconnected locally and the failed revoke is
+logged; revoke the app in Zoho's connected apps yourself. Add `forget_client=1` to wipe the client id and secret
+too. Mappings and Zoho references stay, so connecting the same organization again restores the history.
 
 ## Zoho API limits
 
@@ -56,10 +129,8 @@ Zoho whether the document exists.
 What the manager sees: the waiting or failed export in the aFina deliveries list, with a code such as
 `AZOHO_RATE_DAILY` and a short English explanation of what happens next.
 
-> **Interim storage of the throttle.** The kernel does not yet offer an API for a connection's
-> `throttled_until` (aFina card K33). Until it does, aZoho keeps the throttle in its own `azoho_rate_windows`
-> table, so the kernel's connection screen does not show it yet. This will move to the kernel without a
-> configuration change.
+The daily throttle is stored on the kernel connection (`throttled_until`), so aFina's connection screen shows it
+too.
 
 Request logs carry the method, path, status, duration, organization id and a request id: never the query string,
 the body or a token. Successful reads are logged only with `log.reads = true`.

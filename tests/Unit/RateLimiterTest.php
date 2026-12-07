@@ -96,7 +96,8 @@ it('enforces the daily budget and throttles until the next midnight', function (
         ->and($e->retryAt->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00')
         ->and($again->scope)->toBe(RateLimitException::SCOPE_DAY)
         ->and($this->fake->calls())->toHaveCount(3)
-        ->and(DB::table('azoho_rate_windows')->where('window_kind', 't')->value('window_start'))->toBe('2026-12-08 00:00:00');
+        ->and(azohoConnections()->get($client->config()->connectionId)->throttledUntil()?->format(DATE_ATOM))->toBe('2026-12-08T00:00:00+00:00')
+        ->and(DB::table('azoho_rate_windows')->where('window_kind', 't')->count())->toBe(0);
 });
 
 it('gives the minute slot back when the day refuses', function () {

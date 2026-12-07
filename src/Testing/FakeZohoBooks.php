@@ -51,7 +51,7 @@ final class FakeZohoBooks
     /** What the journal shows instead of a secret. */
     public const MASK = '********';
 
-    /** Request keys the journal masks; `code` only on the accounts host (Books uses it otherwise). */
+    /** Request keys the journal masks; `code` and the OAuth `state` only on the accounts host (Books uses `code` otherwise). */
     private const SECRET_KEYS = ['access_token', 'refresh_token', 'client_secret', 'code_verifier', 'token', 'webhook_secret'];
 
     /** Access-token lifetime in seconds (verified: 3600). */
@@ -62,6 +62,26 @@ final class FakeZohoBooks
 
     /** Access tokens one refresh token may mint per 10 minutes (believed 10; to verify). */
     public int $refreshLimit = 10;
+
+    /** The OAuth error for a revoked or unknown refresh token (`invalid_code` or `invalid_grant`; to verify). */
+    public string $refusedRefreshError = 'invalid_code';
+
+    /** Whether token responses list the granted scopes in `scope` (to verify). */
+    public bool $echoScope = false;
+
+    /** Synthetic chart of accounts and invoice templates given to every organization. */
+    public const DEFAULT_ACCOUNTS = [
+        ['account_id' => '9000000000901', 'account_name' => 'Bank Account', 'account_code' => '221', 'account_type' => 'bank', 'is_active' => true],
+        ['account_id' => '9000000000902', 'account_name' => 'Petty Cash', 'account_code' => '211', 'account_type' => 'cash', 'is_active' => true],
+        ['account_id' => '9000000000903', 'account_name' => 'Sales', 'account_code' => '602', 'account_type' => 'income', 'is_active' => true],
+        ['account_id' => '9000000000904', 'account_name' => 'Customer Advances', 'account_code' => '324', 'account_type' => 'other_current_liability', 'is_active' => true],
+        ['account_id' => '9000000000905', 'account_name' => 'Office Supplies', 'account_code' => '501', 'account_type' => 'expense', 'is_active' => true],
+    ];
+
+    public const DEFAULT_TEMPLATES = [
+        ['template_id' => '9000000000951', 'template_name' => 'Standard', 'template_type' => 'standard', 'is_default' => true],
+        ['template_id' => '9000000000952', 'template_name' => 'Spreadsheet', 'template_type' => 'spreadsheet', 'is_default' => false],
+    ];
 
     private FakeState $state;
 
@@ -199,7 +219,7 @@ final class FakeZohoBooks
             }
         }
 
-        $secretKeys = $kind === 'accounts' ? [...self::SECRET_KEYS, 'code'] : self::SECRET_KEYS;
+        $secretKeys = $kind === 'accounts' ? [...self::SECRET_KEYS, 'code', 'state'] : self::SECRET_KEYS;
 
         $this->state->journal[] = (new FakeCall(
             $method,
@@ -428,6 +448,16 @@ final class FakeZohoBooks
         return $this->accounts->issueCode($clientId, $dataCentre, $scopes, null);
     }
 
+    /** Revokes every refresh token, as the Zoho user would in Zoho's connected apps. */
+    public function revokeRefreshTokens(): self
+    {
+        foreach (array_keys($this->state->refreshTokens) as $token) {
+            $this->state->refreshTokens[$token]['revoked'] = true;
+        }
+
+        return $this;
+    }
+
     /** Expires every access token now, so the next API call answers 401. */
     public function expireAccessTokens(): self
     {
@@ -513,6 +543,9 @@ final class FakeZohoBooks
             'organization' => $organization,
             'taxes' => array_column($taxes, null, 'tax_id'),
             'currencies' => array_column($currencies, null, 'currency_id'),
+            'accounts' => array_column(self::DEFAULT_ACCOUNTS, null, 'account_id'),
+            'templates' => array_column(self::DEFAULT_TEMPLATES, null, 'template_id'),
+            'tax_exemptions' => [],
             'contacts' => [],
             'items' => [],
             'invoices' => [],

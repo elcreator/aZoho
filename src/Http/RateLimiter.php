@@ -24,6 +24,9 @@ final class RateLimiter
     public const MINUTE = 'm';
     public const DAY = 'd';
 
+    /** Throttle rows of Z02's interim store; no longer written, purged once they pass. */
+    private const LEGACY_THROTTLE = 't';
+
     /** Old windows are deleted when a new one opens; two days covers any time zone. */
     private const KEEP_SECONDS = 172800;
 
@@ -100,7 +103,7 @@ final class RateLimiter
                 ->where(function ($q) use ($now) {
                     $q->where(fn ($w) => $w->whereIn('window_kind', [self::MINUTE, self::DAY])
                         ->where('window_start', '<', $now->modify('-' . self::KEEP_SECONDS . ' seconds')->format(self::FORMAT)))
-                        ->orWhere(fn ($w) => $w->where('window_kind', RateWindowThrottleStore::KIND)->where('window_start', '<', $now->format(self::FORMAT)));
+                        ->orWhere(fn ($w) => $w->where('window_kind', self::LEGACY_THROTTLE)->where('window_start', '<', $now->format(self::FORMAT)));
                 })
                 ->delete();
         }

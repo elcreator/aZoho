@@ -151,3 +151,24 @@ it('runs the full kernel plus aZoho migration set on SQLite, without core permis
         ->and(Schema::hasTable('azoho_documents'))->toBeTrue()
         ->and(Schema::hasTable('permissions'))->toBeFalse();
 });
+
+it('keys OAuth states by the kernel connection uuid', function () {
+    ($this->tables)()->up();
+    $uuid = require azohoPath('database/migrations/2026_12_07_100003_oauth_states_connection_uuid.php');
+    $uuid->up();
+    $uuid->up();
+
+    DB::table('azoho_oauth_states')->insert([
+        'state_hash' => str_repeat('a', 64), 'connection_id' => '0b7c5d2e-1f3a-4c5b-9d6e-7f8091a2b3c4', 'user_id' => 1,
+        'data_centre' => 'eu', 'redirect_uri' => 'https://shop.example.test/azoho/oauth/callback',
+        'expires_at' => '2026-12-07 10:10:00', 'created_at' => '2026-12-07 10:00:00',
+    ]);
+
+    expect(Schema::getColumnType('azoho_oauth_states', 'connection_id'))->toBe('varchar')
+        ->and(DB::table('azoho_oauth_states')->value('connection_id'))->toBe('0b7c5d2e-1f3a-4c5b-9d6e-7f8091a2b3c4')
+        ->and(azohoIndexes('azoho_oauth_states'))->toEqualCanonicalizing(['azoho_oauth_states_hash', 'azoho_oauth_states_expiry']);
+
+    $uuid->down();
+
+    expect(Schema::getColumnType('azoho_oauth_states', 'connection_id'))->toBe('integer');
+});

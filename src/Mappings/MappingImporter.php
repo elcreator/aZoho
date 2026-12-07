@@ -29,18 +29,22 @@ final class MappingImporter
 
     /**
      * @param array<string, mixed> $file the decoded file
-     * @param Connection|null $target the connection to import into; null takes the file's own
-     *     connection key, or the default scope when the file has none
-     * @return array{connection: ?string, environment: string, applied: bool, dry_run: bool, created: int, updated: int,
-     *     unchanged: int, skipped: list<string>, warnings: list<string>, errors: list<string>}
+     * @param Connection|null $target the connection to import into, which wins over the file's own key (copying
+     *     mappings between connections); null takes the file's key, or the default scope when the file has none
+     * @return array{connection: ?string, file_connection: ?string, environment: string, applied: bool, dry_run: bool,
+     *     created: int, updated: int, unchanged: int, skipped: list<string>, warnings: list<string>, errors: list<string>}
+     *     `file_connection` is the file's key when the target overrode it, else null
      * @throws ValidationException MAPPINGS_FILE when the file's format or connection does not fit
      */
     public function import(array $file, ?Connection $target = null, string $environment = ZohoConnections::ENVIRONMENT, bool $dryRun = false, bool $strict = false): array
     {
+        $chosen = $target;
         $target = $this->target($file, $target, $environment);
+        $named = is_string($file['connection'] ?? null) ? $file['connection'] : null;
         $scope = $target?->id() ?? '';
         $environment = $target?->environment() ?? $environment;
-        $report = ['connection' => $target?->accountKey(), 'environment' => $environment, 'applied' => false, 'dry_run' => $dryRun,
+        $report = ['connection' => $target?->accountKey(), 'file_connection' => $chosen !== null && $named !== null && $named !== $chosen->accountKey() ? $named : null,
+            'environment' => $environment, 'applied' => false, 'dry_run' => $dryRun,
             'created' => 0, 'updated' => 0, 'unchanged' => 0, 'skipped' => [], 'warnings' => [], 'errors' => []];
         $snapshot = is_array($target?->config()['org_snapshot'] ?? null) ? $target->config()['org_snapshot'] : null;
         $keys = array_map(static fn (Connection $c) => $c->accountKey(), $this->connections->all());
@@ -144,10 +148,6 @@ final class MappingImporter
         }
 
         if ($target !== null) {
-            if ($named !== null && $named !== $target->accountKey()) {
-                throw self::invalid("The file is for the connection {$named}, not {$target->accountKey()}.");
-            }
-
             return $target;
         }
 

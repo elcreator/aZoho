@@ -151,19 +151,21 @@ it('writes nothing when one row is wrong, and treats warnings as errors with str
         ->and(DB::table('afina_mappings')->count())->toBe(0);
 });
 
-it('updates changed rows, skips rows another manager owns and refuses a file of another connection', function () {
+it('updates changed rows, skips rows another manager owns and lets a chosen target override the file', function () {
     (new MappingRepository())->put(new MappingChange(MappingDomains::CURRENCY, 'EUR', 'old', $this->sk->id(), 'live'));
     (new MappingRepository())->put(new MappingChange(MappingDomains::CURRENCY, 'CZK', 'config-held', $this->sk->id(), 'live', '', null, 'config'));
 
     $report = $this->resolvers['importer']->import(($this->file)(['azoho.currency' => ['EUR' => 'new', 'CZK' => 'mine']]));
-    $other = azohoCatch(fn () => $this->resolvers['importer']->import(($this->file)([], 'shop-cz'), $this->sk));
+    $copied = $this->resolvers['importer']->import(($this->file)(['azoho.currency' => ['PLN' => 'zl']], 'shop-cz'), $this->sk);
     $version = azohoCatch(fn () => $this->resolvers['importer']->import(['version' => 2, 'connection' => null, 'mappings' => []]));
 
     expect($report)->toMatchArray(['updated' => 1, 'skipped' => ['azoho.currency CZK: managed by config']])
         ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'EUR', $this->sk))->toBe('new')
         ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'CZK', $this->sk))->toBe('config-held')
-        ->and($other)->toBeInstanceOf(ValidationException::class)
-        ->and($other->errorCode)->toBe(ValidationException::MAPPINGS_FILE)
+        ->and($copied)->toMatchArray(['connection' => 'shop-eu', 'file_connection' => 'shop-cz', 'created' => 1])
+        ->and($report['file_connection'])->toBeNull()
+        ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'PLN', $this->sk))->toBe('zl')
+        ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'PLN', $this->cz))->toBeNull()
         ->and($version->errorCode)->toBe(ValidationException::MAPPINGS_FILE);
 });
 
@@ -172,15 +174,18 @@ it('round-trips a file through the console commands', function () {
     $path = AZOHO_TEST_ROOT . '/mappings.json';
 
     [$exportCode] = ($this->run)(new MappingsExportCommand(), ['connection' => 'shop-eu', '--output' => $path], $this->services['connections'], $this->resolvers['exporter']);
-    $file = json_decode((string) file_get_contents($path), true);
-    $file['connection'] = null;
-    file_put_contents($path, json_encode($file));
+    $exported = json_decode((string) file_get_contents($path), true);
     [$dryCode, $dryOut] = ($this->run)(new MappingsImportCommand(), ['file' => $path, '--connection' => 'shop-cz', '--dry-run' => true], $this->services['connections'], $this->resolvers['importer']);
     [$code, $out] = ($this->run)(new MappingsImportCommand(), ['file' => $path, '--connection' => 'shop-cz'], $this->services['connections'], $this->resolvers['importer']);
 
+    $override = '[azoho:mappings:import] the file is for shop-eu; importing into shop-cz as asked.';
+
     expect([$exportCode, $dryCode, $code])->toBe([0, 0, 0])
-        ->and($dryOut)->toBe('[azoho:mappings:import] shop-cz (live): dry run, 1 new, 0 changed, 0 unchanged.')
-        ->and($out)->toBe('[azoho:mappings:import] shop-cz (live): imported, 1 new, 0 changed, 0 unchanged.')
+        ->and($exported['connection'])->toBe('shop-eu')
+        ->and($dryOut)->toBe($override . "
+[azoho:mappings:import] shop-cz (live): dry run, 1 new, 0 changed, 0 unchanged.")
+        ->and($out)->toBe($override . "
+[azoho:mappings:import] shop-cz (live): imported, 1 new, 0 changed, 0 unchanged.")
         ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'EUR', $this->cz))->toBe('9000000000101');
 });
 
@@ -205,7 +210,7 @@ it('refuses to export a scope larger than one kernel list', function () {
 
 it('imports a declared mappings file on azoho:connections:sync once per content', function () {
     $path = AZOHO_TEST_ROOT . '/kit.mappings.json';
-    file_put_contents($path, json_encode(['version' => 1, 'connection' => 'kit', 'mappings' => ['azoho.currency' => ['EUR' => '9000000000101']]]));
+    file_put_contents($path, json_encode(['version' => 1, 'connection' => 'template', 'mappings' => ['azoho.currency' => ['EUR' => '9000000000101']]]));
     Container::getInstance()->make('config')->set('cms.settings.aZoho.connections', ['kit' => ['data_centre' => 'eu', 'mappings_file' => $path]]);
 
     [$code, $out] = ($this->run)(new ConnectionsSyncCommand(), [], $this->services['connections'], $this->resolvers['importer']);
@@ -213,7 +218,7 @@ it('imports a declared mappings file on azoho:connections:sync once per content'
     $kit = $this->services['connections']->findByKey('kit');
 
     expect($code)->toBe(0)
-        ->and($out)->toBe("[azoho:connections:sync] kit: created\n[azoho:connections:sync] kit: mappings file imported (1 new, 0 changed, 0 unchanged)")
+        ->and($out)->toBe("[azoho:connections:sync] kit: created\n[azoho:connections:sync] kit: mappings file imported (1 new, 0 changed, 0 unchanged, written for template)")
         ->and($again)->toBe("[azoho:connections:sync] kit: unchanged\n[azoho:connections:sync] kit: mappings file unchanged")
         ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'EUR', $kit))->toBe('9000000000101')
         ->and($kit->config()['mappings_file_sha256'])->toBe(hash_file('sha256', $path));

@@ -231,8 +231,9 @@ only: never tokens, client secrets or other connection settings, and never mappi
 The import checks every row first and writes nothing if one is wrong: unknown domains, malformed keys or values,
 routes to unknown connections. Zoho ids missing from the organization snapshot are warnings; `--strict` makes them
 errors. `--dry-run` reports what would change. Rows another manager owns (for example `managed_by=config`) are
-skipped and listed. Importing the same file twice changes nothing. A file of another connection is refused unless
-you name the target with `--connection`.
+skipped and listed. Importing the same file twice changes nothing. Without `--connection` the file goes to the
+connection it names; with it, the named target wins, so an export of one connection can be copied to another (the
+command says so).
 
 A connection declared in the config can name a `mappings_file` (relative to the site root). `azoho:connections:sync`
 imports it whenever its content changes.

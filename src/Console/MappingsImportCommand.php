@@ -55,6 +55,10 @@ class MappingsImportCommand extends Command
             return self::FAILURE;
         }
 
+        if ($report['file_connection'] !== null) {
+            $this->line("[azoho:mappings:import] the file is for {$report['file_connection']}; importing into {$report['connection']} as asked.");
+        }
+
         foreach ($report['errors'] as $line) {
             $this->line("[azoho:mappings:import] error: {$line}");
         }

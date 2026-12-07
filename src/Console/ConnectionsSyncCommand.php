@@ -85,6 +85,8 @@ class ConnectionsSyncCommand extends Command
 
         $connections->updateSettings($connections->get($connection->id()), static fn (array $s) => ['mappings_file_sha256' => $sha] + $s);
 
-        return [true, "mappings file imported ({$result['created']} new, {$result['updated']} changed, {$result['unchanged']} unchanged)"];
+        $from = $result['file_connection'] !== null ? ", written for {$result['file_connection']}" : '';
+
+        return [true, "mappings file imported ({$result['created']} new, {$result['updated']} changed, {$result['unchanged']} unchanged{$from})"];
     }
 }

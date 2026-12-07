@@ -114,6 +114,30 @@ it('refuses to mint while the connection is not connected, without calling Zoho'
         ->and(azohoConnections()->get($this->id)->status())->toBe($status);
 })->with(['pending_auth', 'needs_reauth', 'paused', 'disabled']);
 
+it('stops handing out a held token once another process disables or disconnects the connection', function (string $status) {
+    $manager = ($this->manager)();
+    $held = $manager->accessToken();
+    azohoConnections()->transitionStatus($this->id, $status);
+
+    $e = azohoCatch(fn () => $manager->accessToken());
+
+    expect($held)->not->toBe('')
+        ->and($e)->toBeInstanceOf(ZohoAuthException::class)
+        ->and($e->errorCode)->toBe(ZohoAuthException::NOT_CONNECTED)
+        ->and($this->fake->calls())->toBe([]);
+})->with(['disabled', 'paused', 'needs_reauth']);
+
+it('drops a held token when another process replaced the credentials', function () {
+    $manager = ($this->manager)();
+    $held = $manager->accessToken();
+    $connection = azohoConnections()->get($this->id);
+    azohoConnections()->replaceCredentials($this->id, $connection->credentialsRevision(), ['access_token' => 'new-grant-token']);
+
+    expect($held)->not->toBe('new-grant-token')
+        ->and($manager->accessToken())->toBe('new-grant-token')
+        ->and($this->fake->calls())->toBe([]);
+});
+
 it('treats the refresh rate limit, a server error and an unreadable answer as transient', function (callable $arrange, string $code) {
     $arrange($this);
     $this->fake->advance(3601);

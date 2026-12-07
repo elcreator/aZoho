@@ -17,7 +17,9 @@ use Psr\Log\NullLogger;
 /**
  * The access token of one connection (§6.5), shared by every process of the site.
  *
- * - A token this instance holds is used while it is valid for more than 120 s.
+ * - A token this instance holds is used while it is valid for more than 120 s, the connection
+ *   is still usable and its credentials are the revision the token came from (one unlocked
+ *   read per call: another process may have disabled, disconnected or reconnected it).
  * - Otherwise, under the kernel connection lock (KR-2): the credentials are read again, and a
  *   token another process stored meanwhile is used; only if there is none is the refresh token
  *   spent. The new token is written with the credentials revision read under the same lock.
@@ -43,6 +45,9 @@ final class TokenManager implements AccessTokenProvider
 
     private ?\DateTimeImmutable $expiresAt = null;
 
+    /** Credentials revision the held token was read or stored at. */
+    private ?int $revision = null;
+
     private readonly Clock $clock;
 
     private readonly LoggerInterface $logger;
@@ -63,19 +68,23 @@ final class TokenManager implements AccessTokenProvider
     public function accessToken(bool $forceRefresh = false): string
     {
         if (!$forceRefresh && $this->token !== null && $this->fresh($this->expiresAt)) {
-            return $this->token;
+            $current = $this->connections->get($this->connectionId);
+
+            if (in_array($current->status(), self::USABLE, true) && $current->credentialsRevision() === $this->revision) {
+                return $this->token;
+            }
         }
 
         $refused = $forceRefresh ? $this->token : null;
         [$outcome, $detail] = $this->connections->withLock($this->connectionId, fn (Connection $c) => $this->underLock($c, $refused));
 
         if ($outcome === 'token') {
-            [$this->token, $this->expiresAt] = $detail;
+            [$this->token, $this->expiresAt, $this->revision] = $detail;
 
             return $this->token;
         }
 
-        $this->token = $this->expiresAt = null;
+        $this->forget();
 
         if ($outcome === 'reauth') {
             // After the lock: a throw inside it would roll the status change back.
@@ -88,14 +97,14 @@ final class TokenManager implements AccessTokenProvider
     /** Forgets the token this instance holds, e.g. after a disconnect. */
     public function forget(): void
     {
-        $this->token = $this->expiresAt = null;
+        $this->token = $this->expiresAt = $this->revision = null;
     }
 
     /**
      * Never throws a ZohoAuthException itself: returning it lets the caller change the status
      * after the lock is released.
      *
-     * @return array{0: 'token', 1: array{0: string, 1: \DateTimeImmutable}}|array{0: 'reauth'|'refused', 1: ZohoAuthException}
+     * @return array{0: 'token', 1: array{0: string, 1: \DateTimeImmutable, 2: int}}|array{0: 'reauth'|'refused', 1: ZohoAuthException}
      */
     private function underLock(Connection $connection, ?string $refused): array
     {
@@ -109,7 +118,7 @@ final class TokenManager implements AccessTokenProvider
         $storedUntil = self::time($credentials['access_token_expires_at'] ?? null);
 
         if ($stored !== '' && $this->fresh($storedUntil) && $stored !== $refused) {
-            return ['token', [$stored, $storedUntil]];
+            return ['token', [$stored, $storedUntil, $connection->credentialsRevision()]];
         }
 
         $refreshToken = (string) ($credentials['refresh_token'] ?? '');
@@ -132,9 +141,9 @@ final class TokenManager implements AccessTokenProvider
         }
 
         // Nested in withLock this is a savepoint of the same transaction.
-        $this->connections->replaceCredentials($this->connectionId, $connection->credentialsRevision(), $grant->credentials());
+        $updated = $this->connections->replaceCredentials($this->connectionId, $connection->credentialsRevision(), $grant->credentials());
 
-        return ['token', [$grant->accessToken, $grant->expiresAt]];
+        return ['token', [$grant->accessToken, $grant->expiresAt, $updated->credentialsRevision()]];
     }
 
     private function markReauth(ZohoAuthException $cause): void

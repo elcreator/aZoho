@@ -35,7 +35,11 @@ return new class extends Migration {
             } else {
                 try {
                     DB::table('permissions')->insert($attributes + ['key' => $key, 'created_at' => Carbon::now()]);
-                } catch (QueryException) {
+                } catch (QueryException $e) {
+                    if (!DB::table('permissions')->where('key', $key)->exists()) {
+                        throw $e;
+                    }
+
                     DB::table('permissions')->where('key', $key)->update($attributes);
                 }
             }
@@ -103,8 +107,11 @@ return new class extends Migration {
                 'created_at' => Carbon::now(),
                 'updated_at' => Carbon::now(),
             ]);
-        } catch (QueryException) {
-            // A concurrent run inserted it first.
+        } catch (QueryException $e) {
+            // Only a concurrent run that inserted it first counts as done.
+            if (!DB::table('role_permissions')->where('role_id', 1)->where('permission', $permission)->exists()) {
+                throw $e;
+            }
         }
     }
 };

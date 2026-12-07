@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aZoho\Support\Permissions;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -74,6 +75,46 @@ it('leaves other packages and other roles alone', function () {
     expect(DB::table('permissions')->pluck('key')->all())->toBe(['afina_view'])
         ->and(DB::table('permissions_groups')->pluck('name')->all())->toBe(['aFina'])
         ->and(DB::table('role_permissions')->pluck('permission')->all())->toBe(['afina_view']);
+});
+
+it('rethrows a permission insert failure that is not a race', function () {
+    azohoCorePermissionTables();
+    DB::statement("CREATE TRIGGER refuse_permission BEFORE INSERT ON permissions BEGIN SELECT RAISE(ABORT, 'refused'); END");
+
+    expect(fn () => ($this->migration)()->up())->toThrow(QueryException::class, 'refused');
+});
+
+it('rethrows an administrator grant failure that is not a race', function () {
+    azohoCorePermissionTables();
+    DB::statement("CREATE TRIGGER refuse_grant BEFORE INSERT ON role_permissions BEGIN SELECT RAISE(ABORT, 'refused'); END");
+
+    expect(fn () => ($this->migration)()->up())->toThrow(QueryException::class, 'refused');
+});
+
+it('counts a unique-key race on insert as done', function () {
+    azohoCorePermissionTables();
+    DB::statement('CREATE UNIQUE INDEX permissions_key ON permissions (key)');
+    DB::statement('CREATE UNIQUE INDEX role_permissions_pair ON role_permissions (role_id, permission)');
+    $raced = [];
+    // A concurrent run inserts the row right after our existence check said it was missing.
+    DB::listen(function ($query) use (&$raced) {
+        if (!str_starts_with($query->sql, 'select exists') || in_array($query->bindings, $raced, true)) {
+            return;
+        }
+
+        $raced[] = $query->bindings;
+
+        if (str_contains($query->sql, '"role_permissions"')) {
+            DB::table('role_permissions')->insert(['role_id' => $query->bindings[0], 'permission' => $query->bindings[1]]);
+        } elseif (str_contains($query->sql, '"permissions"')) {
+            DB::table('permissions')->insert(['name' => 'race', 'key' => $query->bindings[0]]);
+        }
+    });
+
+    ($this->migration)()->up();
+
+    expect(DB::table('permissions')->orderBy('key')->pluck('name', 'key')->all())->toBe(['azoho_manage' => 'Manage aZoho', 'azoho_view' => 'View aZoho'])
+        ->and(DB::table('role_permissions')->count())->toBe(2);
 });
 
 it('repairs a renamed permission row instead of duplicating it', function () {

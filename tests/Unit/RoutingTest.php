@@ -50,6 +50,12 @@ it('defers when no connection or several take the order', function () {
         ->and([(new OutcomeMapper())->map($two)->waits, (new OutcomeMapper())->map($two)->code, (new OutcomeMapper())->map($two)->retryAfterSeconds])->toBe([true, DeliveryOutcome::DEFERRED, OutcomeMapper::ROUTING_WAIT_SECONDS]);
 });
 
+it('ignores active connections without exports when there are no routes', function () {
+    azohoConnection('shop-cz', ['export_enabled' => true]);
+
+    expect(($this->route)()->accountKey())->toBe('shop-cz');
+});
+
 it('follows azoho.route in the order of section 10', function () {
     $sk = ($this->enable)($this->sk);
     $cz = azohoConnection('shop-cz', ['export_enabled' => true]);

@@ -131,7 +131,7 @@ this order:
 1. the connection recorded when the order was first exported. Changing routes later never moves an order;
 2. the `azoho.route` mappings of the global scope, first match wins: `order:{id}`, `domain:{domain}`,
    `country:{billing ISO-2}`, `currency:{ISO}`, then `default`. The value is a connection key;
-3. with no `azoho.route` mapping at all, the only active connection.
+3. with no `azoho.route` mapping at all, the only active connection with exports enabled.
 
 If no connection or more than one could take the order, or the route names a connection that is paused, disabled,
 not connected or not export-enabled, the export waits (`AZOHO_ROUTING_NO_CONNECTION`, retried every 15 minutes)

@@ -87,13 +87,19 @@ final class ConnectionRouter
         }
 
         $active = array_values(array_filter($candidates, static fn (Connection $c) => $c->status() === 'active'));
+        $exporting = array_values(array_filter($active, static fn (Connection $c) => ($c->config()['export_enabled'] ?? false) === true));
 
-        if (count($active) !== 1) {
-            throw self::none($order, count($active) === 0 ? 'no active Zoho connection' : 'several active Zoho connections and no azoho.route mapping',
-                ['connections' => array_map(static fn (Connection $c) => $c->accountKey(), $active)]);
+        if (count($exporting) === 1) {
+            return $exporting[0];
         }
 
-        return $this->usable($active[0], $order, 'only');
+        if ($exporting === [] && count($active) === 1) {
+            // Names the one connection and why it does not take the order.
+            return $this->usable($active[0], $order, 'only');
+        }
+
+        throw self::none($order, $exporting === [] ? 'no active Zoho connection with export enabled' : 'several active Zoho connections with export enabled and no azoho.route mapping',
+            ['connections' => array_map(static fn (Connection $c) => $c->accountKey(), $exporting === [] ? $active : $exporting)]);
     }
 
     /** @return list<string> route keys in §10 order */

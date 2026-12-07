@@ -1,0 +1,52 @@
+{
+  "_meta": {
+    "endpoint": "GET /books/v3/organizations",
+    "dc": "eu",
+    "date": "2026-12-07",
+    "source": "synthetic: shaped after spec Appendix A, not recorded from Zoho. Invented data. Replace with recorded, redacted fixtures once a trial organization exists."
+  },
+  "code": 0,
+  "message": "success",
+  "organizations": [
+    {
+      "organization_id": "20000000001",
+      "name": "Example Shop SK",
+      "contact_name": "Demo Owner",
+      "email": "owner@example.test",
+      "is_default_org": true,
+      "language_code": "en",
+      "fiscal_year_start_month": 0,
+      "account_created_date": "2026-01-05",
+      "time_zone": "Europe/Bratislava",
+      "is_org_active": true,
+      "currency_id": "9000000000101",
+      "currency_code": "EUR",
+      "currency_symbol": "€",
+      "currency_format": "###,##0.00",
+      "price_precision": 2,
+      "country": "Slovakia",
+      "country_code": "SK",
+      "version": "global"
+    },
+    {
+      "organization_id": "20000000002",
+      "name": "Example Shop CZ",
+      "contact_name": "Demo Owner",
+      "email": "owner@example.test",
+      "is_default_org": false,
+      "language_code": "en",
+      "fiscal_year_start_month": 0,
+      "account_created_date": "2026-01-05",
+      "time_zone": "Europe/Prague",
+      "is_org_active": true,
+      "currency_id": "9000000000201",
+      "currency_code": "CZK",
+      "currency_symbol": "Kč",
+      "currency_format": "###,##0.00",
+      "price_precision": 2,
+      "country": "Czech Republic",
+      "country_code": "CZ",
+      "version": "global"
+    }
+  ]
+}

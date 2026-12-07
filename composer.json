@@ -1,0 +1,47 @@
+{
+  "name": "elcreator/azoho",
+  "description": "aZoho: Zoho Books accounting connector for Evolution CMS, built on the aFina integration kernel.",
+  "type": "evolutioncms-plugin",
+  "keywords": ["evo", "evocms", "evolution-cms", "zoho", "zoho-books", "accounting", "integration"],
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": "^8.3",
+    "ext-json": "*",
+    "evolution-cms/evolution": "^3.5.9",
+    "elcreator/afina": "@dev"
+  },
+  "require-dev": {
+    "pestphp/pest": "^4.0"
+  },
+  "suggest": {
+    "seiger/scommerce": "First-class commerce source, through the aFina sCommerce adapter (latest 1.x)",
+    "seiger/stask": "Optional task UI only; background execution belongs to the shared kernel TaskQueue",
+    "evolution-cms/emcp": "Exposes read-only aZoho tools to AI agents (optional)"
+  },
+  "repositories": [
+    {
+      "type": "path",
+      "url": "../aFina"
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Elcreator\\aZoho\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "pest --no-coverage"
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Elcreator\\aZoho\\aZohoServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    }
+  }
+}

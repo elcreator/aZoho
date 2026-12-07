@@ -1,0 +1,32 @@
+{
+  "_meta": {
+    "endpoint": "GET /books/v3/settings/currencies?organization_id=20000000002",
+    "dc": "eu",
+    "date": "2026-12-07",
+    "source": "synthetic: shaped after spec Appendix A, not recorded from Zoho. Invented data. Replace with recorded, redacted fixtures once a trial organization exists."
+  },
+  "code": 0,
+  "message": "success",
+  "currencies": [
+    {
+      "currency_id": "9000000000201",
+      "currency_code": "CZK",
+      "currency_name": "CZK- Czech Koruna",
+      "currency_symbol": "Kč",
+      "price_precision": 2,
+      "currency_format": "###,##0.00",
+      "is_base_currency": true,
+      "exchange_rate": 1.0
+    },
+    {
+      "currency_id": "9000000000202",
+      "currency_code": "EUR",
+      "currency_name": "EUR- Euro",
+      "currency_symbol": "€",
+      "price_precision": 2,
+      "currency_format": "###,##0.00",
+      "is_base_currency": false,
+      "exchange_rate": 25.0
+    }
+  ]
+}

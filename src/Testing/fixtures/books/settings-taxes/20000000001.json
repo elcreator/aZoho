@@ -1,0 +1,48 @@
+{
+  "_meta": {
+    "endpoint": "GET /books/v3/settings/taxes?organization_id=20000000001",
+    "dc": "eu",
+    "date": "2026-12-07",
+    "source": "synthetic: shaped after spec Appendix A, not recorded from Zoho. Invented data. Replace with recorded, redacted fixtures once a trial organization exists."
+  },
+  "code": 0,
+  "message": "success",
+  "taxes": [
+    {
+      "tax_id": "9000000000111",
+      "tax_name": "VAT 23%",
+      "tax_percentage": 23.0,
+      "tax_type": "tax",
+      "country_code": "SK",
+      "is_editable": true,
+      "status": "active"
+    },
+    {
+      "tax_id": "9000000000112",
+      "tax_name": "VAT 19%",
+      "tax_percentage": 19.0,
+      "tax_type": "tax",
+      "country_code": "SK",
+      "is_editable": true,
+      "status": "active"
+    },
+    {
+      "tax_id": "9000000000113",
+      "tax_name": "VAT 5%",
+      "tax_percentage": 5.0,
+      "tax_type": "tax",
+      "country_code": "SK",
+      "is_editable": true,
+      "status": "active"
+    },
+    {
+      "tax_id": "9000000000114",
+      "tax_name": "VAT 0%",
+      "tax_percentage": 0.0,
+      "tax_type": "tax",
+      "country_code": "SK",
+      "is_editable": true,
+      "status": "active"
+    }
+  ]
+}

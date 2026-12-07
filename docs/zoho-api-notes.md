@@ -1,0 +1,124 @@
+# Zoho Books API notes
+
+What aZoho and its fake server (`src/Testing/FakeZohoBooks.php`) assume about Zoho Accounts and Zoho Books v3.
+"Verified" means verified in the spec's Appendix A against Zoho's public documentation. "To verify" means the
+fake makes a choice that has to be checked against a Zoho Books **trial organization** (EU DC) before it can be
+relied on. Production code must not branch on a "to verify" detail, such as an error code.
+
+No real Zoho call has been made for this file. The fixtures in `src/Testing/fixtures/books/` are synthetic and
+marked `"source": "synthetic"` in their `_meta`. Recorded, redacted fixtures go to `tests/fixtures/zoho/books/`
+once a trial organization exists.
+
+## Data centres
+
+| DC | Accounts host | API domain | Status |
+|---|---|---|---|
+| us | accounts.zoho.com | www.zohoapis.com | verified |
+| eu | accounts.zoho.eu | www.zohoapis.eu | verified |
+| in | accounts.zoho.in | www.zohoapis.in | verified |
+| au | accounts.zoho.com.au | www.zohoapis.com.au | verified |
+| jp | accounts.zoho.jp | www.zohoapis.jp | verified |
+| ca | accounts.zohocloud.ca | www.zohoapis.ca | verified (note `zohocloud`) |
+| sa | accounts.zoho.sa | www.zohoapis.sa | verified |
+| uk | accounts.zoho.uk | www.zohoapis.uk | API host to verify |
+| ae | accounts.zoho.ae | www.zohoapis.ae | accounts host to verify |
+| cn | accounts.zoho.com.cn | www.zohoapis.com.cn | accounts host to verify |
+
+- **Pending:** comparing this table with `https://accounts.zoho.com/oauth/serverinfo`, as §6.4 requires. This
+  needs a real call, so it waits for the trial organization. The fake's `/oauth/serverinfo` answer
+  (`{"result":"success","locations":{dc: url}}`) has an invented shape.
+- The fake binds codes, refresh tokens and access tokens to the DC that issued them. A token used on another
+  DC's API host gets 401. Whether Zoho behaves exactly this way is to verify.
+
+## OAuth (Zoho Accounts)
+
+| Fact | Status | Fake behaviour |
+|---|---|---|
+| `GET /oauth/v2/auth` with `scope, client_id, response_type=code, redirect_uri, access_type=offline, prompt=consent, state` | verified | Approves at once and redirects (302) to `redirect_uri` with `code`, `state`, `location` and `accounts-server` |
+| Callback parameters `location`, `accounts-server` | verified | |
+| Scopes are comma-separated | to verify | The fake also accepts spaces |
+| Grant code valid 2 minutes | verified | `CODE_TTL = 120` |
+| A grant code works once | to verify | A second exchange gets `invalid_code` |
+| `POST /oauth/v2/token`, `grant_type=authorization_code` | verified | Self-client codes need no `redirect_uri` |
+| Token response `access_token, refresh_token, api_domain, token_type, expires_in=3600` | verified | |
+| Refresh returns no new refresh token | verified | |
+| `POST /oauth/v2/token/revoke?token=` | verified | Revokes the refresh token and every access token minted from it |
+| Error strings `invalid_code`, `invalid_client`, `invalid_redirect_uri`, `unsupported_grant_type` | to verify | |
+| Token errors come with HTTP 200 and an `error` field | to verify | |
+| Refresh rate limit (believed 10 tokens per refresh token per 10 minutes) and its answer | to verify | 400 `{"error":"Access Denied","error_description":…}`; the limit is `$refreshLimit` |
+| Revoke response body | to verify | `{"status":"success"}`, also for an unknown token |
+| PKCE support | to verify | Not implemented |
+
+## Books API: common
+
+| Fact | Status | Fake behaviour |
+|---|---|---|
+| Base URL `{api_domain}/books/v3` | verified | |
+| Header `Authorization: Zoho-oauthtoken {token}` | verified | Any other scheme (e.g. `Bearer`) gets 401 |
+| `organization_id` on every request | verified | |
+| `GET /organizations` needs no `organization_id` | to verify | |
+| Scope format `ZohoBooks.<module>.<CREATE\|READ\|UPDATE\|DELETE\|ALL>` | verified | Also `ZohoBooks.fullaccess.all` |
+| Items under the `settings` scope module | to verify | |
+| Status changes (`…/status/*`) need `UPDATE`; other POSTs need `CREATE` | to verify | |
+| Success envelope `{"code":0,"message":…,<resource>:…}` | to verify | |
+| HTTP 201 for creates, 200 otherwise | to verify | |
+| List paging `page`, `per_page` ≤ 200, `page_context.has_more_page` | verified for invoices; other lists to verify | Same paging on every list; also `sort_column` and `sort_order` (to verify) |
+| Default list order `created_time` descending | to verify | |
+| `last_modified_time` filter (records changed at or after it) and its format | to verify | Uses any time string `strtotime` accepts |
+| JSON body; classic `JSONString` form field | to verify | Both accepted |
+| 401 code 57 for a missing, wrong, expired or under-scoped token | to verify | |
+| 404 code 5 "Invalid URL Passed" | to verify | |
+| 404 code 1002 "… does not exist." | to verify | |
+| 400 code 4 "Invalid value passed for …" | to verify | |
+| 400 code 6041 for a missing or foreign `organization_id` | to verify | |
+| Rate limits 100/min/org, daily by plan, concurrency 5/10, 429 codes 44/45/1070 | verified | Injected faults only, no automatic limiter |
+| `Retry-After` on 429 | to verify | Injected with the fault (optional) |
+
+## Books API: resources
+
+| Resource | Status | Fake behaviour (choices to verify in brackets) |
+|---|---|---|
+| `GET /organizations` | verified | Lists the organizations of the token's DC |
+| `GET /organizations/{id}` | to verify | |
+| `GET /settings/taxes` | verified | Seeded per organization |
+| `GET /settings/taxes/{id}` | to verify | |
+| `GET /settings/currencies[/{id}]` | to verify (endpoint) | Seeded per organization |
+| Contacts create, read, update, list | to verify (Appendix A verifies only the `language_code` and `customer_sub_type` values) | [`email` is the primary contact person's email; filter by `email` (case-insensitive) and `contact_name`; duplicate display names refused with code 3062] |
+| `customer_sub_type` individual/business | verified | [Default `business`] |
+| Items `POST /items` with `name` ≤ 100, `rate`, `sku`, `product_type` goods/service/digital_service, `tax_id` | verified | |
+| Items read, update, list | to verify | [Filter by `sku`; duplicate SKU refused] |
+| Invoices CRUD, `status/sent`, `status/void`, `status/draft` | verified | New invoices are `draft`. [`status/draft` only from `void`; void is refused once payments or credits are applied (code 1015); paid and void invoices cannot be edited] |
+| `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001] |
+| Invoice body fields of Appendix A | verified | Stored as sent; totals are recomputed |
+| Ad-hoc lines without `item_id` | to verify | Accepted with a `name` |
+| Totals: line `item_total = rate × quantity`, tax per line, inclusive tax extracted from gross | to verify (rounding) | Rounded to 2 decimals per line |
+| Tax on `shipping_charge` | to verify | Not taxed |
+| Invoice list filters `status`, `reference_number`, `customer_id` | verified | |
+| Invoice list filter `invoice_number`; `status=unpaid` matching sent, partially paid, overdue and viewed | to verify | |
+| Customer payments `POST /customerpayments` with `invoices[invoice_id, amount_applied]` | verified | |
+| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`] |
+| Custom payment modes | to verify | Any non-empty string |
+| `DELETE /customerpayments/{id}` | to verify | Restores the invoice balances |
+| Credit notes CRUD, `status/open`, `status/draft`, `status/void` | verified | |
+| New credit notes are `open`; at balance 0 they become `closed`; `GET /creditnotes/{id}/refunds` | to verify | |
+| Apply `POST /creditnotes/{id}/invoices` | verified (endpoint); body and answer to verify | Body `{"invoices":[{invoice_id, amount_applied}]}`; answer `apply_to_invoices.invoices` |
+| Refund `POST /creditnotes/{id}/refunds` | verified (endpoint); body fields to verify | `date, amount, refund_mode, reference_number, from_account_id, description` |
+| Invoice statuses `overdue`, `viewed` | verified | Never produced by the fake |
+| Retainer invoices, webhooks, `customerpayments/{id}/refunds`, templates, accounts | — | Not in the Gate A fake |
+
+## Fake server
+
+- **In-process:** `FakeZohoBooks::seeded()->install($factory)` answers Zoho hosts on a Laravel HTTP client
+  factory. Use it with `preventStrayRequests()`.
+- **HTTP:** `php -S 127.0.0.1:8099 src/Testing/fake-zoho-router.php`. The environment variables are
+  `AZOHO_FAKE_STATE` (state file), `AZOHO_FAKE_DC` (default `eu`) and `AZOHO_FAKE_PUBLIC_URL` (returned as
+  `api_domain` and `accounts-server`). The `/__fake/` endpoints control the fake: `health`, `journal` (GET and
+  DELETE), `reset`, `faults` (POST and DELETE), `clock`, `expire-tokens`, `self-client-code` and
+  `records/{collection}`. They have no authentication, so use them on local and demo networks only.
+- **Journal:** every request with its method, host, path, query, decoded body, headers, status, fake-clock time,
+  fault and DC. `writes()` lists the Books writes Zoho applied, including those whose answer was lost.
+- **Faults:** `rateLimited(retryAfter, code)`, `serverError(status)`, `timeout()` (nothing applied) and
+  `timeoutAfterWrite()` (applied, answer lost). Each fault matches a method and a path glob and applies a given
+  number of times.
+- **Seed:** the OAuth client `FakeZohoBooks::CLIENT_ID` / `CLIENT_SECRET` (invented) and two EU organizations:
+  `20000000001` (SK, EUR) and `20000000002` (CZ, CZK).

@@ -1,0 +1,39 @@
+{
+  "_meta": {
+    "endpoint": "GET /books/v3/settings/taxes?organization_id=20000000002",
+    "dc": "eu",
+    "date": "2026-12-07",
+    "source": "synthetic: shaped after spec Appendix A, not recorded from Zoho. Invented data. Replace with recorded, redacted fixtures once a trial organization exists."
+  },
+  "code": 0,
+  "message": "success",
+  "taxes": [
+    {
+      "tax_id": "9000000000211",
+      "tax_name": "DPH 21%",
+      "tax_percentage": 21.0,
+      "tax_type": "tax",
+      "country_code": "CZ",
+      "is_editable": true,
+      "status": "active"
+    },
+    {
+      "tax_id": "9000000000212",
+      "tax_name": "DPH 12%",
+      "tax_percentage": 12.0,
+      "tax_type": "tax",
+      "country_code": "CZ",
+      "is_editable": true,
+      "status": "active"
+    },
+    {
+      "tax_id": "9000000000213",
+      "tax_name": "DPH 0%",
+      "tax_percentage": 0.0,
+      "tax_type": "tax",
+      "country_code": "CZ",
+      "is_editable": true,
+      "status": "active"
+    }
+  ]
+}

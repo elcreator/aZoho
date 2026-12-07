@@ -1,0 +1,153 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+const AZOHO_TABLES = ['azoho_documents', 'azoho_oauth_states', 'azoho_rate_windows'];
+
+beforeEach(function () {
+    $this->app = azohoBoot(migrate: false);
+
+    foreach (azohoMigrations('aFina') as $file) {
+        (require $file)->up();
+    }
+
+    $this->tables = fn () => (require azohoPath('database/migrations/2026_12_07_100001_create_azoho_tables.php'));
+});
+
+/** @return list<string> */
+function azohoAllTables(): array
+{
+    return array_map(static fn ($row) => $row->name, DB::select("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name"));
+}
+
+/** @return list<string> index names of a table */
+function azohoIndexes(string $table): array
+{
+    return array_map(static fn ($row) => $row->name, DB::select("select name from sqlite_master where type = 'index' and tbl_name = ? and name not like 'sqlite_%' order by name", [$table]));
+}
+
+function azohoDocument(array $override = []): array
+{
+    return $override + [
+        'connection_id' => 1,
+        'doc_type' => 'invoice',
+        'zoho_id' => '460000000000001',
+        'local_type' => 'scommerce.order',
+        'local_id' => '813',
+        'status' => 'draft',
+        'currency' => 'EUR',
+        'created_at' => '2026-12-07 10:00:00',
+        'updated_at' => '2026-12-07 10:00:00',
+    ];
+}
+
+it('creates the three aZoho tables with the spec columns and indexes', function () {
+    ($this->tables)()->up();
+
+    expect(Schema::hasTable('azoho_documents'))->toBeTrue()
+        ->and(Schema::getColumnListing('azoho_documents'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'external_ref_id', 'doc_type', 'role', 'zoho_id', 'zoho_number', 'parent_zoho_id',
+            'local_type', 'local_id', 'status', 'finalized', 'currency', 'total', 'balance', 'exchange_rate', 'local_total',
+            'drift_amount', 'drift_flag', 'drift_resolved_by', 'drift_note', 'emitted', 'trigger_name', 'correlation_id',
+            'zoho_last_modified_at', 'last_seen_at', 'created_at', 'updated_at',
+        ])
+        ->and(azohoIndexes('azoho_documents'))->toEqualCanonicalizing([
+            'azoho_documents_conn_type_zoho', 'azoho_documents_local', 'azoho_documents_conn_status',
+            'azoho_documents_drift', 'azoho_documents_seen',
+        ])
+        ->and(Schema::getColumnListing('azoho_oauth_states'))->toEqualCanonicalizing([
+            'id', 'state_hash', 'connection_id', 'user_id', 'data_centre', 'redirect_uri', 'code_verifier_enc',
+            'expires_at', 'consumed_at', 'created_at',
+        ])
+        ->and(azohoIndexes('azoho_oauth_states'))->toEqualCanonicalizing(['azoho_oauth_states_hash', 'azoho_oauth_states_expiry'])
+        ->and(Schema::getColumnListing('azoho_rate_windows'))->toEqualCanonicalizing([
+            'organization_id', 'window_kind', 'window_start', 'used', 'updated_at',
+        ]);
+});
+
+it('fills the documented defaults of a document row', function () {
+    ($this->tables)()->up();
+    DB::table('azoho_documents')->insert(azohoDocument());
+
+    $row = DB::table('azoho_documents')->first();
+
+    expect($row->role)->toBe('primary')
+        ->and((int) $row->finalized)->toBe(0)
+        ->and((int) $row->drift_flag)->toBe(0)
+        ->and((int) $row->emitted)->toBe(0)
+        ->and((float) $row->total)->toBe(0.0);
+});
+
+it('keeps one document per connection, type and Zoho id', function () {
+    ($this->tables)()->up();
+    DB::table('azoho_documents')->insert(azohoDocument());
+    DB::table('azoho_documents')->insert(azohoDocument(['doc_type' => 'credit_note']));
+    DB::table('azoho_documents')->insert(azohoDocument(['connection_id' => 2]));
+
+    expect(fn () => DB::table('azoho_documents')->insert(azohoDocument()))->toThrow(QueryException::class)
+        ->and(DB::table('azoho_documents')->count())->toBe(3);
+});
+
+it('keeps one OAuth state per hash', function () {
+    ($this->tables)()->up();
+    $state = [
+        'state_hash' => hash('sha256', 'state'), 'connection_id' => 1, 'user_id' => 1, 'data_centre' => 'eu',
+        'redirect_uri' => 'https://shop.example.test/azoho/oauth/callback', 'expires_at' => '2026-12-07 10:10:00', 'created_at' => '2026-12-07 10:00:00',
+    ];
+    DB::table('azoho_oauth_states')->insert($state);
+
+    expect(fn () => DB::table('azoho_oauth_states')->insert($state))->toThrow(QueryException::class);
+});
+
+it('keys rate windows by organization, kind and start', function () {
+    ($this->tables)()->up();
+    $window = ['organization_id' => '20000000001', 'window_kind' => 'm', 'window_start' => '2026-12-07 10:00:00', 'used' => 1, 'updated_at' => '2026-12-07 10:00:05'];
+    DB::table('azoho_rate_windows')->insert($window);
+    DB::table('azoho_rate_windows')->insert(['window_kind' => 'd'] + $window);
+
+    expect(fn () => DB::table('azoho_rate_windows')->insert($window))->toThrow(QueryException::class);
+});
+
+it('runs up twice without harm and keeps existing rows', function () {
+    ($this->tables)()->up();
+    DB::table('azoho_documents')->insert(azohoDocument());
+
+    ($this->tables)()->up();
+
+    expect(DB::table('azoho_documents')->count())->toBe(1);
+});
+
+it('drops only its own tables on down and can migrate up again', function () {
+    $kernel = azohoAllTables();
+    ($this->tables)()->up();
+
+    expect(array_values(array_diff(azohoAllTables(), $kernel)))->toEqualCanonicalizing(AZOHO_TABLES);
+
+    ($this->tables)()->down();
+
+    expect(azohoAllTables())->toBe($kernel);
+
+    ($this->tables)()->up();
+
+    expect(Schema::hasTable('azoho_documents'))->toBeTrue();
+});
+
+it('creates no kernel table and no afina_ table of its own', function () {
+    $sources = implode("\n", array_map('file_get_contents', azohoMigrations()));
+
+    preg_match_all("~(?:create|table|dropIfExists|hasTable)\\('([a-z_]+)'~", $sources, $m);
+
+    expect(array_values(array_unique(array_filter($m[1], static fn ($t) => str_starts_with($t, 'afina_')))))->toBe([]);
+});
+
+it('runs the full kernel plus aZoho migration set on SQLite, without core permission tables', function () {
+    $this->app = azohoBoot();
+
+    expect(Schema::hasTable('afina_connections'))->toBeTrue()
+        ->and(Schema::hasTable('azoho_documents'))->toBeTrue()
+        ->and(Schema::hasTable('permissions'))->toBeFalse();
+});

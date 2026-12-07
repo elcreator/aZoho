@@ -40,6 +40,7 @@ final class ZohoOperations
 
     /**
      * A key per §21.1: lower-case ASCII segments; a subject that makes it too long is hashed.
+     * A subject the segment rule changes gets a hash of its original, so `A/B`, `A-B` and `a-b` stay apart.
      * The qualifier may hold several segments (`eur/{hash}`).
      */
     public static function key(string $connectionId, string $operation, string $subject, ?string $qualifier = null): string
@@ -48,7 +49,8 @@ final class ZohoOperations
         $qualifier = $qualifier === null ? null : implode('/', array_filter(array_map($segment, explode('/', $qualifier)), static fn ($s) => $s !== ''));
         $build = static fn (string $subject) => implode('/', array_filter(['azoho', $segment($connectionId), $segment($operation), $subject,
             $qualifier], static fn ($s) => $s !== null && $s !== ''));
-        $key = $build($segment($subject));
+        $readable = $segment($subject);
+        $key = $build($readable === $subject ? $readable : $readable . '-' . substr(hash('sha256', $subject), 0, 8));
 
         return strlen($key) <= self::MAX_KEY ? $key : $build('h-' . substr(hash('sha256', $subject), 0, 32));
     }

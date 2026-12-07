@@ -24,7 +24,8 @@ it('builds section 21.1 keys and hashes a subject that would make them too long'
     $long = ZohoOperations::key('c-1', 'item.create', 'sku-' . str_repeat('X', 300));
 
     expect(ZohoOperations::key('C-1', 'contact.create', 'user-15', 'EUR'))->toBe('azoho/c-1/contact.create/user-15/eur')
-        ->and(ZohoOperations::key('c-1', 'item.create', 'sku-WF RO/500'))->toBe('azoho/c-1/item.create/sku-wf-ro-500')
+        ->and(ZohoOperations::key('c-1', 'item.create', 'sku-wf-ro-500'))->toBe('azoho/c-1/item.create/sku-wf-ro-500')
+        ->and(ZohoOperations::key('c-1', 'item.create', 'sku-WF RO/500'))->toBe('azoho/c-1/item.create/sku-wf-ro-500-' . substr(hash('sha256', 'sku-WF RO/500'), 0, 8))
         ->and(ZohoOperations::key('c-1', 'contact.update', 'user-15', 'eur/ABCDEF'))->toBe('azoho/c-1/contact.update/user-15/eur/abcdef')
         ->and($long)->toBe('azoho/c-1/item.create/h-' . substr(hash('sha256', 'sku-' . str_repeat('X', 300)), 0, 32))
         ->and(strlen($long))->toBeLessThanOrEqual(191);

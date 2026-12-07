@@ -33,7 +33,7 @@ it('creates a missing item by SKU and remembers it', function () {
     expect($resolution->source)->toBe(ItemResolution::CREATED)
         ->and($item)->toMatchArray(['name' => 'Water filter RO 500', 'sku' => 'WF-RO-500', 'rate' => 81.3, 'product_type' => 'goods', 'item_type' => 'sales'])
         ->and(($this->ref)('WF-RO-500')->externalId)->toBe($resolution->itemId)
-        ->and(DB::table('afina_operations')->value('idempotency_key'))->toBe('azoho/' . $this->connection->id() . '/item.create/sku-wf-ro-500')
+        ->and(DB::table('afina_operations')->value('idempotency_key'))->toBe('azoho/' . $this->connection->id() . '/item.create/sku-wf-ro-500-' . substr(hash('sha256', 'sku-WF-RO-500'), 0, 8))
         ->and([$again->source, $again->itemId])->toBe([ItemResolution::REFERENCE, $resolution->itemId])
         ->and($this->fake->calls())->toBe([]);
 });
@@ -87,6 +87,15 @@ it('keys a variant by its own SKU and creates services as service items', functi
     expect($this->fake->record('items', $resolution->itemId))->toMatchArray(['sku' => 'WF-RO-500-XL', 'product_type' => 'service'])
         ->and(($this->ref)('WF-RO-500-XL'))->not->toBeNull();
 });
+
+it('creates one item per SKU even when two SKUs read alike in a key', function (string $first, string $second) {
+    $a = ($this->items)()->resolve(azohoLine(['sku' => $first, 'productSku' => $first]), $this->connection);
+    $b = ($this->items)()->resolve(azohoLine(['sku' => $second, 'productSku' => $second]), $this->connection);
+
+    expect($a->itemId)->not->toBe($b->itemId)
+        ->and([$this->fake->record('items', $a->itemId)['sku'], $this->fake->record('items', $b->itemId)['sku']])->toBe([$first, $second])
+        ->and(DB::table('afina_operations')->pluck('state')->all())->toBe(['succeeded', 'succeeded']);
+})->with(['slash and dash' => ['A/B', 'A-B'], 'case' => ['ABC', 'abc']]);
 
 it('takes an azoho.item override by SKU before searching Zoho', function () {
     azohoMapping(MappingDomains::ITEM, 'sku:WF-RO-500', '460000000012345', $this->connection->id());

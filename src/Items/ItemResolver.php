@@ -113,7 +113,8 @@ final class ItemResolver
 
         $payload = $this->payload($line, $sku, $service, $taxClass, $connection);
         $key = ZohoOperations::key($connection->id(), 'item.create', 'sku-' . $sku);
-        $result = $this->operations->write($connection, 'item.create', $key, $payload,
+        // One create per SKU: a price or name change before a retry is not another request.
+        $result = $this->operations->write($connection, 'item.create', $key, ['sku' => $sku],
             static function () use ($client, $payload) {
                 $item = $client->post('/items', $payload)->json('item', []);
 

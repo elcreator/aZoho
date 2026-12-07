@@ -74,27 +74,27 @@ final class ContactResolver
         }
 
         $payload = $this->payloads->build($order, $identity, $connection, $taxFields);
-        $adopted = $this->dedupe($identity, $currency, $connection, $client);
-
-        if ($adopted !== null) {
-            return $this->attach($query, $adopted, ['currency' => $currency, 'adopted' => true]);
-        }
-
         $key = ZohoOperations::key($connection->id(), 'contact.create', $identity->subject(), $currency);
+        // The email check runs inside the operation: after a lost answer the kernel's recovery finds aZoho's own contact first.
+        $adopt = fn () => $this->dedupe($identity, $currency, $connection, $client);
 
         try {
-            $id = $this->create($connection, $client, $key, $payload, $currency);
+            $result = $this->create($connection, $client, $key, $payload, $currency, $adopt);
         } catch (AZohoException $e) {
             if (($e->context['zoho_code'] ?? null) !== self::DUPLICATE_NAME) {
                 throw $e;
             }
 
-            // Someone else holds the name; the email check above found no contact of this customer.
+            // Someone else holds the name; the email check found no contact of this customer.
             $payload = $this->payloads->build($order, $identity, $connection, $taxFields, $identity->tag());
-            $id = $this->create($connection, $client, ZohoOperations::key($connection->id(), 'contact.create', $identity->subject(), $currency . '-2'), $payload, $currency);
+            $result = $this->create($connection, $client, ZohoOperations::key($connection->id(), 'contact.create', $identity->subject(), $currency . '-2'), $payload, $currency);
         }
 
-        return $this->attach($query, $id, ['currency' => $currency, 'address_hash' => ContactPayload::addressHash($payload['billing_address'] ?? null)]);
+        if ($result['adopted'] ?? false) {
+            return $this->attach($query, $result['zoho_id'], ['currency' => $currency, 'adopted' => true]);
+        }
+
+        return $this->attach($query, $result['zoho_id'], ['currency' => $currency, 'address_hash' => ContactPayload::addressHash($payload['billing_address'] ?? null)]);
     }
 
     /** The reference binding of a customer's contact in a connection. */
@@ -139,12 +139,23 @@ final class ContactResolver
         };
     }
 
-    /** @param array<string, mixed> $payload */
-    private function create(Connection $connection, ZohoHttpClient $client, string $key, array $payload, string $currency): string
+    /**
+     * @param array<string, mixed> $payload
+     * @param (callable(): ?string)|null $adopt finds an existing contact to use instead of creating one
+     * @return array{zoho_id: string, adopted?: bool}
+     */
+    private function create(Connection $connection, ZohoHttpClient $client, string $key, array $payload, string $currency, ?callable $adopt = null): array
     {
         $name = (string) $payload['contact_name'];
-        $result = $this->operations->write($connection, 'contact.create', $key, $payload,
-            static function () use ($client, $payload) {
+        // One create per customer and currency: changed order data before a retry is not another request.
+        $result = $this->operations->write($connection, 'contact.create', $key, ['currency' => $currency],
+            static function () use ($client, $payload, $adopt) {
+                $adopted = $adopt === null ? null : $adopt();
+
+                if ($adopted !== null) {
+                    return ['zoho_id' => $adopted, 'adopted' => true];
+                }
+
                 $contact = $client->post('/contacts', $payload)->json('contact', []);
 
                 return ['zoho_id' => (string) ($contact['contact_id'] ?? ''), 'name' => (string) ($contact['contact_name'] ?? '')];
@@ -165,7 +176,7 @@ final class ContactResolver
             throw new ConflictException(ConflictException::REFERENCE, 'Zoho created the contact without returning its id.', ['key' => $key]);
         }
 
-        return (string) $result['zoho_id'];
+        return $result;
     }
 
     /** Pushes the order's billing address when it differs from the one aZoho pushed last (§11.5). */

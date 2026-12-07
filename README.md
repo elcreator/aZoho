@@ -48,7 +48,8 @@ Add `environment` (`live`, the default, or `test`) for a connection that takes t
 aZoho also declares the Zoho kind to the aFina kernel, so a Zoho connection can be created and edited from aFina's
 connection screen, CLI and MCP tools as well: label, data centre and the OAuth client. Connecting the account (step 2)
 and choosing the organization (step 3) always happen in aZoho. aFina's "test" button reports `pending_auth` until
-then, and `active` only after a successful read from Zoho; it never lifts `needs_reauth`. Saving the form in aFina
+the account is connected, and `active` only after a successful read from Zoho (before step 3 it adds "Choose the
+Zoho organization"). It never lifts `needs_reauth`, and it leaves a paused or disabled connection alone. Saving the form in aFina
 keeps the tokens and the organization; changing the data centre afterwards asks for a new grant. aFina refuses to
 delete a connection that has Zoho documents or a stored grant: disconnect it in aZoho first.
 
@@ -133,8 +134,10 @@ this order:
 3. with no `azoho.route` mapping at all, the only active connection.
 
 If no connection or more than one could take the order, or the route names a connection that is paused, disabled,
-not connected or not export-enabled, the export waits (`AZOHO_ROUTING_NO_CONNECTION`, retried every 15 minutes
-without using attempts) until you add a route or enable the connection. Orders are read only through the aFina
+not connected or not export-enabled, the export waits (`AZOHO_ROUTING_NO_CONNECTION`, retried every 15 minutes)
+until you add a route or enable the connection. aFina counts no attempts for these waits up to its wait limit
+(`delivery.wait_limit`, by default 50 waits or 24 hours per delivery, so about 12 hours here); after that each
+wait uses an attempt and the delivery can end as dead. Fix routing within a few hours, or redeliver it later. Orders are read only through the aFina
 order provider (`OrderProviderInterface`).
 
 ## Contacts
@@ -142,9 +145,10 @@ order provider (`OrderProviderInterface`).
 A Zoho contact is found or created for each customer and remembered as an aFina external reference
 (`zoho.books.contact`), per connection and environment:
 
-- **Registered customers** are keyed by the web user id, **guests** by a SHA-256 hash of their lower-cased email.
-  The hash is not reversible, but it is still personal data: aFina's erasure removes the reference with the rest
-  of the subject's data. A guest order without an email stops with `AZOHO_CONTACT_IDENTITY_MISSING`.
+- **Registered customers** are keyed by the web user id (`evo.web_user`), **guests** by a SHA-256 hash of their
+  lower-cased, trimmed email (`evo.guest_email`). The hash is not reversible, but it is still personal data: to
+  erase a guest, pass `evo.guest_email` with that hash to aFina's subject erasure. A guest order without an email
+  stops with `AZOHO_CONTACT_IDENTITY_MISSING`.
 - **B2B or B2C**: a contact is `business` when the order's customer is a company, has a company name or a VAT
   number, otherwise `individual`. The VAT number goes to `vat_reg_no`. `vat_validated` is not used for contacts:
   as aFina's README says, trust it only when the site sets it on the server, and the tax rules decide with it.
@@ -163,6 +167,10 @@ A Zoho contact is found or created for each customer and remembered as an aFina 
   (`EVO #15` or `EVO guest 1a2b3c4d`).
 - When the billing address changed since aZoho last wrote it, the contact is updated before the next invoice
   (`contacts.refresh_address_before_invoice`). Adopted contacts are never overwritten.
+- aZoho never deletes or merges Zoho contacts. Erasing a customer in EVO does not reach Zoho: accounting records
+  are kept there under the retention duty, so remove or anonymize them in Zoho yourself where the law allows.
+- `contacts.custom_field_evo_key` writes the local identity into that Zoho custom field. Looking contacts up by
+  it is not implemented yet (the Zoho filter is unverified).
 
 A create whose answer was lost is never sent twice: aZoho looks the contact up in Zoho by its exact name and
 currency first.

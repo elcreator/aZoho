@@ -163,6 +163,9 @@ Choices made without a trial organization. Each is the conservative option; all 
   change when a second currency appears.
 - Adopted contacts (found by email, not created by aZoho) never get an address update.
 - A guest order without an email stops; aZoho never creates a contact without an identity.
+- Dedupe is by email only, as §11.2 says; a VAT number is not a lookup key. Lookup by
+  `contacts.custom_field_evo_key` (§11.3 "used for dedupe if configured") is not implemented: the custom-field
+  filter of `GET /contacts` is to verify. The field is written on create.
 - Ad-hoc lines with no `azoho.account` `adhoc` item go without `item_id` (see the invoice notes above).
 - Whether Zoho copies the contact's address into an invoice at creation, or reads it live, decides whether the
   address refresh before an invoice is needed. aZoho refreshes it (conservative).

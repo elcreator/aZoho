@@ -17,7 +17,6 @@ use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\OAuth\DataCentre;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Declares the Zoho connection kind to the aFina kernel (K36), so a Zoho connection can be
@@ -89,6 +88,16 @@ final class ZohoConnectionSource implements ConnectionSource
             return new ConnectionCheck('needs_reauth', 'Zoho needs a new authorization. Connect again in aZoho.', ['connected' => true]);
         }
 
+        if (in_array($connection->status(), ['paused', 'disabled'], true)) {
+            // The kernel keeps a paused or disabled status whatever the check says; aZoho sends nothing for it.
+            return new ConnectionCheck('degraded', "The connection is {$connection->status()}; aZoho does not call Zoho for it. Resume it, then test.", ['connected' => true], false);
+        }
+
+        if (in_array($connection->status(), ['error', 'pending_auth'], true)) {
+            // The token manager uses active or degraded connections only; a test retries one an earlier check failed.
+            $connection = $this->connections->transitionStatus($connection->id(), 'degraded', 'Testing the Zoho connection again.', ['error', 'pending_auth']);
+        }
+
         $selected = (string) ($settings['organization_id'] ?? '') !== '';
 
         try {
@@ -120,17 +129,11 @@ final class ZohoConnectionSource implements ConnectionSource
             return [];
         }
 
-        $blockers = [];
-        $references = DB::table('afina_external_refs')->where('connection_id', $connection->id())->count();
-
-        if ($references > 0) {
-            $blockers[] = "{$references} references to Zoho records (contacts, items, documents) belong to it.";
-        }
-
+        // The kernel already refuses while external references, operations or deliveries remain.
         if ($connection->hasCredentials() && ($this->connections->credentials($connection->id())['refresh_token'] ?? '') !== '') {
-            $blockers[] = 'It holds a Zoho authorization: disconnect it in aZoho first, which revokes the token at Zoho.';
+            return ['It holds a Zoho authorization: disconnect it in aZoho first, which revokes the token at Zoho.'];
         }
 
-        return $blockers;
+        return [];
     }
 }

@@ -151,6 +151,21 @@ it('follows contacts.on_ambiguous when several customers have the email', functi
     };
 })->with(['park', 'oldest', 'create_new']);
 
+it('creates the parked contact later even when the order data changed meanwhile', function () {
+    foreach (['Jana One', 'Jana Two'] as $name) {
+        ($this->zoho)()->post('/contacts', ['contact_name' => $name, 'currency_id' => AZOHO_EUR,
+            'contact_persons' => [['email' => 'jana@example.test', 'is_primary_contact' => true]]]);
+    }
+
+    $parked = azohoCatch(fn () => $this->contacts->resolve(azohoOrder(), $this->connection));
+    $moved = azohoOrder(['billing' => ['name' => 'Jana Nováková', 'line1' => 'Nová 9', 'city' => 'Košice', 'postcode' => '04001', 'country' => 'SK']]);
+    $id = ($this->resolvers)(['contacts' => ['on_ambiguous' => 'create_new']])['contacts']->resolve($moved, $this->connection);
+
+    expect($parked->errorCode)->toBe(MappingException::CONTACT_AMBIGUOUS)
+        ->and($this->fake->record('contacts', $id)['billing_address']['city'])->toBe('Košice')
+        ->and(DB::table('afina_operations')->pluck('state')->all())->toBe(['succeeded']);
+});
+
 it('needs an azoho.currency mapping and sends nothing without it', function () {
     $e = azohoCatch(fn () => $this->contacts->resolve(azohoOrder(['currency' => 'USD']), $this->connection));
 
@@ -206,6 +221,7 @@ it('looks a contact up after a lost answer instead of creating it twice', functi
     expect($e)->toBeInstanceOf(InDoubtException::class)
         ->and(array_column($this->fake->records('contacts'), 'contact_id'))->toBe([$id])
         ->and($this->fake->writes('/books/v3/contacts'))->toHaveCount(1)
-        // Without the email check the kernel recovery finds it by name; with it, the email check adopts it first.
-        ->and(DB::table('afina_operations')->value('state'))->toBe($dedupe ? 'unknown' : 'succeeded');
+        // The kernel recovery finds aZoho's own contact by name before the email check could adopt it.
+        ->and(DB::table('afina_operations')->value('state'))->toBe('succeeded')
+        ->and(($this->ref)(ContactIdentity::WEB_USER, '15')->metadata)->toHaveKey('address_hash');
 })->with(['recovered by name' => false, 'adopted by email' => true]);

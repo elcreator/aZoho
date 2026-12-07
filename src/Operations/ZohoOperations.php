@@ -56,7 +56,7 @@ final class ZohoOperations
     /**
      * Runs one NORMAL_WRITE and returns what the effect (or the recovery) returned.
      *
-     * @param array<string, mixed> $body the effective request body; its hash guards the key
+     * @param array<string, mixed> $body what makes the request this one; its hash guards the key
      * @param callable(): array<string, mixed> $effect sends the write; returns the minimal result
      * @param callable(): Recovery $recover looks the record up in Zoho after an unknown outcome
      * @return array<string, mixed>

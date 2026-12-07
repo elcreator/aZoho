@@ -138,7 +138,7 @@ it('refuses a kernel delete while Zoho references or a grant exist', function ()
     expect(DB::table('afina_connections')->where('id', $pending)->exists())->toBeFalse()
         ->and($refused)->toBeInstanceOf(ConnectionRefused::class)
         ->and($refused->reason)->toBe(ConnectionRefused::IN_USE)
-        ->and($refused->details)->toHaveCount(2);
+        ->and($refused->details[array_key_last($refused->details)])->toContain('disconnect it in aZoho first');
 });
 
 it('lets the config path and the kernel path meet without duplicates', function () {
@@ -165,3 +165,28 @@ it('degrades instead of failing while Zoho is unavailable', function () {
 
     expect([$saved->check->status, $saved->connection->status()])->toBe(['degraded', 'degraded']);
 });
+
+it('leaves a paused or disabled connection alone and calls no Zoho', function (string $status) {
+    $id = ($this->kernelCreate)()->connection->id();
+    ($this->connect)($id);
+    azohoConnections()->transitionStatus($id, $status);
+    $this->fake->clearJournal();
+
+    $tested = $this->manager->test($id);
+    $saved = $this->manager->update($id, azohoConnections()->get($id)->configRevision(), ['label' => 'Renamed', 'data_centre' => 'eu']);
+
+    expect([$tested->connection->status(), $tested->check->checked, $saved->connection->status()])->toBe([$status, false, $status])
+        ->and($tested->check->message)->toContain("is {$status}")
+        ->and($this->fake->calls())->toBe([]);
+})->with(['paused', 'disabled']);
+
+it('lets a test bring a connection back from error or pending_auth after a read', function (string $status) {
+    $id = ($this->kernelCreate)()->connection->id();
+    ($this->connect)($id);
+    azohoConnections()->transitionStatus($id, $status);
+
+    $tested = $this->manager->test($id);
+
+    expect([$tested->check->status, $tested->connection->status()])->toBe(['active', 'active'])
+        ->and($this->fake->lastCall()->path)->toBe('/books/v3/organizations/' . FakeZohoBooks::ORGANIZATION_ID);
+})->with(['error', 'pending_auth']);

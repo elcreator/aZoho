@@ -31,6 +31,32 @@ it('keeps a site override over the defaults', function () {
         ->and($this->app['config']->get('cms.settings.aZoho.services'))->toBe(['books']);
 });
 
+it('keeps nested defaults next to a nested site override', function () {
+    $this->app['config']->set('cms.settings.aZoho', ['rate' => ['per_minute' => 40], 'tax' => ['vies' => ['enabled' => true]]]);
+
+    (new aZohoServiceProvider($this->app))->register();
+
+    expect($this->app['config']->get('cms.settings.aZoho.rate'))->toBe(['per_minute' => 40, 'per_day' => 1800])
+        ->and($this->app['config']->get('cms.settings.aZoho.tax.vies'))->toBe(['enabled' => true, 'on_unavailable' => 'defer'])
+        ->and($this->app['config']->get('cms.settings.aZoho.oauth.state_ttl_seconds'))->toBe(600);
+});
+
+it('replaces lists from the site whole instead of merging them by index', function () {
+    $this->app['config']->set('cms.settings.aZoho', [
+        'services' => ['crm'],
+        'invoice' => ['completion_statuses' => [], 'shipment_statuses' => [3, 4]],
+        'tax' => ['eu_countries' => ['SK']],
+    ]);
+
+    (new aZohoServiceProvider($this->app))->register();
+
+    expect($this->app['config']->get('cms.settings.aZoho.services'))->toBe(['crm'])
+        ->and($this->app['config']->get('cms.settings.aZoho.invoice.completion_statuses'))->toBe([])
+        ->and($this->app['config']->get('cms.settings.aZoho.invoice.shipment_statuses'))->toBe([3, 4])
+        ->and($this->app['config']->get('cms.settings.aZoho.invoice.trigger'))->toBe('on_payment')
+        ->and($this->app['config']->get('cms.settings.aZoho.tax.eu_countries'))->toBe(['SK']);
+});
+
 it('registers its translations and migrations on boot', function () {
     $paths = [];
     $this->app->instance('translator', new Translator(new FileLoader(new Filesystem(), azohoPath('lang')), 'en'));

@@ -35,7 +35,7 @@ class aZohoServiceProvider extends ServiceProvider
 
     public function register(): void
     {
-        $this->mergeConfigFrom(dirname(__DIR__) . '/config/aZoho.php', 'cms.settings.' . self::NAME);
+        $this->mergePackageConfig();
 
         $this->app->bindIf(ThrottleStore::class, static fn ($app) => new KernelThrottleStore($app->make(ConnectionRepository::class)));
         $this->app->singleton(ZohoConnections::class, static fn ($app) => new ZohoConnections($app->make(ConnectionRepository::class)));
@@ -85,6 +85,36 @@ class aZohoServiceProvider extends ServiceProvider
         if (method_exists($this->app, 'registerRoutingModule')) {
             $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
         }
+    }
+
+    /** Site overrides win key by key at every depth, so overriding `rate.per_minute` keeps `rate.per_day`. */
+    private function mergePackageConfig(): void
+    {
+        $config = $this->app->make('config');
+        $key = 'cms.settings.' . self::NAME;
+        $site = $config->get($key, []);
+
+        $config->set($key, self::mergeConfig(require dirname(__DIR__) . '/config/aZoho.php', is_array($site) ? $site : []));
+    }
+
+    /**
+     * Associative arrays merge recursively; lists and scalars from the site replace the default whole,
+     * so a shorter status list or an emptied list does not keep default entries.
+     *
+     * @param array<array-key, mixed> $defaults
+     * @param array<array-key, mixed> $site
+     * @return array<array-key, mixed>
+     */
+    public static function mergeConfig(array $defaults, array $site): array
+    {
+        foreach ($site as $name => $value) {
+            $default = $defaults[$name] ?? null;
+            $defaults[$name] = is_array($value) && is_array($default) && $value !== [] && !array_is_list($value) && !array_is_list($default)
+                ? self::mergeConfig($default, $value)
+                : $value;
+        }
+
+        return $defaults;
     }
 
     /** @return array<string, mixed> `cms.settings.aZoho` */

@@ -163,6 +163,27 @@ it('takes the caller number with ignore_auto_number_generation and refuses a dup
         ->and($this->fake->records('invoices'))->toHaveCount(1);
 });
 
+it('refuses an auto number that a manual document already took and keeps the series', function () {
+    $contact = azohoContact();
+    $manual = azohoInvoice($contact['contact_id'], ['invoice_number' => 'INV-000001'], ['ignore_auto_number_generation' => 'true']);
+    $auto = azohoInvoice($contact['contact_id']);
+    $creditNote = fn (array $query = [], array $override = []) => azohoPost('/creditnotes', $override + [
+        'customer_id' => $contact['contact_id'],
+        'line_items' => [['name' => 'Kettle', 'rate' => 40.0, 'quantity' => 1, 'tax_id' => AZOHO_VAT_23]],
+    ], $query);
+    $manualCredit = $creditNote(['ignore_auto_number_generation' => 'true'], ['creditnote_number' => 'CN-00001']);
+    $autoCredit = $creditNote();
+
+    expect($manual->status())->toBe(201)
+        ->and($auto->status())->toBe(400)
+        ->and($auto->json('code'))->toBe(FakeErrors::DUPLICATE_NUMBER)
+        ->and($this->fake->records('invoices'))->toHaveCount(1)
+        ->and($manualCredit->status())->toBe(201)
+        ->and($autoCredit->status())->toBe(400)
+        ->and($autoCredit->json('code'))->toBe(FakeErrors::DUPLICATE_NUMBER)
+        ->and($this->fake->records('creditnotes'))->toHaveCount(1);
+});
+
 it('validates the customer, lines, item and tax of an invoice', function () {
     $contact = azohoContact();
 
@@ -220,6 +241,32 @@ it('records an overpayment as unused amount and rejects applying more than paid'
         ->and($tooMuch->status())->toBe(201)
         ->and(azohoPost('/customerpayments', ['customer_id' => $contact['contact_id'], 'payment_mode' => '', 'amount' => 1])->status())->toBe(400)
         ->and(azohoPost('/customerpayments', ['customer_id' => '404', 'payment_mode' => 'cash', 'amount' => 1])->status())->toBe(400);
+});
+
+it('checks several rows for one invoice against its balance together', function () {
+    $contact = azohoContact();
+    $id = azohoInvoice($contact['contact_id'])->json('invoice.invoice_id');
+    azohoPost("/invoices/{$id}/status/sent", []);
+
+    $twice = azohoPost('/customerpayments', ['customer_id' => $contact['contact_id'], 'payment_mode' => 'cash', 'amount' => 120, 'invoices' => [
+        ['invoice_id' => $id, 'amount_applied' => 60],
+        ['invoice_id' => $id, 'amount_applied' => 60],
+    ]]);
+    azohoPost('/customerpayments', ['customer_id' => $contact['contact_id'], 'payment_mode' => 'cash', 'amount' => 84.55, 'invoices' => [['invoice_id' => $id, 'amount_applied' => 84.55]]]);
+    $creditId = azohoPost('/creditnotes', [
+        'customer_id' => $contact['contact_id'],
+        'line_items' => [['name' => 'Kettle', 'rate' => 40.0, 'quantity' => 1, 'tax_id' => AZOHO_VAT_23]],
+    ])->json('creditnote.creditnote_id');
+    $credits = azohoPost("/creditnotes/{$creditId}/invoices", ['invoices' => [
+        ['invoice_id' => $id, 'amount_applied' => 15],
+        ['invoice_id' => $id, 'amount_applied' => 15],
+    ]]);
+
+    expect($twice->status())->toBe(400)
+        ->and($credits->status())->toBe(400)
+        ->and($this->fake->records('customerpayments'))->toHaveCount(1)
+        ->and($this->fake->record('invoices', $id))->toMatchArray(['balance' => 20.0, 'credits_applied' => 0.0])
+        ->and($this->fake->record('creditnotes', $creditId))->toMatchArray(['balance' => 49.2]);
 });
 
 it('refuses to apply a payment to another customer invoice', function () {

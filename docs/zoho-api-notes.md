@@ -111,7 +111,7 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Items `POST /items` with `name` ≤ 100, `rate`, `sku`, `product_type` goods/service/digital_service, `tax_id` | verified | |
 | Items read, update, list | to verify | [Filter by `sku`; duplicate SKU refused] |
 | Invoices CRUD, `status/sent`, `status/void`, `status/draft` | verified | New invoices are `draft`. [`status/draft` only from `void`; void is refused once payments or credits are applied (code 1015); paid and void invoices cannot be edited] |
-| `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001] |
+| `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001, also an auto number a manual invoice already took, and the series then does not advance] |
 | Invoice body fields of Appendix A | verified | Stored as sent; totals are recomputed |
 | Ad-hoc lines without `item_id` | to verify | Accepted with a `name` |
 | Totals: line `item_total = rate × quantity`, tax per line, inclusive tax extracted from gross | to verify (rounding) | Rounded to 2 decimals per line |
@@ -119,7 +119,7 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Invoice list filters `status`, `reference_number`, `customer_id` | verified | |
 | Invoice list filter `invoice_number`; `status=unpaid` matching sent, partially paid, overdue and viewed | to verify | |
 | Customer payments `POST /customerpayments` with `invoices[invoice_id, amount_applied]` | verified | |
-| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`] |
+| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`; several rows for one invoice together may not exceed its balance, for payments and credits alike] |
 | Custom payment modes | to verify | Any non-empty string |
 | `DELETE /customerpayments/{id}` | to verify | Restores the invoice balances |
 | Credit notes CRUD, `status/open`, `status/draft`, `status/void` | verified | |

@@ -779,6 +779,8 @@ final class FakeBooksApi
     {
         $org = $this->org();
         $applications = [];
+        // Running total per invoice: several rows for one invoice share its balance.
+        $applied = [];
 
         foreach (is_array($rows) ? $rows : [] as $row) {
             $invoice = $org['invoices'][(string) ($row['invoice_id'] ?? '')] ?? throw self::invalid('invoice_id');
@@ -792,10 +794,13 @@ final class FakeBooksApi
             }
 
             $amount = round((float) ($row['amount_applied'] ?? 0), 2);
+            $total = round(($applied[$invoice['invoice_id']] ?? 0.0) + $amount, 2);
 
-            if ($amount <= 0 || $amount > $invoice['balance'] + self::EPSILON) {
+            if ($amount <= 0 || $total > $invoice['balance'] + self::EPSILON) {
                 throw self::invalid('amount_applied');
             }
+
+            $applied[$invoice['invoice_id']] = $total;
 
             $applications[] = ['invoice_id' => $invoice['invoice_id'], 'invoice_number' => $invoice['invoice_number'], 'amount_applied' => $amount];
         }
@@ -882,7 +887,10 @@ final class FakeBooksApi
         return ['lines' => $lines, 'taxes' => array_values($taxes), 'sub_total' => round($subTotal, 2), 'tax_total' => round($taxTotal, 2)];
     }
 
-    /** Auto number, or the caller's with `ignore_auto_number_generation=true`; unique per org. */
+    /**
+     * Auto number, or the caller's with `ignore_auto_number_generation=true`; unique per org. An
+     * auto number a manual document already took is refused and the series does not advance (to verify).
+     */
     private function documentNumber(string $collection, string $field, string $counter, string $format, array $body, array $query, ?array $existing, ?string $id): string
     {
         $org = &$this->org();
@@ -899,13 +907,17 @@ final class FakeBooksApi
         }
 
         if (!$manual) {
-            return sprintf($format, ++$org['numbers'][$counter]);
+            $number = sprintf($format, $org['numbers'][$counter] + 1);
         }
 
         foreach ($org[$collection] as $otherId => $other) {
             if ((string) $otherId !== $id && $other[$field] === $number) {
                 throw self::fail(400, FakeErrors::DUPLICATE_NUMBER, 'This number has already been used.');
             }
+        }
+
+        if (!$manual) {
+            $org['numbers'][$counter]++;
         }
 
         return $number;

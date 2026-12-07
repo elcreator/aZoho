@@ -16,7 +16,7 @@ use Illuminate\Http\Client\Request;
  * - HTTP: `FakeHttpServer` serves the same engine behind `php -S`, keeping state in a file.
  *
  * Every request is journaled (method, host, path, query, body, headers, status, fake-clock
- * time); faults can be injected per method and path. The engine itself depends on plain PHP
+ * time) with its secrets masked (see journalSafe()); faults can be injected per method and path. The engine itself depends on plain PHP
  * only, so the HTTP stub runs without the CMS autoloader.
  *
  * Response shapes follow Appendix A of the spec; anything not verified there is listed as
@@ -47,6 +47,12 @@ final class FakeZohoBooks
     /** Seeded organizations, both in the EU data centre. */
     public const ORGANIZATION_ID = '20000000001';
     public const SECOND_ORGANIZATION_ID = '20000000002';
+
+    /** What the journal shows instead of a secret. */
+    public const MASK = '********';
+
+    /** Request keys the journal masks; `code` only on the accounts host (Books uses it otherwise). */
+    private const SECRET_KEYS = ['access_token', 'refresh_token', 'client_secret', 'code_verifier', 'token', 'webhook_secret'];
 
     /** Access-token lifetime in seconds (verified: 3600). */
     public const TOKEN_TTL = 3600;
@@ -186,18 +192,22 @@ final class FakeZohoBooks
                 ? $this->accounts->handle($method, $dataCentre, $path, $query, is_array($params) ? $params : [])
                 : $this->books->handle($method, $dataCentre, $path, $query, $params, $headers);
 
-            if ($fault !== null) {
+            if ($fault !== null && $fault->kind === Fault::INVALID_JSON) {
+                $response = self::mangled($response->status);
+            } elseif ($fault !== null) {
                 $response = $response->withTimeout($fault);
             }
         }
+
+        $secretKeys = $kind === 'accounts' ? [...self::SECRET_KEYS, 'code'] : self::SECRET_KEYS;
 
         $this->state->journal[] = (new FakeCall(
             $method,
             $host,
             $path,
-            array_map(static fn ($v) => is_array($v) ? json_encode($v) : (string) $v, $query),
-            $params,
-            $headers,
+            self::journalSafe(array_map(static fn ($v) => is_array($v) ? json_encode($v) : (string) $v, $query), $secretKeys),
+            is_array($params) ? self::journalSafe($params, $secretKeys) : self::maskTokens($params),
+            self::journalSafeHeaders($headers),
             $response->status,
             $this->now()->format('Y-m-d\TH:i:s.vP'),
             $fault?->kind,
@@ -234,9 +244,16 @@ final class FakeZohoBooks
                 'code' => $fault->code,
                 'message' => FakeErrors::RATE_MESSAGES[$fault->code] ?? 'Too many requests.',
             ], $fault->retryAfter !== null ? ['Retry-After' => (string) $fault->retryAfter] : []),
-            Fault::SERVER_ERROR => FakeResponse::json($fault->status, ['code' => $fault->status, 'message' => 'Internal error (injected by FakeZohoBooks).']),
+            Fault::SERVER_ERROR => FakeResponse::json($fault->status, ['code' => $fault->status, 'message' => 'Internal error (injected by FakeZohoBooks).'],
+                $fault->retryAfter !== null ? ['Retry-After' => (string) $fault->retryAfter] : []),
+            Fault::INVALID_JSON => self::mangled($fault->status),
             default => new FakeResponse(0, '', [], $fault),
         };
+    }
+
+    private static function mangled(int $status): FakeResponse
+    {
+        return new FakeResponse($status, '<html><body>Bad gateway (injected by FakeZohoBooks)</body>', ['Content-Type' => 'text/html']);
     }
 
     // ---- Faults -------------------------------------------------------------------------
@@ -288,6 +305,51 @@ final class FakeZohoBooks
     }
 
     // ---- Journal ------------------------------------------------------------------------
+
+    /** A stable, irreversible stand-in for a secret, so tests can tell which token was sent. */
+    public static function fingerprint(string $secret): string
+    {
+        return 'fp:' . substr(hash('sha256', $secret), 0, 12);
+    }
+
+    /**
+     * The journal keeps no secret in the clear: masked keys at any depth and token-shaped values.
+     *
+     * @param list<string> $keys
+     */
+    private static function journalSafe(array $values, array $keys): array
+    {
+        foreach ($values as $key => $value) {
+            if (is_string($key) && in_array(strtolower($key), $keys, true)) {
+                $values[$key] = $value === '' || $value === null ? '' : self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = self::journalSafe($value, $keys);
+            } elseif (is_string($value)) {
+                $values[$key] = self::maskTokens($value);
+            }
+        }
+
+        return $values;
+    }
+
+    /** `Authorization: Zoho-oauthtoken fp:…` instead of the token; webhook signatures masked. */
+    private static function journalSafeHeaders(array $headers): array
+    {
+        if (isset($headers['authorization'])) {
+            $headers['authorization'] = preg_replace_callback('~^(\S+\s+)?(.+)$~', static fn (array $m) => $m[1] . self::fingerprint($m[2]), $headers['authorization']) ?? self::MASK;
+        }
+
+        if (isset($headers['x-zoho-webhook-signature'])) {
+            $headers['x-zoho-webhook-signature'] = self::MASK;
+        }
+
+        return $headers;
+    }
+
+    private static function maskTokens(string $text): string
+    {
+        return (string) preg_replace('~1000\.[0-9a-f]{32}\.[0-9a-f]{32}~i', self::MASK, $text);
+    }
 
     /** @return list<FakeCall> in order, optionally filtered by method and path glob */
     public function calls(?string $method = null, ?string $path = null): array

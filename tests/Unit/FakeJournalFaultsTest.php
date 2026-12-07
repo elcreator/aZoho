@@ -28,7 +28,7 @@ it('journals method, host, path, query, body, headers, status and fake-clock tim
         'query' => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID], 'body' => ['contact_name' => 'Jana Example'],
         'status' => 201, 'fault' => null, 'dataCentre' => 'eu',
     ])
-        ->and($post->headers['authorization'])->toBe('Zoho-oauthtoken ' . $this->token)
+        ->and($post->headers['authorization'])->toBe('Zoho-oauthtoken ' . FakeZohoBooks::fingerprint($this->token))
         ->and($post->at)->toBe('2026-12-07T10:00:00.250+00:00')
         ->and($get->at()->getTimestamp() - $post->at()->getTimestamp())->toBe(5)
         ->and($get->query)->toBe(['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'email' => 'jana@example.test'])
@@ -171,3 +171,42 @@ it('matches path globs with one-segment and any-depth wildcards', function (stri
     ['/oauth/v2/token', '/oauth/v2/token', true],
     ['/oauth/v2/*', '/oauth/v2/token/revoke', false],
 ]);
+
+it('answers a body that is not JSON, applying the write only with a 2xx status', function () {
+    $this->fake->inject(Fault::invalidJson(), 'POST', 'contacts');
+    $this->fake->inject(Fault::invalidJson(502), 'POST', 'contacts');
+
+    $applied = ($this->api)()->post('/contacts' . $this->org, ['contact_name' => 'Applied']);
+    $refused = ($this->api)()->post('/contacts' . $this->org, ['contact_name' => 'Refused']);
+
+    expect([$applied->status(), $refused->status()])->toBe([201, 502])
+        ->and(json_decode($applied->body(), true))->toBeNull()
+        ->and(array_column($this->fake->records('contacts'), 'contact_name'))->toBe(['Applied'])
+        ->and(array_map(fn ($c) => $c->applied(), $this->fake->calls()))->toBe([true, false])
+        ->and($this->fake->writes())->toHaveCount(1);
+});
+
+it('sends Retry-After with an injected server error and round-trips the new faults', function () {
+    $this->fake->inject(Fault::serverError(503, 45), 'GET', 'contacts');
+
+    $response = ($this->api)()->get('/contacts', azohoOrg());
+
+    expect($response->status())->toBe(503)
+        ->and($response->header('Retry-After'))->toBe('45')
+        ->and(Fault::fromArray(Fault::serverError(503, 45)->toArray()))->toEqual(Fault::serverError(503, 45))
+        ->and(Fault::fromArray(Fault::invalidJson(400)->toArray()))->toEqual(Fault::invalidJson(400))
+        ->and(fn () => Fault::invalidJson(99))->toThrow(InvalidArgumentException::class);
+});
+
+it('keeps tokens and OAuth secrets out of the journal', function () {
+    ($this->api)()->get('/contacts', azohoOrg());
+    $tokens = azohoTokens($this->http, $this->fake);
+
+    $journal = json_encode(array_map(fn ($c) => $c->toArray(), $this->fake->calls()));
+
+    expect($journal)->not->toContain($this->token)
+        ->and($journal)->not->toContain($tokens['refresh_token'])
+        ->and($journal)->not->toContain(FakeZohoBooks::CLIENT_SECRET)
+        ->and($journal)->toContain(FakeZohoBooks::fingerprint($this->token))
+        ->and($this->fake->lastCall()->body)->toMatchArray(['client_secret' => FakeZohoBooks::MASK, 'code' => FakeZohoBooks::MASK]);
+});

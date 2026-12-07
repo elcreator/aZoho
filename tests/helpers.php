@@ -132,3 +132,64 @@ function azohoRemoveTree(string $path): void
 
     @rmdir($path);
 }
+
+/** Client config for the seeded EU organization; `$connection` overrides the connection settings. */
+function azohoClientConfig(array $connection = [], array $package = []): \Elcreator\aZoho\Http\ZohoClientConfig
+{
+    return \Elcreator\aZoho\Http\ZohoClientConfig::fromArray('00000000-0000-4000-8000-000000000001', $connection + [
+        'data_centre' => 'eu',
+        'organization_id' => FakeZohoBooks::ORGANIZATION_ID,
+    ], $package);
+}
+
+/**
+ * A ZohoHttpClient on the fake's clock and the suite's database. `$random` stubs the jitter
+ * (e.g. `fn ($min, $max) => $max`); `$options` are further constructor arguments by name.
+ */
+function azohoClient(
+    FakeZohoBooks $fake,
+    Factory $http,
+    ?\Elcreator\aZoho\Http\ZohoClientConfig $config = null,
+    ?\Elcreator\aZoho\Http\AccessTokenProvider $tokens = null,
+    ?callable $random = null,
+    array $options = [],
+): \Elcreator\aZoho\Http\ZohoHttpClient {
+    $clock = new \Elcreator\aZoho\Support\Clock(fn () => $fake->now());
+    $times = new \Elcreator\aZoho\Http\RetryTimes($clock, $random);
+
+    return new \Elcreator\aZoho\Http\ZohoHttpClient(...($options + [
+        'config' => $config ?? azohoClientConfig(),
+        'tokens' => $tokens ?? \Elcreator\aZoho\Testing\FakeAccessTokens::fromFake($http, $fake),
+        'http' => $http,
+        'throttle' => new \Elcreator\aZoho\Http\RateWindowThrottleStore($clock),
+        'clock' => $clock,
+        'times' => $times,
+        'limiter' => new \Elcreator\aZoho\Http\RateLimiter($times),
+    ]));
+}
+
+/** A PSR-3 logger that keeps its records for assertions. */
+function azohoLogger(): \Psr\Log\AbstractLogger
+{
+    return new class () extends \Psr\Log\AbstractLogger {
+        /** @var list<array{level: string, message: string, context: array}> */
+        public array $records = [];
+
+        public function log($level, string|\Stringable $message, array $context = []): void
+        {
+            $this->records[] = ['level' => (string) $level, 'message' => (string) $message, 'context' => $context];
+        }
+    };
+}
+
+/** Runs `$call` and returns what it threw (failing the test if it threw nothing). */
+function azohoCatch(callable $call): \Throwable
+{
+    try {
+        $call();
+    } catch (\Throwable $e) {
+        return $e;
+    }
+
+    throw new \RuntimeException('Expected an exception, none was thrown.');
+}

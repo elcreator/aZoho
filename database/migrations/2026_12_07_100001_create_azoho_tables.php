@@ -85,9 +85,9 @@ return new class extends Migration {
         if (!Schema::hasTable('azoho_rate_windows')) {
             Schema::create('azoho_rate_windows', function (Blueprint $table) {
                 $table->string('organization_id', 32);
-                // m = minute, d = day
+                // m = minute, d = day, t = throttled until window_start (interim, until aFina K33)
                 $table->char('window_kind', 1);
-                // UTC minute, or the organization-local day start stored in UTC.
+                // UTC minute, the organization-local day start stored in UTC, or the throttle end.
                 $table->dateTime('window_start');
                 $table->unsignedInteger('used')->default(0);
                 $table->dateTime('updated_at');

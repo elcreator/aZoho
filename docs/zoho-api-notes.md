@@ -36,8 +36,9 @@ once a trial organization exists.
 |---|---|---|
 | `GET /oauth/v2/auth` with `scope, client_id, response_type=code, redirect_uri, access_type=offline, prompt=consent, state` | verified | Approves at once and redirects (302) to `redirect_uri` with `code`, `state`, `location` and `accounts-server` |
 | Callback parameters `location`, `accounts-server` | verified | |
-| Scopes are comma-separated | verified | The fake also accepts spaces |
-| Grant code valid 2 minutes | verified | `CODE_TTL = 120`; one use only |
+| Scopes are comma-separated | to verify | The fake also accepts spaces |
+| Grant code valid 2 minutes | verified | `CODE_TTL = 120` |
+| A grant code works once | to verify | A second exchange gets `invalid_code` |
 | `POST /oauth/v2/token`, `grant_type=authorization_code` | verified | Self-client codes need no `redirect_uri` |
 | Token response `access_token, refresh_token, api_domain, token_type, expires_in=3600` | verified | |
 | Refresh returns no new refresh token | verified | |
@@ -54,13 +55,14 @@ once a trial organization exists.
 |---|---|---|
 | Base URL `{api_domain}/books/v3` | verified | |
 | Header `Authorization: Zoho-oauthtoken {token}` | verified | Any other scheme (e.g. `Bearer`) gets 401 |
-| `organization_id` on every request; `GET /organizations` without it | verified | |
+| `organization_id` on every request | verified | |
+| `GET /organizations` needs no `organization_id` | to verify | |
 | Scope format `ZohoBooks.<module>.<CREATE\|READ\|UPDATE\|DELETE\|ALL>` | verified | Also `ZohoBooks.fullaccess.all` |
 | Items under the `settings` scope module | to verify | |
 | Status changes (`…/status/*`) need `UPDATE`; other POSTs need `CREATE` | to verify | |
 | Success envelope `{"code":0,"message":…,<resource>:…}` | to verify | |
 | HTTP 201 for creates, 200 otherwise | to verify | |
-| List paging `page`, `per_page` ≤ 200, `page_context.has_more_page` | verified | Also `sort_column` and `sort_order` |
+| List paging `page`, `per_page` ≤ 200, `page_context.has_more_page` | verified for invoices; other lists to verify | Same paging on every list; also `sort_column` and `sort_order` (to verify) |
 | Default list order `created_time` descending | to verify | |
 | `last_modified_time` filter (records changed at or after it) and its format | to verify | Uses any time string `strtotime` accepts |
 | JSON body; classic `JSONString` form field | to verify | Both accepted |
@@ -76,24 +78,30 @@ once a trial organization exists.
 
 | Resource | Status | Fake behaviour (choices to verify in brackets) |
 |---|---|---|
-| `GET /organizations`, `GET /organizations/{id}` | verified | Lists the organizations of the token's DC |
-| `GET /settings/taxes[/{id}]` | verified | Seeded per organization |
+| `GET /organizations` | verified | Lists the organizations of the token's DC |
+| `GET /organizations/{id}` | to verify | |
+| `GET /settings/taxes` | verified | Seeded per organization |
+| `GET /settings/taxes/{id}` | to verify | |
 | `GET /settings/currencies[/{id}]` | to verify (endpoint) | Seeded per organization |
-| Contacts CRUD | verified | `email` is the primary contact person's email. [Filter by `email` (case-insensitive) and `contact_name`; duplicate display names refused with code 3062] |
+| Contacts create, read, update, list | to verify (Appendix A verifies only the `language_code` and `customer_sub_type` values) | [`email` is the primary contact person's email; filter by `email` (case-insensitive) and `contact_name`; duplicate display names refused with code 3062] |
 | `customer_sub_type` individual/business | verified | [Default `business`] |
-| Items `POST /items` with `name` ≤ 100, `rate`, `sku`, `product_type` goods/service/digital_service, `tax_id` | verified | [Filter by `sku`; duplicate SKU refused] |
+| Items `POST /items` with `name` ≤ 100, `rate`, `sku`, `product_type` goods/service/digital_service, `tax_id` | verified | |
+| Items read, update, list | to verify | [Filter by `sku`; duplicate SKU refused] |
 | Invoices CRUD, `status/sent`, `status/void`, `status/draft` | verified | New invoices are `draft`. [`status/draft` only from `void`; void is refused once payments or credits are applied (code 1015); paid and void invoices cannot be edited] |
 | `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001] |
 | Invoice body fields of Appendix A | verified | Stored as sent; totals are recomputed |
 | Ad-hoc lines without `item_id` | to verify | Accepted with a `name` |
 | Totals: line `item_total = rate × quantity`, tax per line, inclusive tax extracted from gross | to verify (rounding) | Rounded to 2 decimals per line |
 | Tax on `shipping_charge` | to verify | Not taxed |
-| List filters `status` (incl. `unpaid`), `reference_number`, `customer_id`, `invoice_number` | verified | |
-| Customer payments `POST /customerpayments` with `invoices[invoice_id, amount_applied]` | verified | [Refused for draft and void invoices; the excess becomes `unused_amount`; filters `customer_id` and `reference_number`] |
+| Invoice list filters `status`, `reference_number`, `customer_id` | verified | |
+| Invoice list filter `invoice_number`; `status=unpaid` matching sent, partially paid, overdue and viewed | to verify | |
+| Customer payments `POST /customerpayments` with `invoices[invoice_id, amount_applied]` | verified | |
+| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`] |
 | Custom payment modes | to verify | Any non-empty string |
 | `DELETE /customerpayments/{id}` | to verify | Restores the invoice balances |
-| Credit notes CRUD, `status/open`, `status/draft`, `status/void` | verified | [New credit notes are `open`; at balance 0 they become `closed`] |
-| Apply `POST /creditnotes/{id}/invoices` | verified | Body `{"invoices":[{invoice_id, amount_applied}]}`; answer `apply_to_invoices.invoices` |
+| Credit notes CRUD, `status/open`, `status/draft`, `status/void` | verified | |
+| New credit notes are `open`; at balance 0 they become `closed`; `GET /creditnotes/{id}/refunds` | to verify | |
+| Apply `POST /creditnotes/{id}/invoices` | verified (endpoint); body and answer to verify | Body `{"invoices":[{invoice_id, amount_applied}]}`; answer `apply_to_invoices.invoices` |
 | Refund `POST /creditnotes/{id}/refunds` | verified (endpoint); body fields to verify | `date, amount, refund_mode, reference_number, from_account_id, description` |
 | Invoice statuses `overdue`, `viewed` | verified | Never produced by the fake |
 | Retainer invoices, webhooks, `customerpayments/{id}/refunds`, templates, accounts | — | Not in the Gate A fake |

@@ -7,9 +7,11 @@ namespace Elcreator\aZoho\OAuth;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\Exceptions\OAuthException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Support\SoftEvents;
 use Psr\Log\LoggerInterface;
@@ -23,6 +25,12 @@ use Psr\Log\NullLogger;
  * - Self-client: `selfClient()` exchanges a code pasted from the Zoho API console.
  * - A stored grant activates the connection; if Zoho lists fewer scopes than required it waits
  *   in `needs_reauth` (`AZOHO_SCOPE_MISSING`). The organization is chosen afterwards (§8).
+ * - A grant that replaces another on a connection with an organization is checked first: the
+ *   organization stays only if the new login lists it in the same data centre and the claim on
+ *   it holds. Otherwise it is cleared for a new choice, or, when the connection has Zoho
+ *   documents, the grant is refused and revoked and nothing is stored. A grant short of scopes
+ *   is stored unchecked: it leaves the connection in `needs_reauth`, so the check runs on the
+ *   reconnect that completes it.
  * - `disconnect()` disables the connection, revokes the refresh token at Zoho (a failure is
  *   logged and does not stop the disconnect) and wipes the tokens.
  */
@@ -37,14 +45,18 @@ final class OAuthService
 
     private readonly LoggerInterface $logger;
 
+    private readonly OrganizationClaims $claims;
+
     public function __construct(
         private readonly ZohoConnections $connections,
         private readonly ZohoClientFactory $clients,
         private readonly OAuthStates $states,
         private readonly SiteUrls $urls = new SiteUrls(),
         ?LoggerInterface $logger = null,
+        ?OrganizationClaims $claims = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
+        $this->claims = $claims ?? new OrganizationClaims($connections, $clients->clock());
     }
 
     /**
@@ -193,21 +205,44 @@ final class OAuthService
         $missing = $grant->scopes === null ? [] : Scopes::missing($grant->scopes);
         $repository = $this->connections->repository();
 
-        // Tokens, settings and status in one transaction: a half-stored grant never shows.
-        $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing) {
-            $repository->replaceCredentials($c->id(), $c->credentialsRevision(), $grant->credentials() + [
-                'granted_scopes' => implode(',', $grant->scopes ?? Scopes::required()),
-            ]);
-            $this->connections->updateSettings($c, static fn (array $settings) => array_replace($settings, [
-                'data_centre' => $dc->value,
-                'accounts_server' => $dc->accountsUrl(),
-                'api_domain' => $grant->apiDomain,
-            ]));
+        try {
+            // The HTTP listing stays outside the lock; what it means is decided under it.
+            $reachable = $missing === [] && (string) ($connection->config()['organization_id'] ?? '') !== ''
+                ? $this->reachableOrganizations($connection, $dc, $grant)
+                : [];
 
-            return $missing === []
-                ? $repository->transitionStatus($c->id(), 'active')
-                : $repository->transitionStatus($c->id(), 'needs_reauth', self::SCOPE_REASON);
-        });
+            // Tokens, settings, claim and status in one transaction: a half-stored grant never shows.
+            $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing, $reachable) {
+                $clear = $missing === [] && !$this->keepsOrganization($c, $dc, $reachable);
+                $repository->replaceCredentials($c->id(), $c->credentialsRevision(), $grant->credentials() + [
+                    'granted_scopes' => implode(',', $grant->scopes ?? Scopes::required()),
+                ]);
+                $this->connections->updateSettings($c, static function (array $settings) use ($dc, $grant, $clear) {
+                    if ($clear) {
+                        unset($settings['organization_id'], $settings['organization'], $settings['org_snapshot']);
+                    }
+
+                    return array_replace($settings, [
+                        'data_centre' => $dc->value,
+                        'accounts_server' => $dc->accountsUrl(),
+                        'api_domain' => $grant->apiDomain,
+                    ]);
+                });
+
+                if ($clear) {
+                    $this->claims->release($c->id());
+                }
+
+                return $missing === []
+                    ? $repository->transitionStatus($c->id(), 'active')
+                    : $repository->transitionStatus($c->id(), 'needs_reauth', self::SCOPE_REASON);
+            });
+        } catch (\Throwable $e) {
+            $this->discard($connection->id(), $dc, $grant);
+
+            throw $e;
+        }
+
         $this->clients->tokens($connection->id())->forget();
 
         if ($missing !== []) {
@@ -215,6 +250,69 @@ final class OAuthService
         }
 
         return $connection;
+    }
+
+    /**
+     * Whether the organization the connection holds survives a new grant: the new login lists it
+     * in the same data centre and the claim on it holds. Throws when it does not but the
+     * connection has documents there, which rolls the whole grant back.
+     *
+     * @param list<string> $reachable organization ids the new grant lists
+     * @throws ConnectionStateException ORG_UNREACHABLE
+     */
+    private function keepsOrganization(Connection $connection, DataCentre $dc, array $reachable): bool
+    {
+        $settings = $connection->config();
+        $organizationId = (string) ($settings['organization_id'] ?? '');
+
+        if ($organizationId === '') {
+            return true;
+        }
+
+        if ((string) ($settings['data_centre'] ?? '') === $dc->value && in_array($organizationId, $reachable, true)) {
+            try {
+                $this->claims->claim($connection, $dc->value, $organizationId);
+
+                return true;
+            } catch (ConnectionStateException $e) {
+                if ($e->errorCode !== ConnectionStateException::DUPLICATE_ORG) {
+                    throw $e;
+                }
+            }
+        }
+
+        if ($this->connections->hasDocuments($connection->id())) {
+            throw new ConnectionStateException(ConnectionStateException::ORG_UNREACHABLE,
+                'The new Zoho login cannot use the organization this connection has documents in.', ['organization_id' => $organizationId]);
+        }
+
+        return false;
+    }
+
+    /** @return list<string> organization ids the not yet stored grant can reach in its data centre */
+    private function reachableOrganizations(Connection $connection, DataCentre $dc, TokenGrant $grant): array
+    {
+        $settings = array_replace($connection->config(), ['data_centre' => $dc->value, 'api_domain' => $grant->apiDomain]);
+        $rows = $this->clients->forGrant($connection->id(), $settings, $grant)->get('/organizations')->data['organizations'] ?? [];
+
+        return array_values(array_map(
+            static fn (array $row) => (string) $row['organization_id'],
+            array_filter(is_array($rows) ? $rows : [], static fn ($row) => is_array($row) && isset($row['organization_id'])),
+        ));
+    }
+
+    /** Revokes a grant that is not stored, so Zoho does not keep an orphan refresh token. */
+    private function discard(string $connectionId, DataCentre $dc, TokenGrant $grant): void
+    {
+        if ($grant->refreshToken === null || $grant->refreshToken === '') {
+            return;
+        }
+
+        try {
+            $this->clients->accounts()->revoke($dc, $grant->refreshToken);
+        } catch (AZohoException $e) {
+            $this->logger->warning('azoho.oauth.revoke_failed', ['connection_id' => $connectionId, 'error_code' => $e->errorCode, 'error' => $e->getMessage()]);
+        }
     }
 
     /** @return array{connection_id: ?string, error: string} */

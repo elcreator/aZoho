@@ -47,6 +47,7 @@ return [
     'error_azoho_connection_duplicate_key' => 'A Zoho connection with this key exists already. Choose another key.',
     'error_azoho_connection_duplicate_org' => 'Another Zoho connection uses this organization already.',
     'error_azoho_connection_org_change_forbidden' => 'This connection already has documents in its Zoho organization. Create a new connection for another organization.',
+    'error_azoho_connection_org_unreachable' => 'The Zoho login you connected cannot use the organization this connection already has documents in. Connect again with a login of that organization.',
     'error_azoho_connection_conflict' => 'The connection was changed meanwhile. Reload it and try again.',
     'error_azoho_org_unknown' => 'The organization is not available to the connected Zoho account. Reload the list and choose again.',
     'error_azoho_access_forbidden' => 'You do not have the permission to manage aZoho.',

@@ -6,6 +6,8 @@ namespace Elcreator\aZoho\Http;
 
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aZoho\Exceptions\ZohoAuthException;
+use Elcreator\aZoho\OAuth\TokenGrant;
 use Elcreator\aZoho\OAuth\TokenManager;
 use Elcreator\aZoho\OAuth\ZohoAccounts;
 use Elcreator\aZoho\Support\Clock;
@@ -78,9 +80,35 @@ final class ZohoClientFactory
         return $this->client(ZohoClientConfig::forAccount($connection->id(), $connection->config(), $this->package));
     }
 
-    private function client(ZohoClientConfig $config): ZohoHttpClient
+    /**
+     * A client that may only list the organizations reachable with a grant not stored yet, e.g.
+     * to check a reconnect before it replaces the stored one.
+     *
+     * @param array<string, mixed> $settings the connection's settings with the grant's data centre and `api_domain`
+     */
+    public function forGrant(string $connectionId, array $settings, TokenGrant $grant): ZohoHttpClient
     {
-        return new ZohoHttpClient($config, $this->tokens($config->connectionId), $this->http, $this->throttle,
+        $token = new class ($grant->accessToken) implements AccessTokenProvider {
+            public function __construct(private readonly string $token)
+            {
+            }
+
+            public function accessToken(bool $forceRefresh = false): string
+            {
+                if ($forceRefresh) {
+                    throw new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, 'Zoho refused the access token it just issued.');
+                }
+
+                return $this->token;
+            }
+        };
+
+        return $this->client(ZohoClientConfig::forAccount($connectionId, $settings, $this->package), $token);
+    }
+
+    private function client(ZohoClientConfig $config, ?AccessTokenProvider $tokens = null): ZohoHttpClient
+    {
+        return new ZohoHttpClient($config, $tokens ?? $this->tokens($config->connectionId), $this->http, $this->throttle,
             $this->logger, $this->clock, $this->times, null, $this->limiter);
     }
 }

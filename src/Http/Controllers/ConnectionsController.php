@@ -160,7 +160,7 @@ final class ConnectionsController
         return match (true) {
             $e->errorCode === ConnectionStateException::NOT_FOUND => 404,
             $e->errorCode === ConnectionStateException::FORBIDDEN => 403,
-            in_array($e->errorCode, [ConnectionStateException::DUPLICATE_KEY, ConnectionStateException::DUPLICATE_ORG, ConnectionStateException::ORG_CHANGE_FORBIDDEN], true) => 409,
+            in_array($e->errorCode, [ConnectionStateException::DUPLICATE_KEY, ConnectionStateException::DUPLICATE_ORG, ConnectionStateException::ORG_CHANGE_FORBIDDEN, ConnectionStateException::ORG_UNREACHABLE], true) => 409,
             $e instanceof ConnectionStateException, $e instanceof OAuthException, $e instanceof ConfigurationException, $e instanceof ValidationException => 422,
             default => 502,
         };

@@ -21,7 +21,8 @@ All notable changes to this package are recorded here. The format follows
   `azoho:connections:sync`), OAuth for server-based and self clients in every data centre with a one-time state,
   an accounts-host allowlist and a public callback announced to aCloudflare (`azoho.WebhookRejected` on refusals),
   access-token renewal once per connection under the kernel lock, `needs_reauth` when Zoho refuses the grant, and
-  disconnect with revoke.
+  disconnect with revoke. A reconnect keeps the organization only if the new login reaches it; otherwise it is
+  cleared, or the grant is refused when the connection has Zoho documents.
 - Organization choice and a metadata snapshot (taxes, currencies, accounts, templates, tax exemptions, payment
   modes) with `azoho:metadata` to refresh it; the organization's time zone drives the daily budget.
 - Manager JSON endpoints for these steps, each checked against `azoho_manage` from the stored role.

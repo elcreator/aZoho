@@ -57,6 +57,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(OAuthStates::class),
             $app->make(SiteUrls::class),
             $app->bound('log') ? $app->make('log') : null,
+            $app->make(OrganizationClaims::class),
         ));
         $this->app->singleton(OrganizationClaims::class, static fn ($app) => new OrganizationClaims(
             $app->make(ZohoConnections::class),

@@ -20,6 +20,9 @@ final class ConnectionStateException extends AZohoException
     /** The connection has Zoho documents of its organization; another one needs a new connection (§7.5). */
     public const ORG_CHANGE_FORBIDDEN = 'azoho.connection.org_change_forbidden';
 
+    /** A reconnect whose Zoho login cannot reach the organization the connection has documents in. */
+    public const ORG_UNREACHABLE = 'azoho.connection.org_unreachable';
+
     /** The organization is not among those of the connected Zoho login. */
     public const ORG_UNKNOWN = 'azoho.org.unknown';
 

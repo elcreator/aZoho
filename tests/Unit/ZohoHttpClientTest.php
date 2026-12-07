@@ -128,6 +128,11 @@ it('tells a failure before sending from a lost answer', function (string $messag
     'refused, write' => ['cURL error 7: Failed to connect to www.zohoapis.eu port 443: Connection refused', 'PUT', TransientException::class, TransientException::NETWORK],
     'connect timeout, write' => ['cURL error 28: Connection timed out after 10001 milliseconds', 'POST', TransientException::class, TransientException::NETWORK],
     'reset, write' => ['cURL error 56: Recv failure: Connection reset by peer', 'POST', InDoubtException::class, InDoubtException::CODE],
+    'recv timed out, write' => ['cURL error 56: Recv failure: Connection timed out', 'POST', InDoubtException::class, InDoubtException::CODE],
+    'send failed, write' => ['cURL error 55: Send failure: Connection timed out', 'PUT', InDoubtException::class, InDoubtException::CODE],
+    'no number, refused' => ['Connection refused', 'POST', TransientException::class, TransientException::NETWORK],
+    'no number, timeout, write' => ['Operation timed out', 'POST', InDoubtException::class, InDoubtException::CODE],
+    'no number, timeout, read' => ['Operation timed out', 'GET', TransientException::class, TransientException::TIMEOUT],
     'reset, read' => ['cURL error 56: Recv failure: Connection reset by peer', 'GET', TransientException::class, TransientException::NETWORK],
     'timeout, read' => ['cURL error 28: Operation timed out after 30000 milliseconds with 0 bytes received', 'GET', TransientException::class, TransientException::TIMEOUT],
 ]);

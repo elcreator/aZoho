@@ -45,7 +45,7 @@ final class FakeAccessTokens implements AccessTokenProvider
     {
         if ($forceRefresh) {
             if ($this->refresh === null) {
-                throw new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, 'The fake token cannot be refreshed.');
+                throw new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, 'FakeAccessTokens has no refresh callback.');
             }
 
             $this->refreshes++;

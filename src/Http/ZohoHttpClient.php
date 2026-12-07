@@ -193,9 +193,12 @@ final class ZohoHttpClient
     {
         $curl = preg_match('~cURL error (\d+)~', $message, $m) === 1 ? (int) $m[1] : null;
         $context = array_filter(['curl_error' => $curl], static fn ($v) => $v !== null);
-        $beforeSend = in_array($curl, [6, 7, 35, 51, 58, 60, 77, 83], true)
-            || preg_match('~could not resolve|failed to connect|connection refused|connection timed out|resolving timed out~i', $message) === 1;
-        $timeout = $curl === 28 || preg_match('~timed out|timeout~i', $message) === 1;
+        $connectTimeout = preg_match('~connection time(d )?out after|resolving timed out after~i', $message) === 1;
+        // The cURL number decides when there is one: 56 "Recv failure: Connection timed out" came after sending.
+        $beforeSend = $curl !== null
+            ? in_array($curl, [6, 7, 35, 51, 58, 60, 77, 83], true) || ($curl === 28 && $connectTimeout)
+            : $connectTimeout || preg_match('~could not resolve|failed to connect|connection refused~i', $message) === 1;
+        $timeout = $curl !== null ? $curl === 28 : preg_match('~timed out|timeout~i', $message) === 1;
 
         if ($beforeSend) {
             return new TransientException(TransientException::NETWORK, 'Zoho could not be reached; nothing was sent.', context: $context);
@@ -253,7 +256,7 @@ final class ZohoHttpClient
         }
 
         return match (true) {
-            $status === 401 || $kind === ZohoErrorMap::AUTH => new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, "Zoho refused the access token ({$detail}).", $context),
+            $status === 401 || $kind === ZohoErrorMap::AUTH => new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, "Zoho refused the access token. {$detail}.", $context),
             $kind === ZohoErrorMap::VALIDATION => new ValidationException(ValidationException::ZOHO, "Zoho refused the data ({$detail}).", $context),
             $kind === ZohoErrorMap::POLICY => new PolicyException(PolicyException::ZOHO, "Zoho refused the change ({$detail}).", $context),
             $status >= 500 => new TransientException(TransientException::SERVER, "Zoho failed ({$detail}).", $status, $retryAfter, $context),

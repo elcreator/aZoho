@@ -72,7 +72,8 @@ final class RetryTimes
         if (ctype_digit($header)) {
             $seconds = (int) $header;
         } else {
-            $at = \DateTimeImmutable::createFromFormat(DATE_RFC7231, $header) ?: (strtotime($header) !== false ? new \DateTimeImmutable('@' . strtotime($header)) : null);
+            $at = \DateTimeImmutable::createFromFormat(DATE_RFC7231, $header, new \DateTimeZone('UTC'))
+                ?: (strtotime($header) !== false ? new \DateTimeImmutable('@' . strtotime($header)) : null);
 
             if ($at === null) {
                 return null;

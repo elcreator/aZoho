@@ -8,11 +8,12 @@ use Illuminate\Support\Facades\Route;
 /**
  * Manager module routes (§25.1), included by `registerRoutingModule()` inside the
  * `modules/{md5('aZoho')}` prefix, the `mgr` middleware (manager session, CSRF) and the module
- * ACL. Every change is a POST. Each action checks `azoho_manage` from the stored role.
+ * ACL. Every change is a POST. The page checks `azoho_view`, every action `azoho_manage`, from the stored role.
  */
 
 $uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
+Route::get('/', [ConnectionsController::class, 'index'])->name('azoho.manager.index');
 Route::get('/oauth/scopes', [ConnectionsController::class, 'scopes'])->name('azoho.manager.scopes');
 Route::post('/connections', [ConnectionsController::class, 'create'])->name('azoho.manager.connection_create');
 Route::post('/connections/{id}/oauth/start', [ConnectionsController::class, 'oauthStart'])->where('id', $uuid)->name('azoho.manager.oauth_start');

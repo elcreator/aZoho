@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\OAuthException;
+use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Support\SoftEvents;
@@ -78,6 +79,19 @@ final class OAuthService
      * @return array{connection_id: ?string, error: ?string} error is an aZoho error code
      */
     public function callback(array $query, int $sessionUser = 0): array
+    {
+        try {
+            return $this->handleCallback($query, $sessionUser);
+        } catch (\Throwable $e) {
+            // A database or kernel failure: the public route answers with a redirect, never a 500.
+            $this->logger->error('azoho.oauth.callback', ['exception' => $e::class]);
+
+            return ['connection_id' => null, 'error' => TransientException::OAUTH];
+        }
+    }
+
+    /** @return array{connection_id: ?string, error: ?string} */
+    private function handleCallback(array $query, int $sessionUser): array
     {
         try {
             $bound = $this->states->consume(self::param($query, 'state'));

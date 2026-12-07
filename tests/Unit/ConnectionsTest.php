@@ -109,3 +109,14 @@ it('refreshes metadata from azoho:metadata by key', function () {
         ->and($missingCode)->toBe(1)
         ->and($missingOut)->toBe('[azoho:metadata] no matching connection.');
 });
+
+it('never moves a connected account to another data centre or organization on a forced sync', function () {
+    $this->connections->syncFromConfig(['kit' => ['data_centre' => 'eu', 'organization_id' => '20000000001']]);
+    $kit = $this->connections->findByKey('kit');
+    azohoConnections()->replaceCredentials($kit->id(), $kit->credentialsRevision(), ['refresh_token' => 'stored']);
+
+    $report = $this->connections->syncFromConfig(['kit' => ['label' => 'Kit', 'data_centre' => 'us', 'organization_id' => '30000000001']], true);
+
+    expect($report['kit'])->toBe('updated (kept data_centre, organization_id: set by connecting)')
+        ->and($this->connections->findByKey('kit')->config())->toMatchArray(['label' => 'Kit', 'data_centre' => 'eu', 'organization_id' => '20000000001']);
+});

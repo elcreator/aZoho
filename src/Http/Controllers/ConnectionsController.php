@@ -12,6 +12,7 @@ use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\Exceptions\OAuthException;
 use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\OAuth\DataCentre;
 use Elcreator\aZoho\OAuth\OAuthService;
 use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\Organization\OrganizationService;
@@ -21,9 +22,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * The manager JSON endpoints of connecting (§25.1): create, OAuth start, self-client code,
- * organization list and choice, metadata refresh, disconnect. Thin: every rule lives in the
- * services. Each action needs `azoho_manage`, read from the stored role. Answers are
+ * The manager JSON endpoints of connecting (§25.1): the module page, create, OAuth start,
+ * self-client code, organization list and choice, metadata refresh, disconnect. Thin: every rule
+ * lives in the services. The page needs `azoho_view`, every action `azoho_manage`, both read
+ * from the stored role. Answers are
  * `{ok: true, …}` or `{ok: false, error, message}` with 403, 404, 409, 422 or 502; secrets are
  * never part of an answer.
  */
@@ -35,6 +37,24 @@ final class ConnectionsController
         private readonly OrganizationService $organizations,
         private readonly ManagerAccess $access,
     ) {
+    }
+
+    /**
+     * The module page (also where the OAuth callback lands): the connections and, after a
+     * callback, its outcome. Needs `azoho_view`. The manager screens replace it in Z10.
+     */
+    public function index(Request $request): JsonResponse
+    {
+        $oauth = $request->query('oauth');
+        $code = $request->query('code');
+
+        return $this->act(fn () => [
+            'oauth' => in_array($oauth, ['ok', 'error'], true) ? $oauth : null,
+            'code' => $oauth === 'error' && is_string($code) && preg_match('~^azoho\.[a-z_.]{1,60}$~', $code) === 1 ? $code : null,
+            'connections' => array_map(self::view(...), $this->connections->all()),
+            'may_manage' => $this->access->allows($this->access->currentUserId(), Permissions::MANAGE),
+            'data_centres' => array_map(static fn (DataCentre $dc) => $dc->value, DataCentre::cases()),
+        ], Permissions::VIEW);
     }
 
     public function create(Request $request): JsonResponse
@@ -121,10 +141,10 @@ final class ConnectionsController
     }
 
     /** @param callable(int): array<string, mixed> $action gets the manager's user id */
-    private function act(callable $action): JsonResponse
+    private function act(callable $action, string $permission = Permissions::MANAGE): JsonResponse
     {
         try {
-            return new JsonResponse(['ok' => true] + $action($this->access->require(Permissions::MANAGE)));
+            return new JsonResponse(['ok' => true] + $action($this->access->require($permission)));
         } catch (AZohoException $e) {
             return new JsonResponse(['ok' => false, 'error' => $e->errorCode, 'message' => $e->userMessage()] + array_filter(['field' => $e->context['field'] ?? null]), self::status($e));
         } catch (ConnectionException) {

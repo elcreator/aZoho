@@ -121,7 +121,8 @@ final class TokenManager implements AccessTokenProvider
         try {
             $client = ClientCredentials::resolve($credentials, $this->package);
         } catch (OAuthException $e) {
-            return ['reauth', new ZohoAuthException(ZohoAuthException::REAUTH, $e->getMessage())];
+            // This process lacks the client (e.g. no AZOHO_CLIENT_ID in a CLI worker): no status change for everyone.
+            return ['refused', new ZohoAuthException(ZohoAuthException::NOT_CONNECTED, $e->getMessage())];
         }
 
         try {

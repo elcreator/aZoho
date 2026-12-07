@@ -30,6 +30,9 @@ final class ZohoConnections
     /** Settings a config declaration may set (§28.2); never secrets. */
     private const DECLARED = ['label', 'data_centre', 'services', 'organization_id', 'azoho'];
 
+    /** Recorded by OAuth and the organization choice; a forced sync leaves them alone once connected. */
+    private const BOUND = ['data_centre', 'organization_id'];
+
     public function __construct(private readonly ConnectionRepository $connections)
     {
     }
@@ -198,15 +201,27 @@ final class ZohoConnections
         }
 
         $current = $existing->config();
+        $kept = [];
+
+        if ($force && $existing->hasCredentials()) {
+            foreach (self::BOUND as $field) {
+                if (array_key_exists($field, $declared) && ($current[$field] ?? null) !== null && $current[$field] !== $declared[$field]) {
+                    $kept[] = $field;
+                    unset($declared[$field]);
+                }
+            }
+        }
+
         $merged = $force ? array_replace($current, $declared) : $current + $declared;
+        $note = $kept === [] ? '' : ' (kept ' . implode(', ', $kept) . ': set by connecting)';
 
         if ($merged == $current) {
-            return 'unchanged';
+            return 'unchanged' . $note;
         }
 
         $this->updateSettings($existing, static fn () => $merged);
 
-        return 'updated';
+        return 'updated' . $note;
     }
 
     private static function invalid(string $field, string $message): ConnectionStateException

@@ -157,3 +157,15 @@ it('builds every client through the container bindings', function () {
     expect($throttle)->toBeInstanceOf(Elcreator\aZoho\Http\KernelThrottleStore::class)
         ->and($clients->tokens($this->id))->toBe($clients->tokens($this->id));
 });
+
+it('does not flip the shared status when only this process lacks the OAuth client', function () {
+    azohoConnections()->replaceCredentials($this->id, azohoConnections()->get($this->id)->credentialsRevision(), ['client_id' => null, 'client_secret' => null]);
+    $this->fake->advance(3601);
+
+    $e = azohoCatch(fn () => ($this->manager)()->accessToken());
+
+    expect($e)->toBeInstanceOf(ZohoAuthException::class)
+        ->and($e->errorCode)->toBe(ZohoAuthException::NOT_CONNECTED)
+        ->and(azohoConnections()->get($this->id)->status())->toBe('active')
+        ->and($this->fake->calls())->toBe([]);
+});

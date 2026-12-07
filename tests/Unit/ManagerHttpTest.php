@@ -149,6 +149,7 @@ it('registers the public callback and the manager routes', function () {
 
     expect($routes['azoho.oauth.callback'])->toBe(['GET|HEAD', 'azoho/oauth/callback', ['web']])
         ->and(array_map(fn ($r) => $r[0] . ' ' . $r[1], array_diff_key($routes, ['azoho.oauth.callback' => 1])))->toBe([
+            'azoho.manager.index' => 'GET|HEAD /',
             'azoho.manager.scopes' => 'GET|HEAD oauth/scopes',
             'azoho.manager.connection_create' => 'POST connections',
             'azoho.manager.oauth_start' => 'POST connections/{id}/oauth/start',
@@ -197,4 +198,28 @@ it('reports a rejected callback with the request IP and survives a failing liste
         ->and($fired)->toHaveCount(1)
         ->and($fired[0])->toMatchArray(['route' => 'azoho/oauth/callback', 'reason' => 'state_invalid', 'ip' => '203.0.113.9'])
         ->and($fired[0]['at'])->toMatch('~^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$~');
+});
+
+it('serves the module page the callback lands on to viewers, with the outcome whitelisted', function () {
+    azohoPendingConnection('shop-x');
+
+    [$status, $page] = ($this->json)(($this->controller)(8)->index(Request::create('/', 'GET', ['oauth' => 'error', 'code' => 'azoho.oauth.state_expired'])));
+    [, $odd] = ($this->json)(($this->controller)(7)->index(Request::create('/', 'GET', ['oauth' => '<b>', 'code' => '<script>'])));
+    [$anonymous] = ($this->json)(($this->controller)(0)->index(Request::create('/')));
+
+    expect($status)->toBe(200)
+        ->and($page)->toMatchArray(['ok' => true, 'oauth' => 'error', 'code' => 'azoho.oauth.state_expired', 'may_manage' => false])
+        ->and(array_column($page['connections'], 'key'))->toBe(['shop-eu', 'shop-x'])
+        ->and($page['data_centres'])->toContain('eu', 'ca')
+        ->and([$odd['oauth'], $odd['code'], $odd['may_manage']])->toBe([null, null, true])
+        ->and($anonymous)->toBe(403);
+});
+
+it('answers the callback with a redirect even when the database fails', function () {
+    Schema::drop('azoho_oauth_states');
+
+    $outcome = $this->services['oauth']->callback(['state' => str_repeat('C', 43), 'code' => 'x'], 7);
+
+    expect($outcome)->toBe(['connection_id' => null, 'error' => TransientException::OAUTH])
+        ->and(array_column($this->services['logger']->records, 'message'))->toContain('azoho.oauth.callback');
 });

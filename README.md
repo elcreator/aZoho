@@ -57,8 +57,8 @@ changed in the UI, unless you pass `--force`.
    in to Zoho and accept. aZoho asks for offline access, so Zoho issues a refresh token.
 4. Zoho sends the browser back to `azoho/oauth/callback`. aZoho checks the one-time state (bound to you, the
    connection and 10 minutes), checks that `accounts-server` is a Zoho accounts host, exchanges the code and
-   stores the tokens encrypted. The browser lands on the aZoho module with `?oauth=ok` or
-   `?oauth=error&code=azoho.oauth.…`.
+   stores the tokens encrypted. The browser lands on the aZoho module page with `?oauth=ok` or
+   `?oauth=error&code=azoho.oauth.…`. For now that page answers JSON: the connections and the outcome.
 
 If Zoho answers from another data centre than the one you picked, aZoho uses and records that one. The callback
 is public (Zoho calls it from your browser without a manager session); the state is its authorization. With

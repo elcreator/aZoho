@@ -198,7 +198,9 @@ final class ContactResolver
 
         $body = ['billing_address' => $address];
         $path = '/contacts/' . rawurlencode($reference->externalId);
-        $key = ZohoOperations::key($connection->id(), 'contact.update', $identity->subject(), strtolower($order->currency) . '/' . substr($hash, 0, 16));
+        // The revision tells A→B from a later A→B again, which the runner would otherwise replay without sending.
+        $revision = (int) ($reference->metadata['address_revision'] ?? 0) + 1;
+        $key = ZohoOperations::key($connection->id(), 'contact.update', $identity->subject(), strtolower($order->currency) . '/r' . $revision . '/' . substr($hash, 0, 16));
         $this->operations->write($connection, 'contact.update', $key, $body,
             static function () use ($client, $path, $body) {
                 $client->put($path, $body);
@@ -211,7 +213,7 @@ final class ContactResolver
                 return is_array($current) && array_intersect_key($current, $address) == $address ? Recovery::found(['zoho_id' => basename($path)]) : Recovery::absent();
             });
 
-        $this->attach($reference->local, $reference->externalId, ['address_hash' => $hash] + ($reference->metadata ?? []));
+        $this->attach($reference->local, $reference->externalId, ['address_hash' => $hash, 'address_revision' => $revision] + ($reference->metadata ?? []));
     }
 
     /** @param array<string, mixed> $metadata */

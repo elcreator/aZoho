@@ -201,6 +201,19 @@ it('pushes a changed billing address before the next invoice, only for contacts 
         ->and($this->fake->writes())->toBe([]);
 });
 
+it('pushes every address change, also back to an address it pushed before', function () {
+    $id = $this->contacts->resolve(azohoOrder(), $this->connection);
+    $home = azohoOrder(['billing' => ['name' => 'Jana Nováková', 'line1' => 'Hlavná 1', 'city' => 'Bratislava', 'postcode' => '81101', 'country' => 'SK']]);
+    $work = azohoOrder(['billing' => ['name' => 'Jana Nováková', 'line1' => 'Nová 5', 'city' => 'Trnava', 'country' => 'SK']]);
+
+    foreach ([$work, $home, $work] as $order) {
+        $this->contacts->resolve($order, $this->connection);
+    }
+
+    expect($this->fake->writes('/books/v3/contacts/' . $id))->toHaveCount(3)
+        ->and($this->fake->record('contacts', $id)['billing_address']['city'])->toBe('Trnava');
+});
+
 it('tells two customers of the same name apart', function () {
     ($this->zoho)()->post('/contacts', ['contact_name' => 'Jana Nováková (EUR)', 'currency_id' => AZOHO_EUR,
         'contact_persons' => [['email' => 'other@example.test', 'is_primary_contact' => true]]]);

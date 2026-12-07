@@ -61,7 +61,11 @@ final class ZohoConnections
     /** @return list<Connection> */
     public function all(): array
     {
-        return $this->connections->list(self::PROVIDER);
+        $all = $this->connections->list(self::PROVIDER);
+        // The kernel orders by created_at, then by random uuid: same-second rows would shuffle.
+        usort($all, static fn (Connection $a, Connection $b) => strcmp($a->accountKey(), $b->accountKey()));
+
+        return $all;
     }
 
     /**

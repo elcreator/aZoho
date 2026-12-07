@@ -11,6 +11,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\OAuth\DataCentre;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Zoho connections in the kernel's `afina_connections` (§6), through ConnectionRepository only.
@@ -113,6 +114,12 @@ final class ZohoConnections
         ], static fn (string $v) => $v !== '');
 
         return $this->connections->replaceCredentials($connection->id(), $connection->credentialsRevision(), $secrets);
+    }
+
+    /** Whether the connection holds kernel references to Zoho documents (read-only). */
+    public function hasDocuments(string $connectionId): bool
+    {
+        return DB::table('afina_external_refs')->where('connection_id', $connectionId)->exists();
     }
 
     public function findByKey(string $key): ?Connection

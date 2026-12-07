@@ -13,6 +13,7 @@ use Elcreator\aZoho\Http\ThrottleStore;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\OAuth\OAuthService;
 use Elcreator\aZoho\OAuth\OAuthStates;
+use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
@@ -57,9 +58,14 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(SiteUrls::class),
             $app->bound('log') ? $app->make('log') : null,
         ));
+        $this->app->singleton(OrganizationClaims::class, static fn ($app) => new OrganizationClaims(
+            $app->make(ZohoConnections::class),
+            $app->make(ZohoClientFactory::class)->clock(),
+        ));
         $this->app->singleton(OrganizationService::class, static fn ($app) => new OrganizationService(
             $app->make(ZohoConnections::class),
             $app->make(ZohoClientFactory::class),
+            $app->make(OrganizationClaims::class),
         ));
     }
 

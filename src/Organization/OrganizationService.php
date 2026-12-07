@@ -19,8 +19,8 @@ use Illuminate\Support\Facades\DB;
  * Organization selection and the metadata snapshot (§8, §6.3).
  *
  * - `organizations()` lists the organizations of the connected Zoho login.
- * - `select()` checks the choice against that list and the uniqueness of (data centre,
- *   organization) over the other Zoho connections, refuses another organization once the
+ * - `select()` checks the choice against that list and claims (data centre, organization) for
+ *   the connection (OrganizationClaims: unique over the Zoho connections), refuses another organization once the
  *   connection has Zoho documents, stores `organization_id` and `organization`, then refreshes
  *   the snapshot at once. The manager always chooses, also when the login has one organization:
  *   the spec has no automatic choice.
@@ -54,8 +54,11 @@ final class OrganizationService
 
     private const MAX_PAGES = 10;
 
-    public function __construct(private readonly ZohoConnections $connections, private readonly ZohoClientFactory $clients)
+    private readonly OrganizationClaims $claims;
+
+    public function __construct(private readonly ZohoConnections $connections, private readonly ZohoClientFactory $clients, ?OrganizationClaims $claims = null)
     {
+        $this->claims = $claims ?? new OrganizationClaims($connections, $clients->clock());
     }
 
     /**
@@ -97,29 +100,26 @@ final class OrganizationService
             throw new ConnectionStateException(ConnectionStateException::ORG_UNKNOWN, 'The organization is not one of the connected Zoho login.', ['organization_id' => $organizationId]);
         }
 
-        $connection = $this->connections->get($connectionId);
-        $settings = $connection->config();
-        $dc = (string) ($settings['data_centre'] ?? '');
-        $current = (string) ($settings['organization_id'] ?? '');
+        // Claim, document check and the write in one transaction: a refusal releases the claim.
+        $connection = DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed) {
+            $connection = $this->connections->get($connectionId);
+            $settings = $connection->config();
+            $current = (string) ($settings['organization_id'] ?? '');
+            $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $organizationId);
 
-        foreach ($this->connections->all() as $other) {
-            if ($other->id() !== $connection->id() && $other->status() !== 'disabled'
-                && (string) ($other->config()['data_centre'] ?? '') === $dc && (string) ($other->config()['organization_id'] ?? '') === $organizationId) {
-                throw new ConnectionStateException(ConnectionStateException::DUPLICATE_ORG, 'Another Zoho connection uses this organization already.', ['organization_id' => $organizationId]);
-            }
-        }
-
-        if ($current !== '' && $current !== $organizationId && $this->hasDocuments($connection)) {
-            throw new ConnectionStateException(ConnectionStateException::ORG_CHANGE_FORBIDDEN, 'The connection has Zoho documents of its organization; create a new connection for another one.', ['organization_id' => $current]);
-        }
-
-        $now = $this->clients->clock()->now()->format(DATE_ATOM);
-        $connection = $this->connections->updateSettings($connection, static function (array $s) use ($organizationId, $listed, $current, $now) {
-            if ($current !== $organizationId) {
-                unset($s['org_snapshot']);
+            if ($current !== '' && $current !== $organizationId && $this->connections->hasDocuments($connection->id())) {
+                throw new ConnectionStateException(ConnectionStateException::ORG_CHANGE_FORBIDDEN, 'The connection has Zoho documents of its organization; create a new connection for another one.', ['organization_id' => $current]);
             }
 
-            return array_replace($s, ['organization_id' => $organizationId, 'organization' => $listed + ['fetched_at' => $now]]);
+            $now = $this->clients->clock()->now()->format(DATE_ATOM);
+
+            return $this->connections->updateSettings($connection, static function (array $s) use ($organizationId, $listed, $current, $now) {
+                if ($current !== $organizationId) {
+                    unset($s['org_snapshot']);
+                }
+
+                return array_replace($s, ['organization_id' => $organizationId, 'organization' => $listed + ['fetched_at' => $now]]);
+            });
         });
 
         try {
@@ -195,12 +195,6 @@ final class OrganizationService
         }
 
         return $rows;
-    }
-
-    /** Whether the connection holds kernel references to Zoho documents (read-only). */
-    private function hasDocuments(Connection $connection): bool
-    {
-        return DB::table('afina_external_refs')->where('connection_id', $connection->id())->exists();
     }
 
     /** @param array<string, mixed> $row */

@@ -30,3 +30,5 @@ All notable changes to this package are recorded here. The format follows
 
 - The daily throttle is kept on the kernel connection (`throttled_until`, aFina K33) instead of `azoho_rate_windows`.
 - `azoho_oauth_states.connection_id` holds the kernel connection uuid.
+- `azoho_organization_claims` keeps one connection per data centre and organization, so two concurrent choices of
+  the same organization cannot both succeed.

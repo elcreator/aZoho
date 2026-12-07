@@ -24,8 +24,8 @@ registers itself through Laravel package discovery. Public defaults live in `con
 Secrets never go into configuration files. OAuth client credentials come from the manager UI, the encrypted
 connection store or the environment variables `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET`.
 
-The migrations add three tables of their own (`azoho_documents`, `azoho_oauth_states` and `azoho_rate_windows`), all
-derivable or short-lived. They also add the manager permissions `azoho_view` and `azoho_manage`, granted to the
+The migrations add four tables of their own (`azoho_documents`, `azoho_oauth_states`, `azoho_rate_windows` and
+`azoho_organization_claims`, which keeps one connection per Zoho organization), all derivable or short-lived. They also add the manager permissions `azoho_view` and `azoho_manage`, granted to the
 Administrator role.
 
 ## Connecting Zoho Books

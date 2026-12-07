@@ -113,6 +113,49 @@ it('refuses an organization outside the list, or one another connection uses', f
         ->and($this->orgs->select($this->id, FakeZohoBooks::SECOND_ORGANIZATION_ID)['connection']->config()['organization_id'])->toBe(FakeZohoBooks::SECOND_ORGANIZATION_ID);
 });
 
+it('refuses an organization a concurrent choice claimed after the settings scan', function () {
+    $other = ($this->connect)('shop-other');
+    $armed = true;
+    // The other manager commits its choice right after this one scanned the connections. On the
+    // single SQLite connection that write joins this transaction and is rolled back with it.
+    DB::listen(function ($query) use (&$armed, $other) {
+        if (!$armed || !str_contains($query->sql, '"afina_connections"') || !str_contains($query->sql, '"provider" = ?')) {
+            return;
+        }
+
+        $armed = false;
+        $connection = azohoConnections()->get($other);
+        $this->services['connections']->updateSettings($connection, fn (array $s) => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID] + $s);
+        DB::table('azoho_organization_claims')->insert(['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID, 'connection_id' => $other, 'claimed_at' => '2026-12-07 10:00:00']);
+    });
+
+    $e = azohoCatch(fn () => $this->orgs->select($this->id, FakeZohoBooks::SECOND_ORGANIZATION_ID));
+
+    expect($armed)->toBeFalse()
+        ->and($e)->toBeInstanceOf(ConnectionStateException::class)
+        ->and($e->errorCode)->toBe(ConnectionStateException::DUPLICATE_ORG)
+        ->and(azohoConnections()->get($this->id)->config()['organization_id'])->toBeNull();
+});
+
+it('keeps one claim per connection and takes over a stale one', function () {
+    $other = ($this->connect)('shop-other');
+    $claims = fn () => DB::table('azoho_organization_claims')->orderBy('organization_id')->get()
+        ->map(fn ($r) => [$r->data_centre, $r->organization_id, $r->connection_id])->all();
+
+    $this->orgs->select($other, FakeZohoBooks::SECOND_ORGANIZATION_ID);
+    $this->orgs->select($other, FakeZohoBooks::ORGANIZATION_ID);
+    $this->orgs->select($this->id, FakeZohoBooks::SECOND_ORGANIZATION_ID);
+    $moved = $claims();
+    // A claim left behind by a connection that no longer names the pair is stale.
+    DB::table('azoho_organization_claims')->where('connection_id', $this->id)->update(['connection_id' => $other]);
+    $this->orgs->select($this->id, FakeZohoBooks::SECOND_ORGANIZATION_ID);
+
+    expect($moved)->toBe([
+        ['eu', FakeZohoBooks::ORGANIZATION_ID, $other],
+        ['eu', FakeZohoBooks::SECOND_ORGANIZATION_ID, $this->id],
+    ])->and($claims())->toBe($moved);
+});
+
 it('refuses another organization once the connection has Zoho documents', function () {
     $this->orgs->select($this->id, FakeZohoBooks::ORGANIZATION_ID);
     (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'zoho.books.invoice', 'scommerce.order', '813', $this->id), '460000000000001'));
@@ -121,6 +164,7 @@ it('refuses another organization once the connection has Zoho documents', functi
 
     expect($e->errorCode)->toBe(ConnectionStateException::ORG_CHANGE_FORBIDDEN)
         ->and(azohoConnections()->get($this->id)->config()['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and(DB::table('azoho_organization_claims')->pluck('organization_id', 'connection_id')->all())->toBe([$this->id => FakeZohoBooks::ORGANIZATION_ID])
         ->and($this->orgs->select($this->id, FakeZohoBooks::ORGANIZATION_ID)['metadata_error'])->toBeNull();
 });
 

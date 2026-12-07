@@ -5,16 +5,31 @@
 namespace Elcreator\aZoho;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
+use Elcreator\aZoho\Console\MappingsExportCommand;
+use Elcreator\aZoho\Console\MappingsImportCommand;
 use Elcreator\aZoho\Console\MetadataCommand;
+use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Http\KernelThrottleStore;
 use Elcreator\aZoho\Http\ThrottleStore;
 use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Items\ItemResolver;
+use Elcreator\aZoho\Mappings\MappingExporter;
+use Elcreator\aZoho\Mappings\MappingImporter;
+use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\OAuth\OAuthService;
 use Elcreator\aZoho\OAuth\OAuthStates;
+use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
+use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\SiteUrls;
@@ -40,6 +55,10 @@ class aZohoServiceProvider extends ServiceProvider
 
         $this->app->bindIf(ThrottleStore::class, static fn ($app) => new KernelThrottleStore($app->make(ConnectionRepository::class)));
         $this->app->singleton(ZohoConnections::class, static fn ($app) => new ZohoConnections($app->make(ConnectionRepository::class)));
+        // The Zoho kind in aFina's connection screen, commands and agent tools (aFina K36).
+        $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
+            new ZohoConnectionSource($app->make(ConnectionRepository::class), static fn () => $app->make(ZohoClientFactory::class)),
+        ));
         $this->app->singleton(ZohoClientFactory::class, static fn ($app) => new ZohoClientFactory(
             $app->make(ConnectionRepository::class),
             $app->make(Factory::class),
@@ -68,13 +87,33 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoClientFactory::class),
             $app->make(OrganizationClaims::class),
         ));
+        $this->app->singleton(Mappings::class, static fn ($app) => new Mappings($app->make(MappingRepository::class)));
+        $this->app->singleton(ZohoOperations::class, static fn ($app) => new ZohoOperations($app->make(OperationRunner::class)));
+        $this->app->singleton(OrderSource::class, static fn () => new OrderSource());
+        $this->app->singleton(ConnectionRouter::class, static fn ($app) => new ConnectionRouter(
+            $app->make(ZohoConnections::class),
+            $app->make(Mappings::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(OrderSource::class),
+        ));
+        foreach ([ContactResolver::class, ItemResolver::class] as $resolver) {
+            $this->app->singleton($resolver, static fn ($app) => new $resolver(
+                $app->make(ZohoClientFactory::class),
+                $app->make(ExternalReferenceRepository::class),
+                $app->make(Mappings::class),
+                $app->make(ZohoOperations::class),
+                self::package($app),
+            ));
+        }
+        $this->app->singleton(MappingExporter::class, static fn ($app) => new MappingExporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
+        $this->app->singleton(MappingImporter::class, static fn ($app) => new MappingImporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
     }
 
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class]);
+        $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class]);
 
         if (!$this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
             return;

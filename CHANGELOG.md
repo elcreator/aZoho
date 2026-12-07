@@ -26,10 +26,23 @@ All notable changes to this package are recorded here. The format follows
 - Organization choice and a metadata snapshot (taxes, currencies, accounts, templates, tax exemptions, payment
   modes) with `azoho:metadata` to refresh it; the organization's time zone drives the daily budget.
 - Manager JSON endpoints for these steps, each checked against `azoho_manage` from the stored role.
+- Routing of orders to connections (`azoho.route`, recorded connection, single active connection), with a free
+  wait while no connection or several take an order.
+- Zoho contacts per customer, guest (hashed email) and currency, with B2B/B2C, VAT number, billing address and
+  country mapping, email dedupe and an address refresh; Zoho items by SKU in `match_or_create`, `match_only` and
+  `adhoc` modes. Both kept as aFina external references and created through the kernel operation runner.
+- Mapping domains over the aFina mapping store, `azoho:mappings:export` and `azoho:mappings:import` (validation,
+  dry run, strict mode, no secrets) and a declared `mappings_file` imported by `azoho:connections:sync`.
+- The Zoho connection kind for aFina's connection screen, CLI and MCP (`ZohoConnectionSource`).
 
 ### Changed
 
 - The daily throttle is kept on the kernel connection (`throttled_until`, aFina K33) instead of `azoho_rate_windows`.
 - `azoho_oauth_states.connection_id` holds the kernel connection uuid.
+- Connections have the environment `live` or `test` instead of an empty one; existing connections must be
+  recreated (nothing was released with the empty environment).
+- `azoho:connections:sync` creates connections through the kernel `ConnectionManager` as ordinary UI-managed
+  connections (marked `config_declared`) instead of `managed_by=config` rows, so aFina's config sync never disables
+  them and aFina's screen can edit them.
 - `azoho_organization_claims` keeps one connection per data centre and organization, so two concurrent choices of
   the same organization cannot both succeed.

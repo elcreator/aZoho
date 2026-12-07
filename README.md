@@ -4,7 +4,8 @@ Zoho Books accounting for Evolution CMS shops, built on the aFina integration
 kernel: invoices, customer payments and credit notes exported from your orders, with Zoho status read back.
 
 > **Status: early development.** Connecting a Zoho Books organization works (OAuth, organization choice,
-> metadata snapshot). Exporting documents follows in later steps. Nothing here is ready for production use yet.
+> metadata snapshot), and so do routing, contacts, items and mappings. Exporting documents follows in later steps.
+> Nothing here is ready for production use yet.
 
 ## Requirements
 
@@ -42,10 +43,23 @@ role by default). Until the manager screens arrive, the steps are JSON endpoints
 `client_secret` here, or leave them out and set `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET` in the environment for
 all connections. A value stored on the connection wins.
 
+Add `environment` (`live`, the default, or `test`) for a connection that takes test orders only.
+
+aZoho also declares the Zoho kind to the aFina kernel, so a Zoho connection can be created and edited from aFina's
+connection screen, CLI and MCP tools as well: label, data centre and the OAuth client. Connecting the account (step 2)
+and choosing the organization (step 3) always happen in aZoho. aFina's "test" button reports `pending_auth` until
+then, and `active` only after a successful read from Zoho; it never lifts `needs_reauth`. Saving the form in aFina
+keeps the tokens and the organization; changing the data centre afterwards asks for a new grant. aFina refuses to
+delete a connection that has Zoho documents or a stored grant: disconnect it in aZoho first.
+
 Connections can also be declared in `core/custom/config/cms/settings/aZoho.php` under `connections` (key, label,
-data centre, optional organization id, per-connection settings, never secrets) and created with
-`php artisan azoho:connections:sync`. The command never deletes a connection and never overwrites a setting
-changed in the UI, unless you pass `--force`.
+data centre, environment, optional organization id, per-connection settings and `mappings_file`, never secrets)
+and created with `php artisan azoho:connections:sync`. This is the only config path for Zoho connections. Do not
+declare them in aFina's `cms.settings.aFina.connections`: aFina's config sync rewrites the settings OAuth records
+and cannot hold per-connection settings, so aZoho reports such a connection as an error. The connections the
+command creates are ordinary connections of the aFina store, editable in aFina's screen too. The command never
+deletes a connection, skips keys of connections created by hand, and never overwrites a setting changed in the
+UI, unless you pass `--force`.
 
 ### 2a. Server-based client (normal case)
 
@@ -101,6 +115,124 @@ again on the same connection: it becomes active and the waiting exports continue
 wipes the tokens. If Zoho cannot be reached, the connection is still disconnected locally and the failed revoke is
 logged; revoke the app in Zoho's connected apps yourself. Add `forget_client=1` to wipe the client id and secret
 too. Mappings and Zoho references stay, so connecting the same organization again restores the history.
+
+## Environments
+
+Every connection, mapping, Zoho reference and operation belongs to one environment, `live` or `test`, the same as
+the order's (`OrderSnapshot::environment`). A test order never reaches a live connection, a default mapping of
+`test` never applies to `live`, and a contact created in a test organization is never reused for a live order.
+
+## Routing orders to connections
+
+Each order goes to exactly one active connection of its environment with exports enabled (`export_enabled`), in
+this order:
+
+1. the connection recorded when the order was first exported. Changing routes later never moves an order;
+2. the `azoho.route` mappings of the global scope, first match wins: `order:{id}`, `domain:{domain}`,
+   `country:{billing ISO-2}`, `currency:{ISO}`, then `default`. The value is a connection key;
+3. with no `azoho.route` mapping at all, the only active connection.
+
+If no connection or more than one could take the order, or the route names a connection that is paused, disabled,
+not connected or not export-enabled, the export waits (`AZOHO_ROUTING_NO_CONNECTION`, retried every 15 minutes
+without using attempts) until you add a route or enable the connection. Orders are read only through the aFina
+order provider (`OrderProviderInterface`).
+
+## Contacts
+
+A Zoho contact is found or created for each customer and remembered as an aFina external reference
+(`zoho.books.contact`), per connection and environment:
+
+- **Registered customers** are keyed by the web user id, **guests** by a SHA-256 hash of their lower-cased email.
+  The hash is not reversible, but it is still personal data: aFina's erasure removes the reference with the rest
+  of the subject's data. A guest order without an email stops with `AZOHO_CONTACT_IDENTITY_MISSING`.
+- **B2B or B2C**: a contact is `business` when the order's customer is a company, has a company name or a VAT
+  number, otherwise `individual`. The VAT number goes to `vat_reg_no`. `vat_validated` is not used for contacts:
+  as aFina's README says, trust it only when the site sets it on the server, and the tax rules decide with it.
+- **Billing address**: name, company, street, city, region, postcode and the ISO-2 country. When the shop only has
+  a country name (`countryText`), map it with `azoho.country` (key: the lower-cased name, value: ISO-2), or set
+  `country.fallback_strategy` to `domain` or `lang` and map `domain:{domain}` or `lang:{code}`. With the default
+  `fail`, an unknown country stops with `AZOHO_COUNTRY_UNMAPPED`.
+- **One contact per currency** (`contacts.per_currency`, default on): Zoho fixes a contact's currency once it has
+  transactions, so a customer who pays in EUR and CZK gets two contacts. With `contacts.currency_suffix` their
+  names end in ` (EUR)` and ` (CZK)`. The currency needs an `azoho.currency` mapping (ISO code to the Zoho
+  `currency_id`); without one the export stops with `AZOHO_CURRENCY_UNMAPPED`.
+- **Existing Zoho contacts** (`contacts.dedupe_by_email`, default on): before creating, aZoho looks for an active
+  customer contact with the same email and currency and adopts it. When several match, `contacts.on_ambiguous`
+  decides: `park` (stop with `AZOHO_CONTACT_AMBIGUOUS` for a manual choice), `create_new` or `oldest`.
+- If Zoho refuses a duplicate display name, the contact is created again with the customer tag in its name
+  (`EVO #15` or `EVO guest 1a2b3c4d`).
+- When the billing address changed since aZoho last wrote it, the contact is updated before the next invoice
+  (`contacts.refresh_address_before_invoice`). Adopted contacts are never overwritten.
+
+A create whose answer was lost is never sent twice: aZoho looks the contact up in Zoho by its exact name and
+currency first.
+
+An export that stops on a missing mapping or an ambiguous match does not retry by itself. Fix the mapping (or
+the duplicate in Zoho), then redeliver it from aFina's deliveries list.
+
+## Items
+
+Each order line with a SKU (the variant SKU first, then the product SKU) is matched to a Zoho item and remembered as
+an aFina external reference keyed by the SKU, per connection and environment. `items.mode` decides:
+
+- `match_or_create` (default): use the `azoho.item` override if one exists (`sku:{SKU}` or `product:{id}`), else
+  search Zoho by SKU, else create the item (name, SKU, net price, `product_type`, income account);
+- `match_only`: never create; a SKU missing in Zoho stops with `AZOHO_ITEM_UNMAPPED`. Map it with `azoho.item`;
+- `adhoc`: never use items; lines go to the invoice by name, with the `azoho.account` `adhoc` item when one is
+  mapped.
+
+Several Zoho items with the same SKU stop with `AZOHO_ITEM_AMBIGUOUS`. A line without a SKU uses a `product:{id}`
+override if one exists, otherwise `items.missing_sku` decides: `adhoc` (default) or `park`. Lines that need no
+shipping become `service` items; others take `items.product_type_by_tax_class` or `items.product_type_default`.
+
+## Mappings
+
+Mappings live in the aFina kernel's mapping store. Each row belongs to a connection or to the global (default)
+scope of an environment; lookups go exact key, then `*`, then the global scope of the same environment, never
+another environment.
+
+| Domain | Key | Value |
+|---|---|---|
+| `azoho.currency` | ISO code (`EUR`) | Zoho `currency_id` |
+| `azoho.country` | lower-cased country name, `domain:{domain}`, `lang:{code}` | ISO-2 |
+| `azoho.language` | shop language | Zoho `language_code` |
+| `azoho.item` | `sku:{SKU}`, `product:{id}` | Zoho `item_id` |
+| `azoho.route` | `order:{id}`, `domain:{domain}`, `country:{ISO-2}`, `currency:{ISO}`, `default` | connection key |
+| `azoho.account` | `shipping`, `adhoc`, `rounding`, `refund_line`, `advance` | Zoho item or account id |
+| `azoho.tax`, `azoho.tax_code`, `azoho.tax_rate` | tax rule key | object, for example `{"tax_id": "…"}` |
+| `azoho.tax_class` | `sku:{SKU}`, `product:{id}`, `category:{id}`, `default` | tax class |
+| `payment_mode`, `azoho.deposit_account`, `azoho.fee_account` | payment method | Zoho payment mode, account id |
+| `azoho.template` | language or domain | Zoho `template_id` |
+| `azoho.trigger` | `default` or a payment method | `on_order`, `on_payment`, `on_shipment`, `on_completion`, `manual` |
+| `azoho.proforma` | `default` or a payment method | `none`, `retainer`, `estimate` |
+
+The tax, trigger and proforma domains are read by later export steps; they can be stored and imported now.
+
+### Import and export
+
+```
+php artisan azoho:mappings:export shop-eu --environment=live --output=shop-eu.mappings.json
+php artisan azoho:mappings:import shop-eu.mappings.json --connection=shop-cz --dry-run
+php artisan azoho:mappings:import shop-eu.mappings.json --connection=shop-cz
+```
+
+The file is JSON: `{"version": 1, "connection": "shop-eu", "mappings": {"azoho.currency": {"EUR": "…"}}}`. Leave
+out the connection (or the `connection` argument of the export) for the global scope. A file contains mappings
+only: never tokens, client secrets or other connection settings, and never mappings of other packages.
+
+The import checks every row first and writes nothing if one is wrong: unknown domains, malformed keys or values,
+routes to unknown connections. Zoho ids missing from the organization snapshot are warnings; `--strict` makes them
+errors. `--dry-run` reports what would change. Rows another manager owns (for example `managed_by=config`) are
+skipped and listed. Importing the same file twice changes nothing. A file of another connection is refused unless
+you name the target with `--connection`.
+
+A connection declared in the config can name a `mappings_file` (relative to the site root). `azoho:connections:sync`
+imports it whenever its content changes.
+
+One scope can hold up to 5,000 aZoho mappings for import and export, because the kernel lists mappings without a
+domain filter or paging; a larger scope is refused with `AZOHO_MAPPINGS_TOO_MANY`. A mapping screen follows with
+the manager screens; until then use the commands. They need console access, the manager JSON endpoints need
+`azoho_manage`.
 
 ## Zoho API limits
 

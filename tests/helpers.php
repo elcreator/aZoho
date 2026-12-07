@@ -78,9 +78,9 @@ function azohoConnections(): ConnectionRepository
  * A kernel connection with provider zoho, for the seeded EU organization unless `$settings`
  * says otherwise. `$credentials` are stored encrypted when given.
  */
-function azohoConnection(string $key = 'shop-eu', array $settings = [], string $status = 'active', ?array $credentials = null): Connection
+function azohoConnection(string $key = 'shop-eu', array $settings = [], string $status = 'active', ?array $credentials = null, string $environment = 'live'): Connection
 {
-    $connection = azohoConnections()->upsert(new ConnectionChange('zoho', 'accounting', '', $key, $status, $settings + [
+    $connection = azohoConnections()->upsert(new ConnectionChange('zoho', 'accounting', $environment, $key, $status, $settings + [
         'key' => $key,
         'label' => 'Test shop',
         'services' => ['books'],
@@ -241,16 +241,21 @@ function azohoPackage(array $override = []): array
  * The OAuth and organization services on the fake, its clock and the suite's database, bound
  * in the container as the provider would bind them.
  *
- * @return array{clients: \Elcreator\aZoho\Http\ZohoClientFactory, oauth: \Elcreator\aZoho\OAuth\OAuthService, organizations: \Elcreator\aZoho\Organization\OrganizationService, connections: \Elcreator\aZoho\Connections\ZohoConnections, logger: \Psr\Log\AbstractLogger}
+ * @return array{clients: \Elcreator\aZoho\Http\ZohoClientFactory, oauth: \Elcreator\aZoho\OAuth\OAuthService, organizations: \Elcreator\aZoho\Organization\OrganizationService, connections: \Elcreator\aZoho\Connections\ZohoConnections, logger: \Psr\Log\AbstractLogger, manager: \Elcreator\aFina\Connections\ConnectionManager}
  */
 function azohoServices(FakeZohoBooks $fake, Factory $http, array $package = []): array
 {
     $app = Container::getInstance();
     $clock = new \Elcreator\aZoho\Support\Clock(fn () => $fake->now());
     $logger = azohoLogger();
-    $connections = new \Elcreator\aZoho\Connections\ZohoConnections(azohoConnections());
     $throttle = new \Elcreator\aZoho\Http\KernelThrottleStore(azohoConnections(), $clock);
     $clients = new \Elcreator\aZoho\Http\ZohoClientFactory(azohoConnections(), $http, $throttle, azohoPackage($package), $clock, $logger);
+    $sources = new \Elcreator\aFina\Connections\ConnectionSources();
+    $sources->add(new \Elcreator\aZoho\Connections\ZohoConnectionSource(azohoConnections(), fn () => $clients));
+    $manager = new \Elcreator\aFina\Connections\ConnectionManager(azohoConnections(), $sources);
+    $connections = new \Elcreator\aZoho\Connections\ZohoConnections(azohoConnections(), $manager);
+    $app->instance(\Elcreator\aFina\Connections\ConnectionSources::class, $sources);
+    $app->instance(\Elcreator\aFina\Connections\ConnectionManager::class, $manager);
     $urls = new \Elcreator\aZoho\Support\SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/');
     $oauth = new \Elcreator\aZoho\OAuth\OAuthService($connections, $clients, new \Elcreator\aZoho\OAuth\OAuthStates($clock), $urls, $logger);
     $organizations = new \Elcreator\aZoho\Organization\OrganizationService($connections, $clients);
@@ -262,7 +267,7 @@ function azohoServices(FakeZohoBooks $fake, Factory $http, array $package = []):
     $app->instance(\Elcreator\aZoho\OAuth\OAuthService::class, $oauth);
     $app->instance(\Elcreator\aZoho\Organization\OrganizationService::class, $organizations);
 
-    return ['clients' => $clients, 'oauth' => $oauth, 'organizations' => $organizations, 'connections' => $connections, 'logger' => $logger];
+    return ['clients' => $clients, 'oauth' => $oauth, 'organizations' => $organizations, 'connections' => $connections, 'logger' => $logger, 'manager' => $manager];
 }
 
 /** A pending connection holding the fake's OAuth client, without organization. */
@@ -295,4 +300,102 @@ function &azohoEvents(string $event): array
     Container::getInstance()->instance('events', $events);
 
     return $fired;
+}
+
+/**
+ * An order snapshot of the kernel (aFina K40 fields). `$o` overrides constructor arguments by
+ * name; `customer` and `billing` take arrays of OrderCustomer / PostalAddress arguments, or null.
+ */
+function azohoOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
+{
+    $currency = $o['currency'] ?? 'EUR';
+    $customer = array_key_exists('customer', $o) ? $o['customer'] : ['type' => 'person', 'name' => 'Jana Nováková', 'email' => 'jana@example.test', 'phone' => '+421900000000'];
+    $billing = array_key_exists('billing', $o) ? $o['billing'] : ['name' => 'Jana Nováková', 'line1' => 'Hlavná 1', 'city' => 'Bratislava', 'postcode' => '81101', 'country' => 'SK', 'countryText' => 'SK'];
+    unset($o['customer'], $o['billing']);
+
+    return new \Elcreator\aFina\Commerce\OrderSnapshot(...($o + [
+        'source' => 'scommerce',
+        'localId' => '813',
+        'publicUuid' => null,
+        'revision' => 1,
+        'environment' => 'live',
+        'customerId' => '15',
+        'guestIdentity' => null,
+        'contact' => [],
+        'shipping' => [],
+        'status' => 1,
+        'paymentStatus' => 0,
+        'createdAt' => '2026-12-07T10:00:00Z',
+        'updatedAt' => '2026-12-07T10:00:00Z',
+        'currency' => $currency,
+        'total' => new \Elcreator\aFina\Events\Money(12100, $currency),
+        'lines' => [],
+        'deleted' => false,
+        'reference' => 'DEMO-813',
+        'customer' => $customer === null ? null : new \Elcreator\aFina\Commerce\OrderCustomer(...$customer),
+        'billingAddress' => $billing === null ? null : new \Elcreator\aFina\Commerce\PostalAddress(...$billing),
+        'lang' => 'sk',
+        'domain' => 'shop',
+    ]));
+}
+
+/** An order line of the kernel; `$o` overrides constructor arguments by name. */
+function azohoLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
+{
+    return new \Elcreator\aFina\Commerce\OrderLine(...($o + [
+        'lineKey' => 'l1',
+        'productId' => 7,
+        'optionId' => 0,
+        'sku' => 'WF-RO-500',
+        'productSku' => 'WF-RO-500',
+        'name' => 'Water filter RO 500',
+        'quantity' => '1',
+        'unitPrice' => new \Elcreator\aFina\Events\Money(10000, 'EUR'),
+        'lineTotal' => new \Elcreator\aFina\Events\Money(10000, 'EUR'),
+        'requiresShipping' => true,
+        'tracksInventory' => true,
+    ]));
+}
+
+/** Stores a kernel mapping; `$connectionId` '' is the default scope. */
+function azohoMapping(string $domain, string $key, mixed $value, string $connectionId = '', string $environment = 'live'): void
+{
+    (new \Elcreator\aFina\Mappings\MappingRepository())->put(new \Elcreator\aFina\Mappings\MappingChange($domain, $key, $value, $connectionId, $environment));
+}
+
+/**
+ * A connection that went through OAuth and the organization choice on the fake, active with
+ * export enabled. The suite's default connection is disabled first: it holds the same organization.
+ */
+function azohoConnected(array $services, FakeZohoBooks $fake, string $key = 'shop-new', string $organizationId = FakeZohoBooks::ORGANIZATION_ID): Connection
+{
+    azohoConnections()->transitionStatus($GLOBALS['azohoConnectionId'], 'disabled');
+    $id = $services['oauth']->selfClient(azohoPendingConnection($key)->id(), 'eu', $fake->issueSelfClientCode(\Elcreator\aZoho\OAuth\Scopes::required()))->id();
+    $services['organizations']->select($id, $organizationId);
+    $connection = $services['connections']->updateSettings($services['connections']->get($id), static fn (array $s) => ['export_enabled' => true] + $s);
+    $fake->clearJournal();
+
+    return $connection;
+}
+
+/**
+ * Contact and item resolvers, the router and the mapping services on the suite's database.
+ *
+ * @return array{mappings: \Elcreator\aZoho\Mappings\Mappings, contacts: \Elcreator\aZoho\Contacts\ContactResolver, items: \Elcreator\aZoho\Items\ItemResolver, router: \Elcreator\aZoho\Routing\ConnectionRouter, importer: \Elcreator\aZoho\Mappings\MappingImporter, exporter: \Elcreator\aZoho\Mappings\MappingExporter}
+ */
+function azohoResolvers(array $services, array $package = []): array
+{
+    $mappings = new \Elcreator\aZoho\Mappings\Mappings(new \Elcreator\aFina\Mappings\MappingRepository());
+    $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
+    $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $package = azohoPackage($package);
+
+    return [
+        'mappings' => $mappings,
+        'contacts' => new \Elcreator\aZoho\Contacts\ContactResolver($services['clients'], $references, $mappings, $operations, $package),
+        'items' => new \Elcreator\aZoho\Items\ItemResolver($services['clients'], $references, $mappings, $operations, $package),
+        'router' => new \Elcreator\aZoho\Routing\ConnectionRouter($services['connections'], $mappings, $references),
+        'importer' => new \Elcreator\aZoho\Mappings\MappingImporter($mappings, $services['connections']),
+        'exporter' => new \Elcreator\aZoho\Mappings\MappingExporter($mappings, $services['connections']),
+    ];
 }

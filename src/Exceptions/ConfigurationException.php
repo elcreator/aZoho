@@ -11,6 +11,9 @@ final class ConfigurationException extends AZohoException
     public const API_DOMAIN = 'azoho.config.api_domain';
     public const ORGANIZATION = 'azoho.org.not_selected';
 
+    /** No aFina order source is bound, so there are no orders to read. */
+    public const ORDER_SOURCE = 'azoho.config.order_source';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

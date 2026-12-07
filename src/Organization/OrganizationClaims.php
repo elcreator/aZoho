@@ -41,29 +41,32 @@ final class OrganizationClaims
             }
         }
 
-        $key = ['data_centre' => $dataCentre, 'organization_id' => $organizationId];
-        $now = $this->clock->now()->format('Y-m-d H:i:s');
+        if (!$this->secure($connection->id(), $dataCentre, $organizationId)) {
+            throw self::duplicate($organizationId);
+        }
+
+        // Only once the pair is held: a DELETE that matches nothing before the INSERT takes an
+        // InnoDB gap lock, and two such claims of different organizations would deadlock.
         $this->db()->table(self::TABLE)->where('connection_id', $connection->id())
             ->where(fn ($q) => $q->where('data_centre', '!=', $dataCentre)->orWhere('organization_id', '!=', $organizationId))
             ->delete();
+    }
 
-        if ($this->db()->table(self::TABLE)->insertOrIgnore($key + ['connection_id' => $connection->id(), 'claimed_at' => $now]) === 1) {
-            return;
+    private function secure(string $connectionId, string $dataCentre, string $organizationId): bool
+    {
+        $key = ['data_centre' => $dataCentre, 'organization_id' => $organizationId];
+        $now = $this->clock->now()->format('Y-m-d H:i:s');
+
+        if ($this->db()->table(self::TABLE)->insertOrIgnore($key + ['connection_id' => $connectionId, 'claimed_at' => $now]) === 1) {
+            return true;
         }
 
         $holder = (string) $this->db()->table(self::TABLE)->where($key)->value('connection_id');
 
-        if ($holder === $connection->id()) {
-            return;
-        }
-
-        // Conditional on the holder read: of two takeovers of one stale claim only one matches.
-        if (!$this->holderKeeps($holder, $dataCentre, $organizationId)
-            && $this->db()->table(self::TABLE)->where($key)->where('connection_id', $holder)->update(['connection_id' => $connection->id(), 'claimed_at' => $now]) === 1) {
-            return;
-        }
-
-        throw self::duplicate($organizationId);
+        // A stale claim is taken over conditionally on the holder read: of two takeovers only one matches.
+        return $holder === $connectionId
+            || (!$this->holderKeeps($holder, $dataCentre, $organizationId)
+                && $this->db()->table(self::TABLE)->where($key)->where('connection_id', $holder)->update(['connection_id' => $connectionId, 'claimed_at' => $now]) === 1);
     }
 
     public function release(string $connectionId): void

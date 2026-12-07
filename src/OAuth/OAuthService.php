@@ -26,11 +26,11 @@ use Psr\Log\NullLogger;
  * - A stored grant activates the connection; if Zoho lists fewer scopes than required it waits
  *   in `needs_reauth` (`AZOHO_SCOPE_MISSING`). The organization is chosen afterwards (§8).
  * - A grant that replaces another on a connection with an organization is checked first: the
- *   organization stays only if the new login lists it in the same data centre and the claim on
- *   it holds. Otherwise it is cleared for a new choice, or, when the connection has Zoho
- *   documents, the grant is refused and revoked and nothing is stored. A grant short of scopes
- *   is stored unchecked: it leaves the connection in `needs_reauth`, so the check runs on the
- *   reconnect that completes it.
+ *   organization stays only if the grant is for the same data centre, the new login lists it
+ *   and the claim on it holds. Otherwise it is cleared for a new choice, or, when the connection
+ *   has Zoho documents, the grant is refused and revoked and nothing is stored. A grant short of
+ *   scopes, which may not list organizations, is checked for the data centre only: it leaves the
+ *   connection in `needs_reauth`, so the full check runs on the reconnect that completes it.
  * - `disconnect()` disables the connection, revokes the refresh token at Zoho (a failure is
  *   logged and does not stop the disconnect) and wipes the tokens.
  */
@@ -209,17 +209,19 @@ final class OAuthService
             // The HTTP listing stays outside the lock; what it means is decided under it.
             $reachable = $missing === [] && (string) ($connection->config()['organization_id'] ?? '') !== ''
                 ? $this->reachableOrganizations($connection, $dc, $grant)
-                : [];
+                : null;
 
             // Tokens, settings, claim and status in one transaction: a half-stored grant never shows.
             $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing, $reachable) {
-                $clear = $missing === [] && !$this->keepsOrganization($c, $dc, $reachable);
+                $clear = !$this->keepsOrganization($c, $dc, $missing === [] ? $reachable ?? [] : null);
                 $repository->replaceCredentials($c->id(), $c->credentialsRevision(), $grant->credentials() + [
                     'granted_scopes' => implode(',', $grant->scopes ?? Scopes::required()),
                 ]);
                 $this->connections->updateSettings($c, static function (array $settings) use ($dc, $grant, $clear) {
                     if ($clear) {
-                        unset($settings['organization_id'], $settings['organization'], $settings['org_snapshot']);
+                        // Null, not removed: a config sync fills in only keys that are missing.
+                        unset($settings['organization'], $settings['org_snapshot']);
+                        $settings['organization_id'] = null;
                     }
 
                     return array_replace($settings, [
@@ -253,23 +255,25 @@ final class OAuthService
     }
 
     /**
-     * Whether the organization the connection holds survives a new grant: the new login lists it
-     * in the same data centre and the claim on it holds. Throws when it does not but the
-     * connection has documents there, which rolls the whole grant back.
+     * Whether the organization the connection holds survives a new grant: same data centre, the
+     * new login lists it and the claim on it holds. Throws when it does not but the connection
+     * has documents there, which rolls the whole grant back.
      *
-     * @param list<string> $reachable organization ids the new grant lists
+     * @param list<string>|null $reachable organization ids the new grant lists; null when it is
+     *     short of scopes and only the data centre is checked
      * @throws ConnectionStateException ORG_UNREACHABLE
      */
-    private function keepsOrganization(Connection $connection, DataCentre $dc, array $reachable): bool
+    private function keepsOrganization(Connection $connection, DataCentre $dc, ?array $reachable): bool
     {
         $settings = $connection->config();
         $organizationId = (string) ($settings['organization_id'] ?? '');
+        $sameDataCentre = (string) ($settings['data_centre'] ?? '') === $dc->value;
 
-        if ($organizationId === '') {
+        if ($organizationId === '' || ($sameDataCentre && $reachable === null)) {
             return true;
         }
 
-        if ((string) ($settings['data_centre'] ?? '') === $dc->value && in_array($organizationId, $reachable, true)) {
+        if ($sameDataCentre && in_array($organizationId, $reachable, true)) {
             try {
                 $this->claims->claim($connection, $dc->value, $organizationId);
 

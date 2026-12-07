@@ -51,6 +51,7 @@ once a trial organization exists.
 | Token errors come with HTTP 200 and an `error` field | to verify | |
 | Refresh rate limit (believed 10 tokens per refresh token per 10 minutes) and its answer | to verify | 400 `{"error":"Access Denied","error_description":…}`; the limit is `$refreshLimit` |
 | Revoke response body | to verify | `{"status":"success"}`, also for an unknown token |
+| Revoking a refresh token revokes that grant only, not the other grants of the login | to verify | aZoho revokes a new grant it refuses on reconnect and relies on the stored grant staying valid |
 | PKCE support | to verify | Not implemented. aZoho does not send `code_challenge` (`oauth.use_pkce = auto` stays off until verified) |
 | `accounts-server` in the callback has no path, port or query | to verify | aZoho refuses anything but `https://{allowlisted host}` |
 

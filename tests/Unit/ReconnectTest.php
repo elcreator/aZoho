@@ -51,7 +51,8 @@ it('clears an organization the new login cannot reach when the connection has no
     $connection = ($this->reconnect)();
 
     expect($connection->status())->toBe('active')
-        ->and($connection->config())->not->toHaveKeys(['organization_id', 'organization', 'org_snapshot'])
+        ->and($connection->config()['organization_id'])->toBeNull()
+        ->and($connection->config())->not->toHaveKeys(['organization', 'org_snapshot'])
         ->and(($this->claims)())->toBe([]);
 });
 
@@ -59,7 +60,8 @@ it('clears the organization when the reconnect moves to another data centre', fu
     $connection = ($this->reconnect)('us');
 
     expect($connection->config())->toMatchArray(['data_centre' => 'us', 'api_domain' => 'https://www.zohoapis.com'])
-        ->and($connection->config())->not->toHaveKeys(['organization_id', 'organization', 'org_snapshot'])
+        ->and($connection->config()['organization_id'])->toBeNull()
+        ->and($connection->config())->not->toHaveKeys(['organization', 'org_snapshot'])
         ->and($this->fake->calls('GET', '/books/v3/organizations')[0]->host)->toBe('www.zohoapis.com');
 });
 
@@ -94,7 +96,7 @@ it('clears the organization another connection took while this one was disconnec
     $connection = ($this->reconnect)();
 
     expect($connection->status())->toBe('active')
-        ->and($connection->config())->not->toHaveKey('organization_id')
+        ->and($connection->config()['organization_id'])->toBeNull()
         ->and(($this->claims)())->toBe([FakeZohoBooks::SECOND_ORGANIZATION_ID => $other]);
 });
 
@@ -118,4 +120,41 @@ it('stores a grant short of scopes unchecked, waiting in needs_reauth', function
     expect([$connection->status(), $connection->statusReason()])->toBe(['needs_reauth', OAuthService::SCOPE_REASON])
         ->and($connection->config()['organization_id'])->toBe(FakeZohoBooks::SECOND_ORGANIZATION_ID)
         ->and($this->fake->calls('GET', '/books/v3/organizations'))->toBe([]);
+});
+
+it('refuses a grant short of scopes from another data centre when the connection has documents', function () {
+    ($this->documents)();
+    $this->fake->echoScope = true;
+    $before = azohoConnections()->get($this->id)->config();
+
+    $short = azohoCatch(fn () => ($this->reconnect)('us', ['ZohoBooks.invoices.ALL']));
+    $unchanged = azohoConnections()->get($this->id)->config();
+    $full = ($this->reconnect)();
+
+    expect($short)->toBeInstanceOf(ConnectionStateException::class)
+        ->and($short->errorCode)->toBe(ConnectionStateException::ORG_UNREACHABLE)
+        ->and($unchanged)->toBe($before)
+        ->and($full->status())->toBe('active')
+        ->and($full->config()['organization_id'])->toBe(FakeZohoBooks::SECOND_ORGANIZATION_ID)
+        ->and(($this->claims)())->toBe([FakeZohoBooks::SECOND_ORGANIZATION_ID => $this->id]);
+});
+
+it('clears the organization for a grant short of scopes from another data centre without documents', function () {
+    $this->fake->echoScope = true;
+
+    $connection = ($this->reconnect)('us', ['ZohoBooks.invoices.ALL']);
+
+    expect([$connection->status(), $connection->config()['data_centre'], $connection->config()['organization_id']])->toBe(['needs_reauth', 'us', null])
+        ->and(($this->claims)())->toBe([]);
+});
+
+it('reports the refusal through the OAuth callback as an error code', function () {
+    ($this->unreachable)();
+    ($this->documents)();
+    $credentials = azohoConnections()->credentials($this->id);
+
+    $outcome = $this->oauth->callback(azohoConsent($this->http, $this->oauth->start($this->id, 7)), 7);
+
+    expect($outcome)->toBe(['connection_id' => $this->id, 'error' => ConnectionStateException::ORG_UNREACHABLE])
+        ->and(azohoConnections()->credentials($this->id))->toBe($credentials);
 });

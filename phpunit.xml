@@ -4,6 +4,10 @@
          colors="true"
          cacheDirectory=".phpunit.cache"
 >
+    <php>
+        <!-- PHPUnit keeps every test case, with its fake Zoho and services, until the run ends. -->
+        <ini name="memory_limit" value="512M"/>
+    </php>
     <testsuites>
         <testsuite name="aZoho">
             <directory suffix="Test.php">./tests</directory>

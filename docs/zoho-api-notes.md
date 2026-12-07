@@ -146,6 +146,32 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 - Not in Z03: "add another organization from the same Zoho login" (copying a grant into a new connection, §6.6),
   the `azoho.metadata` background task and its daily schedule, and the manager screens.
 
+## Contacts, items and routing (`src/Contacts`, `src/Items`, `src/Routing`)
+
+Choices made without a trial organization. Each is the conservative option; all are to verify.
+
+- `GET /contacts?email=…&contact_type=customer` filters by the primary contact person's email, case-insensitive.
+  aZoho filters the answer again (active, customer, same email, same `currency_id`), so a broader answer is safe.
+- `GET /items?sku=…` filters by exact SKU. aZoho filters the answer again; several matches stop the export.
+- A duplicate contact display name is refused with code 3062. aZoho retries once with the customer tag in the name.
+  Unknown codes stay transient, so a wrong guess only delays the export.
+- `contact_name` is capped at 200 characters, item `name` at 100 (verified).
+- `billing_address.country` takes the ISO-2 code (Zoho's UI shows names; whether the API accepts codes is to verify).
+- The VAT number is sent as `vat_reg_no` (EU editions); the field name per edition is to verify. Other tax fields
+  pass only through `contacts.tax_field_allowlist`.
+- With `contacts.per_currency`, every contact name gets the currency suffix, even the first one, so names never
+  change when a second currency appears.
+- Adopted contacts (found by email, not created by aZoho) never get an address update.
+- A guest order without an email stops; aZoho never creates a contact without an identity.
+- Dedupe is by email only, as §11.2 says; a VAT number is not a lookup key. Lookup by
+  `contacts.custom_field_evo_key` (§11.3 "used for dedupe if configured") is not implemented: the custom-field
+  filter of `GET /contacts` is to verify. The field is written on create.
+- Ad-hoc lines with no `azoho.account` `adhoc` item go without `item_id` (see the invoice notes above).
+- Whether Zoho copies the contact's address into an invoice at creation, or reads it live, decides whether the
+  address refresh before an invoice is needed. aZoho refreshes it (conservative).
+- Item and contact creates use the kernel operation runner with query recovery: after a lost answer aZoho
+  searches by SKU, or by exact name and currency, before sending again.
+
 ## Fake server
 
 - **In-process:** `FakeZohoBooks::seeded()->install($factory)` answers Zoho hosts on a Laravel HTTP client

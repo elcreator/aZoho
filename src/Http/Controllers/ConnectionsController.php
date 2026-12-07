@@ -59,8 +59,9 @@ final class ConnectionsController
 
     public function create(Request $request): JsonResponse
     {
-        return $this->act(fn () => ['connection' => self::view($this->connections->create(
-            self::input($request, ['key', 'label', 'data_centre', 'client_type', 'client_id', 'client_secret']),
+        return $this->act(fn (int $user) => ['connection' => self::view($this->connections->create(
+            self::input($request, ['key', 'label', 'data_centre', 'environment', 'client_type', 'client_id', 'client_secret']),
+            (string) $user,
         ))]);
     }
 
@@ -124,6 +125,7 @@ final class ConnectionsController
         return [
             'id' => $connection->id(),
             'key' => $connection->accountKey(),
+            'environment' => $connection->environment(),
             'label' => $settings['label'] ?? $connection->accountKey(),
             'status' => $connection->status(),
             'status_reason' => $connection->statusReason(),

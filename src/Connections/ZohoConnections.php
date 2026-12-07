@@ -7,26 +7,37 @@ namespace Elcreator\aZoho\Connections;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionManager;
+use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\OAuth\DataCentre;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Zoho connections in the kernel's `afina_connections` (§6), through ConnectionRepository only.
- * The binding is (`zoho`, key, default environment); settings (§6.3) are the connection's plain
- * config, secrets (§6.2) its encrypted credentials. Status moves go through
- * `transitionStatus()`, never through a settings write.
+ * Zoho connections in the kernel's `afina_connections` (§6), through the kernel's
+ * ConnectionManager (create) and ConnectionRepository (aZoho's own settings and tokens).
+ * The binding is (`zoho`, key, environment): `live` by default, `test` for a test organization
+ * that takes the shop's test orders. Settings (§6.3) are the connection's plain config,
+ * secrets (§6.2) its encrypted credentials. Status moves go through `transitionStatus()`,
+ * never through a settings write.
+ *
+ * Every Zoho connection is managed in the UI as far as the kernel is concerned (`managed_by =
+ * ui`), also one declared in `cms.settings.aZoho.connections`: aFina's screen, commands and
+ * agent tools may change it, and `afina:connections:sync` never disables it. The settings key
+ * `config_declared` marks the ones `azoho:connections:sync` keeps up to date.
  */
 final class ZohoConnections
 {
     public const PROVIDER = 'zoho';
     public const TYPE = 'accounting';
-    public const ENVIRONMENT = '';
+    public const ENVIRONMENT = 'live';
+    public const ENVIRONMENTS = ['live', 'test'];
     public const CLIENT_TYPES = ['server', 'self'];
 
-    private const KEY = '~^[a-z0-9][a-z0-9_-]{0,63}$~';
+    public const KEY = '~^[a-z0-9][a-z0-9_-]{0,63}$~';
 
     /** Settings a config declaration may set (§28.2); never secrets. */
     private const DECLARED = ['label', 'data_centre', 'services', 'organization_id', 'azoho'];
@@ -34,8 +45,14 @@ final class ZohoConnections
     /** Recorded by OAuth and the organization choice; a forced sync leaves them alone once connected. */
     private const BOUND = ['data_centre', 'organization_id'];
 
-    public function __construct(private readonly ConnectionRepository $connections)
+    public function __construct(private readonly ConnectionRepository $connections, private ?ConnectionManager $manager = null)
     {
+    }
+
+    /** The kernel's ConnectionManager, which knows the Zoho kind through ZohoConnectionSource. */
+    public function manager(): ConnectionManager
+    {
+        return $this->manager ??= Container::getInstance()->make(ConnectionManager::class);
     }
 
     public function repository(): ConnectionRepository
@@ -70,16 +87,18 @@ final class ZohoConnections
     }
 
     /**
-     * Creates a connection in the UI (§25.1 `POST /connections`): pending until OAuth.
+     * Creates a connection in the UI (§25.1 `POST /connections`) through the kernel's
+     * ConnectionManager: pending until OAuth.
      *
-     * @param array{key?: mixed, label?: mixed, data_centre?: mixed, client_type?: mixed, client_id?: mixed, client_secret?: mixed} $input
+     * @param array{key?: mixed, label?: mixed, data_centre?: mixed, environment?: mixed, client_type?: mixed, client_id?: mixed, client_secret?: mixed} $input
      * @throws AZohoException ConnectionStateException INVALID or DUPLICATE_KEY, ConfigurationException for the data centre
      */
-    public function create(array $input): Connection
+    public function create(array $input, ?string $actorId = null): Connection
     {
         $key = is_string($input['key'] ?? null) ? trim($input['key']) : '';
         $label = is_string($input['label'] ?? null) ? trim($input['label']) : '';
         $clientType = is_string($input['client_type'] ?? null) && $input['client_type'] !== '' ? $input['client_type'] : 'server';
+        $environment = self::environment($input['environment'] ?? null);
 
         if (preg_match(self::KEY, $key) !== 1) {
             throw self::invalid('key', 'The key is 1 to 64 lower-case letters, digits, dashes or underscores.');
@@ -99,21 +118,42 @@ final class ZohoConnections
             throw new ConnectionStateException(ConnectionStateException::DUPLICATE_KEY, "A Zoho connection with the key {$key} exists already.", ['key' => $key]);
         }
 
-        $connection = $this->connections->upsert(new ConnectionChange(self::PROVIDER, self::TYPE, self::ENVIRONMENT, $key, 'pending_auth', [
-            'key' => $key,
-            'label' => $label !== '' ? $label : $key,
-            'services' => ['books'],
-            'data_centre' => $dc->value,
-            'export_enabled' => false,
-        ]));
-
-        $secrets = array_filter([
-            'client_type' => $clientType,
+        $client = array_filter([
             'client_id' => is_string($input['client_id'] ?? null) ? trim($input['client_id']) : '',
             'client_secret' => is_string($input['client_secret'] ?? null) ? $input['client_secret'] : '',
         ], static fn (string $v) => $v !== '');
+        $connection = $this->createInKernel($key, $environment, $label !== '' ? $label : $key, $dc, $client, [], $actorId);
 
-        return $this->connections->replaceCredentials($connection->id(), $connection->credentialsRevision(), $secrets);
+        // The client type picks the OAuth flow in aZoho; the kernel form does not offer it.
+        return $this->connections->replaceCredentials($connection->id(), $connection->credentialsRevision(), ['client_type' => $clientType]);
+    }
+
+    /**
+     * @param array<string, string> $client declared secrets (`client_id`, `client_secret`)
+     * @param array<string, mixed> $settings further aZoho settings, outside the kernel form
+     */
+    private function createInKernel(string $key, string $environment, string $label, DataCentre $dc, array $client, array $settings, ?string $actorId): Connection
+    {
+        try {
+            $connection = $this->manager()->create(self::PROVIDER, self::TYPE, $environment, $key, ['label' => $label, 'data_centre' => $dc->value], $client, $actorId)->connection;
+        } catch (ConnectionRefused $e) {
+            throw $e->reason === ConnectionRefused::EXISTS
+                ? new ConnectionStateException(ConnectionStateException::DUPLICATE_KEY, "A Zoho connection with the key {$key} exists already.", ['key' => $key])
+                : self::invalid($e->field !== '' ? $e->field : 'connection', $e->getMessage());
+        }
+
+        return $this->updateSettings($connection, static fn (array $s) => $s + ['key' => $key, 'services' => ['books'], 'export_enabled' => false] + $settings);
+    }
+
+    private static function environment(mixed $value): string
+    {
+        $environment = is_string($value) && trim($value) !== '' ? trim($value) : self::ENVIRONMENT;
+
+        if (!in_array($environment, self::ENVIRONMENTS, true)) {
+            throw self::invalid('environment', 'The environment is live or test.');
+        }
+
+        return $environment;
     }
 
     /** Whether the connection holds kernel references to Zoho documents (read-only). */
@@ -122,10 +162,11 @@ final class ZohoConnections
         return DB::table('afina_external_refs')->where('connection_id', $connectionId)->exists();
     }
 
-    public function findByKey(string $key): ?Connection
+    /** Keys are unique per provider (§6.3); `$environment` narrows the search to one environment. */
+    public function findByKey(string $key, ?string $environment = null): ?Connection
     {
         foreach ($this->all() as $connection) {
-            if ($connection->accountKey() === $key && $connection->environment() === self::ENVIRONMENT) {
+            if ($connection->accountKey() === $key && ($environment === null || $connection->environment() === $environment)) {
                 return $connection;
             }
         }
@@ -154,9 +195,10 @@ final class ZohoConnections
     }
 
     /**
-     * Mirrors config-declared connections (§28.2) into the kernel: new ones are created pending
-     * OAuth, existing ones only get settings they lack, unless `$force`. Never deletes, never
-     * stores secrets. A key held by a UI-managed connection is reported, not taken over.
+     * Mirrors config-declared connections (§28.2) into the kernel: new ones are created through
+     * the kernel's ConnectionManager, pending OAuth; existing ones only get settings they lack,
+     * unless `$force`. Never deletes, never stores secrets. A key held by a connection created
+     * by hand, or one managed by `afina:connections:sync`, is reported, not taken over.
      *
      * @param array<string, mixed> $declared `cms.settings.aZoho.connections`
      * @return array<string, string> key => created|updated|unchanged|skipped: reason
@@ -186,7 +228,7 @@ final class ZohoConnections
                 }
 
                 $settings['data_centre'] = DataCentre::fromConfig($settings['data_centre'] ?? null)->value;
-                $report[$key] = $this->syncOne($key, $settings, $force);
+                $report[$key] = $this->syncOne($key, self::environment($declaration['environment'] ?? null), $settings, $force);
             } catch (AZohoException|ConnectionException $e) {
                 $report[$key] = 'skipped: ' . $e->getMessage();
             }
@@ -196,19 +238,28 @@ final class ZohoConnections
     }
 
     /** @param array<string, mixed> $declared */
-    private function syncOne(string $key, array $declared, bool $force): string
+    private function syncOne(string $key, string $environment, array $declared, bool $force): string
     {
         $existing = $this->findByKey($key);
 
         if ($existing === null) {
-            $this->connections->upsert(new ConnectionChange(self::PROVIDER, self::TYPE, self::ENVIRONMENT, $key, 'pending_auth',
-                $declared + ['label' => $key, 'services' => ['books'], 'export_enabled' => false], null, $key));
+            $dc = DataCentre::fromConfig($declared['data_centre']);
+            $label = is_string($declared['label'] ?? null) && trim($declared['label']) !== '' ? trim($declared['label']) : $key;
+            $this->createInKernel($key, $environment, $label, $dc, [], array_diff_key($declared, ['label' => 1, 'data_centre' => 1]) + ['config_declared' => true], 'config');
 
             return 'created';
         }
 
-        if ($existing->configKey() !== $key) {
+        if ($existing->managedBy() === 'config') {
+            return 'skipped: the key belongs to a connection of cms.settings.aFina.connections';
+        }
+
+        if (($existing->config()['config_declared'] ?? false) !== true) {
             return 'skipped: the key belongs to a connection managed in the UI';
+        }
+
+        if ($existing->environment() !== $environment) {
+            return 'skipped: the environment of a connection never changes';
         }
 
         $current = $existing->config();

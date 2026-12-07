@@ -1,0 +1,33 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Exceptions;
+
+/**
+ * A mapping or a decision aZoho needs is missing or ambiguous (§23): the delivery is parked
+ * until an operator adds the mapping, then it runs again. No request was sent to Zoho.
+ */
+final class MappingException extends AZohoException
+{
+    public const CURRENCY = 'azoho.currency.unmapped';
+    public const COUNTRY = 'azoho.country.unmapped';
+    public const ITEM = 'azoho.item.unmapped';
+
+    /** Zoho holds more than one active item with the SKU. */
+    public const ITEM_AMBIGUOUS = 'azoho.item.ambiguous';
+
+    public const CONTACT_AMBIGUOUS = 'azoho.contact.ambiguous';
+
+    /** A guest order without an email: there is no local identity to key the contact by. */
+    public const CONTACT_IDENTITY = 'azoho.contact.identity_missing';
+
+    /** No connection takes the order; the delivery waits instead of failing (§10). */
+    public const ROUTING = 'azoho.routing.no_connection';
+
+    /** @param array<string, mixed> $context */
+    public function __construct(string $errorCode, string $message, array $context = [])
+    {
+        parent::__construct($errorCode, $message, false, $context);
+    }
+}

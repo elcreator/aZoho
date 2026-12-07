@@ -29,14 +29,17 @@ beforeEach(function () {
     };
 });
 
-it('creates a pending connection in the kernel with the client encrypted', function () {
+it('creates a pending connection through the kernel ConnectionManager with the client encrypted', function () {
     $connection = $this->connections->create(['key' => 'idodomu-sk', 'label' => 'iDodomu SK', 'data_centre' => 'EU', 'client_type' => 'self', 'client_id' => ' 1000.ABC ', 'client_secret' => 's3cret']);
     $row = DB::table('afina_connections')->where('id', $connection->id())->first();
+    $test = $this->connections->create(['key' => 'idodomu-test', 'data_centre' => 'eu', 'environment' => 'test']);
 
     expect([$connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $connection->status(), $connection->managedBy()])
-        ->toBe(['zoho', 'accounting', '', 'idodomu-sk', 'pending_auth', 'ui'])
-        ->and($connection->config())->toBe(['key' => 'idodomu-sk', 'label' => 'iDodomu SK', 'services' => ['books'], 'data_centre' => 'eu', 'export_enabled' => false])
-        ->and(azohoConnections()->credentials($connection->id()))->toBe(['client_type' => 'self', 'client_id' => '1000.ABC', 'client_secret' => 's3cret'])
+        ->toBe(['zoho', 'accounting', 'live', 'idodomu-sk', 'pending_auth', 'ui'])
+        ->and($connection->config())->toEqual(['key' => 'idodomu-sk', 'label' => 'iDodomu SK', 'services' => ['books'], 'data_centre' => 'eu', 'export_enabled' => false])
+        ->and(azohoConnections()->credentials($connection->id()))->toEqual(['client_type' => 'self', 'client_id' => '1000.ABC', 'client_secret' => 's3cret'])
+        ->and($this->services['manager']->lastCheck($connection->id()))->toMatchArray(['status' => 'pending_auth', 'checked' => true])
+        ->and($test->environment())->toBe('test')
         ->and((string) $row->credentials)->not->toContain('s3cret')
         ->and((string) $row->config)->not->toContain('s3cret');
 });
@@ -53,6 +56,8 @@ it('refuses an invalid or duplicate connection', function (array $input, string 
     'client type' => [['client_type' => 'managed'], ConnectionStateException::INVALID, 'client_type'],
     'data centre' => [['data_centre' => 'mars'], ConfigurationException::DATA_CENTRE, null],
     'duplicate' => [['key' => 'taken'], ConnectionStateException::DUPLICATE_KEY, null],
+    'duplicate in another environment' => [['key' => 'taken', 'environment' => 'test'], ConnectionStateException::DUPLICATE_KEY, null],
+    'environment' => [['environment' => 'staging'], ConnectionStateException::INVALID, 'environment'],
 ]);
 
 it('mirrors config-declared connections without secrets and without overwriting UI changes', function () {
@@ -74,8 +79,9 @@ it('mirrors config-declared connections without secrets and without overwriting 
         ->and($first['Bad Key'])->toStartWith('skipped')
         ->and($first['shop-eu'])->toBe('skipped: the key belongs to a connection managed in the UI')
         ->and($first['nowhere'])->toStartWith('skipped')
-        ->and([$created->status(), $created->managedBy(), $created->configKey()])->toBe(['pending_auth', 'config', 'idodomu-sk'])
-        ->and($created->config())->toMatchArray(['label' => 'iDodomu (SK)', 'organization_id' => '20000000001', 'azoho' => ['invoice' => ['trigger' => 'on_order']]])
+        ->and([$created->status(), $created->managedBy(), $created->configKey(), $created->environment()])->toBe(['pending_auth', 'ui', null, 'live'])
+        ->and($created->config())->toMatchArray(['label' => 'iDodomu (SK)', 'organization_id' => '20000000001', 'azoho' => ['invoice' => ['trigger' => 'on_order']], 'config_declared' => true])
+        ->and(azohoConnections()->list('zoho'))->toHaveCount(2)
         ->and($created->hasCredentials())->toBeFalse()
         ->and(json_encode($created->config()))->not->toContain('never-stored')
         ->and($second['idodomu-sk'])->toBe('unchanged')

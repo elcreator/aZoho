@@ -8,6 +8,7 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\MappingException;
 use Elcreator\aZoho\Exceptions\RateLimitException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
@@ -21,11 +22,13 @@ use Elcreator\aZoho\Exceptions\ZohoAuthException;
  *   min(2^attempt × 30 s, 6 h) ± 20 % when the attempt is known, else the kernel backoff;
  * - in doubt: a retry, timed like a transient one; the next attempt runs through OperationRunner,
  *   which looks the document up before any re-send (§21.3);
+ * - no connection takes the order (§10): a deferred wait of 15 minutes, never a drop;
  * - everything else (validation, policy, configuration): permanent.
  */
 final class OutcomeMapper
 {
     public const AUTH_WAIT_SECONDS = 3600;
+    public const ROUTING_WAIT_SECONDS = 900;
 
     public function __construct(private readonly RetryTimes $times = new RetryTimes())
     {
@@ -43,6 +46,7 @@ final class OutcomeMapper
         return match (true) {
             $error instanceof RateLimitException => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, $this->secondsUntil($error->retryAt)),
             $error instanceof ZohoAuthException => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason, self::AUTH_WAIT_SECONDS),
+            $error instanceof MappingException && $error->errorCode === MappingException::ROUTING => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, self::ROUTING_WAIT_SECONDS),
             $error instanceof TransientException, $error instanceof InDoubtException => DeliveryOutcome::retry($reason, $error->retryAt !== null
                 ? $this->secondsUntil($error->retryAt)
                 : ($attempt !== null ? $this->times->transientDelay($attempt) : null)),

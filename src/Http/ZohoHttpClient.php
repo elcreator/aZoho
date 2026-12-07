@@ -31,7 +31,8 @@ use Psr\Log\NullLogger;
  * - Every request takes a slot from the shared RateLimiter first. While the connection is
  *   throttled (daily budget, code 45) nothing but a health check is sent.
  * - No other retries happen here: the delivery or job that called decides, from the exception
- *   (see OutcomeMapper). A write whose answer was lost is never sent again (InDoubtException).
+ *   (see OutcomeMapper). A write whose answer was lost, or that got a 5xx, is never sent again
+ *   (InDoubtException).
  * - One log line per request, without query string, body or token.
  */
 final class ZohoHttpClient
@@ -240,11 +241,11 @@ final class ZohoHttpClient
             return new ZohoResponse($status, $data, (int) ((hrtime(true) - $started) / 1_000_000), $requestId);
         }
 
-        throw $this->failure($response, is_array($data) ? $data : []);
+        throw $this->failure($method, $response, is_array($data) ? $data : []);
     }
 
     /** @param array<array-key, mixed> $envelope Zoho's `{"code": …, "message": …}`, when there is one */
-    private function failure(Response $response, array $envelope): AZohoException
+    private function failure(string $method, Response $response, array $envelope): AZohoException
     {
         $status = $response->status();
         $code = isset($envelope['code']) && is_numeric($envelope['code']) ? (int) $envelope['code'] : null;
@@ -267,6 +268,8 @@ final class ZohoHttpClient
             $status === 401 || $kind === ZohoErrorMap::AUTH => new ZohoAuthException(ZohoAuthException::TOKEN_REJECTED, "Zoho refused the access token. {$detail}.", $context),
             $kind === ZohoErrorMap::VALIDATION => new ValidationException(ValidationException::ZOHO, "Zoho refused the data ({$detail}).", $context),
             $kind === ZohoErrorMap::POLICY => new PolicyException(PolicyException::ZOHO, "Zoho refused the change ({$detail}).", $context),
+            // A gateway may answer 5xx after Zoho applied the write (§21.3): never a plain re-send.
+            $status >= 500 && $method !== 'GET' => new InDoubtException("Zoho failed during the write ({$detail}); it may have been applied.", $status, $context, $retryAfter),
             $status >= 500 => new TransientException(TransientException::SERVER, "Zoho failed ({$detail}).", $status, $retryAfter, $context),
             default => new TransientException(TransientException::UNKNOWN, "Zoho answered with an error aZoho does not know ({$detail}).", $status, $retryAfter, $context),
         };

@@ -184,6 +184,22 @@ it('maps a 5xx to a transient error and keeps its Retry-After', function () {
         ->and($e->retryAt?->format(DATE_ATOM))->toBe('2026-12-07T10:02:00+00:00');
 });
 
+it('treats a 5xx on a write as in doubt and keeps its Retry-After', function (string $method, int $status) {
+    $this->fake->inject(Fault::serverError($status, 120), $method, 'contacts');
+
+    $e = azohoCatch(fn () => $this->client->send($method, '/contacts', json: ['contact_name' => 'Jana Example']));
+
+    expect($e)->toBeInstanceOf(InDoubtException::class)
+        ->and($e->errorCode)->toBe(InDoubtException::CODE)
+        ->and($e->httpStatus)->toBe($status)
+        ->and($e->retryAt?->format(DATE_ATOM))->toBe('2026-12-07T10:02:00+00:00')
+        ->and($e->context)->toMatchArray(['http_status' => $status]);
+})->with([
+    'POST 502' => ['POST', 502],
+    'PUT 500' => ['PUT', 500],
+    'DELETE 504' => ['DELETE', 504],
+]);
+
 it('refuses unknown error kinds in a custom map', function () {
     expect(fn () => new ZohoErrorMap([1 => 'nonsense']))->toThrow(InvalidArgumentException::class);
 });

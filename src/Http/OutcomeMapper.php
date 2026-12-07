@@ -19,8 +19,8 @@ use Elcreator\aZoho\Exceptions\ZohoAuthException;
  * - auth: an inactive wait of one hour (no attempt spent; the consumer pauses until reconnect);
  * - transient: a retry, after Retry-After when Zoho sent one, else
  *   min(2^attempt × 30 s, 6 h) ± 20 % when the attempt is known, else the kernel backoff;
- * - in doubt: a retry; the next attempt runs through OperationRunner, which looks the document
- *   up before any re-send (§21.3);
+ * - in doubt: a retry, timed like a transient one; the next attempt runs through OperationRunner,
+ *   which looks the document up before any re-send (§21.3);
  * - everything else (validation, policy, configuration): permanent.
  */
 final class OutcomeMapper
@@ -43,10 +43,9 @@ final class OutcomeMapper
         return match (true) {
             $error instanceof RateLimitException => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, $this->secondsUntil($error->retryAt)),
             $error instanceof ZohoAuthException => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason, self::AUTH_WAIT_SECONDS),
-            $error instanceof TransientException => DeliveryOutcome::retry($reason, $error->retryAt !== null
+            $error instanceof TransientException, $error instanceof InDoubtException => DeliveryOutcome::retry($reason, $error->retryAt !== null
                 ? $this->secondsUntil($error->retryAt)
                 : ($attempt !== null ? $this->times->transientDelay($attempt) : null)),
-            $error instanceof InDoubtException => DeliveryOutcome::retry($reason, $attempt !== null ? $this->times->transientDelay($attempt) : null),
             default => DeliveryOutcome::permanent($reason, $error->userMessage(), $error->errorCode),
         };
     }

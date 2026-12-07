@@ -85,7 +85,8 @@ once a trial organization exists.
 ## HTTP client (`src/Http/ZohoHttpClient.php`)
 
 The client maps only the verified error codes (44, 45, 1070, see `src/Http/ZohoErrorMap.php`). Every other answer is
-classified by HTTP status: 401 is an auth failure (after one token refresh), 5xx is transient, and any other error
+classified by HTTP status: 401 is an auth failure (after one token refresh), 5xx is transient for a read and in doubt
+for a write (a gateway may answer 5xx after Zoho applied it), and any other error
 code, known or not, is transient until it is verified and added to the map with its kind. The codes the fake answers
 with (57, 4, 5, 1002, 1001, 3062, 1015, 6041) are therefore not relied on.
 

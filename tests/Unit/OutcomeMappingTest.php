@@ -185,6 +185,19 @@ it('lets Retry-After win for a 5xx, in seconds or as an HTTP date', function () 
         ->and($date->retryAfterSeconds)->toBe(300);
 });
 
+it('times a write 5xx in doubt by its Retry-After, else by the backoff', function () {
+    $this->fake->inject(Fault::serverError(503, 90), 'POST', 'contacts');
+    [$withHeader, $error] = ($this->outcome)($this->max, fn () => ($this->clientWith)($this->max)->post('/contacts', ['contact_name' => 'Jana']), 2);
+
+    $this->fake->inject(Fault::serverError(502), 'POST', 'contacts');
+    [$backoff] = ($this->outcome)($this->max, fn () => ($this->clientWith)($this->max)->post('/contacts', ['contact_name' => 'Jana']), 2);
+
+    expect($error)->toBeInstanceOf(InDoubtException::class)
+        ->and([$withHeader->kind, $withHeader->waits, $withHeader->retryAfterSeconds])->toBe([DeliveryOutcome::RETRY, false, 90])
+        ->and(ErrorCode::of($withHeader->error))->toBe('AZOHO_HTTP_IN_DOUBT')
+        ->and($backoff->retryAfterSeconds)->toBe(144);
+});
+
 it('parses Retry-After defensively', function () {
     $times = new RetryTimes(new Clock(fn () => new DateTimeImmutable('2026-12-07T10:00:00Z')));
 

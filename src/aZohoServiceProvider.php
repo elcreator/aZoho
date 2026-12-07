@@ -4,6 +4,8 @@
 
 namespace Elcreator\aZoho;
 
+use Elcreator\aZoho\Http\RateWindowThrottleStore;
+use Elcreator\aZoho\Http\ThrottleStore;
 use EvolutionCMS\ServiceProvider;
 
 /**
@@ -20,6 +22,8 @@ class aZohoServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(dirname(__DIR__) . '/config/aZoho.php', 'cms.settings.' . self::NAME);
+        // TODO(K33): bind the adapter over the kernel's connection throttle once aFina has it.
+        $this->app->bindIf(ThrottleStore::class, RateWindowThrottleStore::class);
     }
 
     public function boot(): void

@@ -72,7 +72,20 @@ once a trial organization exists.
 | 400 code 4 "Invalid value passed for …" | to verify | |
 | 400 code 6041 for a missing or foreign `organization_id` | to verify | |
 | Rate limits 100/min/org, daily by plan, concurrency 5/10, 429 codes 44/45/1070 | verified | Injected faults only, no automatic limiter |
-| `Retry-After` on 429 | to verify | Injected with the fault (optional) |
+| `Retry-After` on 429 and 5xx, in seconds or as an HTTP date | to verify | Injected with the fault (optional); the client honours both forms |
+| The time zone the daily limit resets in (OQ-10) | to verify | The client assumes the organization's time zone, UTC until it is known |
+| What the daily limit counts (every call, or failed calls too) | to verify | The local budget counts every request sent, health checks included |
+| A request id header in Zoho answers | to verify | The client logs its own request id |
+
+## HTTP client (`src/Http/ZohoHttpClient.php`)
+
+The client maps only the verified error codes (44, 45, 1070, see `src/Http/ZohoErrorMap.php`). Every other answer is
+classified by HTTP status: 401 is an auth failure (after one token refresh), 5xx is transient, and any other error
+code, known or not, is transient until it is verified and added to the map with its kind. The codes the fake answers
+with (57, 4, 5, 1002, 1001, 3062, 1015, 6041) are therefore not relied on.
+
+The base URL is `{api_domain}/books/v3`. A stored `api_domain` must be one of the data-centre API hosts, with or
+without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 
 ## Books API: resources
 
@@ -116,9 +129,12 @@ once a trial organization exists.
   DELETE), `reset`, `faults` (POST and DELETE), `clock`, `expire-tokens`, `self-client-code` and
   `records/{collection}`. They have no authentication, so use them on local and demo networks only.
 - **Journal:** every request with its method, host, path, query, decoded body, headers, status, fake-clock time,
-  fault and DC. `writes()` lists the Books writes Zoho applied, including those whose answer was lost.
-- **Faults:** `rateLimited(retryAfter, code)`, `serverError(status)`, `timeout()` (nothing applied) and
-  `timeoutAfterWrite()` (applied, answer lost). Each fault matches a method and a path glob and applies a given
-  number of times.
+  fault and DC. `writes()` lists the Books writes Zoho applied, including those whose answer was lost. Secrets are
+  masked: the Authorization header shows `FakeZohoBooks::fingerprint($token)`, and `client_secret`,
+  `refresh_token`, `access_token`, `token`, `code_verifier`, `webhook_secret` (plus `code` on the accounts host)
+  show `********`, as does any value shaped like a Zoho token.
+- **Faults:** `rateLimited(retryAfter, code)`, `serverError(status, retryAfter)`, `timeout()` (nothing applied),
+  `timeoutAfterWrite()` (applied, answer lost) and `invalidJson(status)` (a body that is not JSON; applied first
+  only with a 2xx status). Each fault matches a method and a path glob and applies a given number of times.
 - **Seed:** the OAuth client `FakeZohoBooks::CLIENT_ID` / `CLIENT_SECRET` (invented) and two EU organizations:
   `20000000001` (SK, EUR) and `20000000002` (CZ, CZK).

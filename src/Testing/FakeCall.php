@@ -34,7 +34,8 @@ final class FakeCall
     /** The answer was applied by the fake (the client may still not have seen it). */
     public function applied(): bool
     {
-        return $this->fault === null || $this->fault === Fault::TIMEOUT_AFTER_WRITE;
+        return $this->fault === null || $this->fault === Fault::TIMEOUT_AFTER_WRITE
+            || ($this->fault === Fault::INVALID_JSON && $this->status >= 200 && $this->status < 300);
     }
 
     public function at(): \DateTimeImmutable

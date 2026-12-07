@@ -1,0 +1,33 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Exceptions;
+
+/**
+ * A failure a later attempt may not repeat: a 5xx, a network failure before the request was
+ * sent, a read that timed out, an unreadable answer, or a Zoho error code aZoho does not know.
+ * Never thrown for a write that may have reached Zoho: that is InDoubtException.
+ */
+final class TransientException extends AZohoException
+{
+    public const TIMEOUT = 'azoho.http.timeout';
+    public const SERVER = 'azoho.http.5xx';
+    public const NETWORK = 'azoho.http.network';
+    public const INVALID_RESPONSE = 'azoho.http.invalid_response';
+    public const UNKNOWN = 'azoho.zoho.unknown';
+
+    /** @param array<string, mixed> $context */
+    public function __construct(
+        string $errorCode,
+        string $message,
+        public readonly ?int $httpStatus = null,
+        public readonly ?\DateTimeImmutable $retryAt = null,
+        array $context = [],
+    ) {
+        parent::__construct($errorCode, $message, true, $context + array_filter([
+            'http_status' => $httpStatus,
+            'retry_at' => $retryAt?->format(DATE_ATOM),
+        ], static fn ($v) => $v !== null));
+    }
+}

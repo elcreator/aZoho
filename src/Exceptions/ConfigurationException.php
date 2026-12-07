@@ -1,0 +1,19 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Exceptions;
+
+/** The connection cannot be used as configured; raised before any request is sent. */
+final class ConfigurationException extends AZohoException
+{
+    public const DATA_CENTRE = 'azoho.config.data_centre';
+    public const API_DOMAIN = 'azoho.config.api_domain';
+    public const ORGANIZATION = 'azoho.org.not_selected';
+
+    /** @param array<string, mixed> $context */
+    public function __construct(string $errorCode, string $message, array $context = [])
+    {
+        parent::__construct($errorCode, $message, false, $context);
+    }
+}

@@ -65,6 +65,27 @@ it('row 1: after a 44 no process sends to the organization for the rest of the m
         ->and($this->fake->calls())->toHaveCount(1);
 });
 
+it('row 1: a 44 with a Retry-After past the minute holds every process until then', function () {
+    $this->fake->inject(Fault::rateLimited(150, 44), 'GET', 'contacts');
+    $first = azohoCatch(fn () => ($this->clientWith)($this->min)->get('/contacts'));
+    $other = ($this->clientWith)($this->min);
+
+    $this->fake->advance(60);
+    [$outcome, $error] = ($this->outcome)($this->min, fn () => $other->get('/contacts'));
+    $health = azohoCatch(fn () => $other->health());
+    $this->fake->advance(91);
+    $after = $other->get('/contacts');
+
+    expect($first->retryAt->format(DATE_ATOM))->toBe('2026-12-07T10:03:00+00:00')
+        ->and($error)->toBeInstanceOf(RateLimitException::class)
+        ->and($error->scope)->toBe(RateLimitException::SCOPE_MINUTE)
+        ->and($error->retryAt->format(DATE_ATOM))->toBe('2026-12-07T10:03:00+00:00')
+        ->and([$outcome->code, $outcome->retryAfterSeconds])->toBe([DeliveryOutcome::DEFERRED, 90])
+        ->and($health)->toBeInstanceOf(RateLimitException::class)
+        ->and($after->status)->toBe(200)
+        ->and($this->fake->calls())->toHaveCount(2);
+});
+
 it('row 1: an empty local minute bucket waits the same way', function () {
     $client = ($this->clientWith)($this->max, ['azoho' => ['rate.per_minute' => 1]]);
     $client->get('/contacts');

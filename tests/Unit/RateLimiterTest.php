@@ -139,10 +139,11 @@ it('counts the day in the organization time zone', function () {
         ->and($e->retryAt->format(DATE_ATOM))->toBe('2026-12-08T23:00:00+00:00');
 });
 
-it('prunes old windows and expired throttles when a window opens', function () {
+it('prunes old windows, expired throttles and expired pauses when a window opens', function () {
     DB::table('azoho_rate_windows')->insert([
         ['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'window_kind' => 'm', 'window_start' => '2026-12-01 10:00:00', 'used' => 5, 'updated_at' => '2026-12-01 10:00:00'],
         ['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'window_kind' => 't', 'window_start' => '2026-12-07 00:00:00', 'used' => 0, 'updated_at' => '2026-12-06 10:00:00'],
+        ['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'window_kind' => 'p', 'window_start' => '2026-12-07 10:00:10', 'used' => 0, 'updated_at' => '2026-12-07 09:59:00'],
         ['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'window_kind' => 'd', 'window_start' => '2026-12-06 00:00:00', 'used' => 9, 'updated_at' => '2026-12-06 10:00:00'],
         ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID, 'window_kind' => 'm', 'window_start' => '2026-12-01 10:00:00', 'used' => 5, 'updated_at' => '2026-12-01 10:00:00'],
     ]);

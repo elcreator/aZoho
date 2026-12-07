@@ -296,7 +296,7 @@ final class ZohoHttpClient
         }
 
         if (!$config->accountLevel) {
-            $this->limiter->exhaustMinute($config);
+            $this->limiter->exhaustMinute($config, $retryAfter);
         }
 
         return new RateLimitException(RateLimitException::SCOPE_MINUTE, $retryAfter ?? $this->times->nextMinute(), 'zoho',

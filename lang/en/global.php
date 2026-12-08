@@ -63,6 +63,10 @@ return [
     'error_azoho_reference_conflict' => 'The shop record is linked to another Zoho record already, or its data subject was erased. Resolve the link by hand.',
     'error_azoho_mappings_too_many' => 'This connection has more mappings than aZoho can read at once. Remove unused mappings.',
     'error_azoho_mappings_invalid' => 'The mappings file cannot be used. Check its format, version and connection.',
+    'error_azoho_tax_unmapped' => 'No tax mapping fits this order line. Add the azoho.tax row named in the details (or a broader one), approved by your accountant; the export runs again after that.',
+    'error_azoho_tax_incomplete_decision' => 'The tax mapping named in the details has neither a Zoho tax nor an exemption, or its 0% tax has no exemption reason. Complete the mapping; the export runs again after that.',
+    'error_azoho_tax_unknown_tax_id' => 'The tax mapping named in the details uses a Zoho tax the organization does not have. Refresh the Zoho metadata and fix the mapping.',
+    'error_azoho_tax_rate_mismatch' => 'The tax rate of the order line differs from the Zoho tax of the mapping named in the details. Fix the mapping or the shop rate; the export runs again after that.',
 
     // Fields of the Zoho connection kind in the aFina connection screen.
     'connection_zoho' => 'Zoho Books',

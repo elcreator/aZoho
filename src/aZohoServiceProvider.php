@@ -34,6 +34,11 @@ use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Support\SoftEvents;
+use Elcreator\aZoho\Tax\MappedTaxResolver;
+use Elcreator\aZoho\Tax\OrderTaxes;
+use Elcreator\aZoho\Tax\TaxContextFactory;
+use Elcreator\aZoho\Tax\TaxDecisionValidator;
+use Elcreator\aZoho\Tax\TaxResolverInterface;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Http\Client\Factory;
 
@@ -105,6 +110,18 @@ class aZohoServiceProvider extends ServiceProvider
                 self::package($app),
             ));
         }
+        // The only tax customization point (§13.1): a project binding, before or after this one, wins.
+        $this->app->singletonIf(TaxResolverInterface::class, static fn ($app) => new MappedTaxResolver(
+            $app->make(ZohoConnections::class),
+            $app->make(Mappings::class),
+            self::package($app),
+            $app->bound('log') ? $app->make('log') : null,
+        ));
+        $this->app->singleton(OrderTaxes::class, static fn ($app) => new OrderTaxes(
+            $app->make(TaxResolverInterface::class),
+            new TaxContextFactory($app->make(Mappings::class), self::package($app)),
+            new TaxDecisionValidator(self::package($app), $app->make(ZohoClientFactory::class)->clock()),
+        ));
         $this->app->singleton(MappingExporter::class, static fn ($app) => new MappingExporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
         $this->app->singleton(MappingImporter::class, static fn ($app) => new MappingImporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
     }

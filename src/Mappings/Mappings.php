@@ -56,6 +56,28 @@ final class Mappings
     }
 
     /**
+     * The first of `$keys` (exact keys, in order) held in the connection scope, else the first held
+     * in the default scope: the connection's own rows win over shared ones, as in the kernel.
+     *
+     * @param list<string> $keys
+     * @return array{key: string, value: mixed}|null
+     */
+    public function first(string $domain, array $keys, Connection $connection): ?array
+    {
+        foreach (array_unique([$connection->id(), '']) as $scope) {
+            foreach ($keys as $key) {
+                $found = $this->repository->getExact(new MappingQuery($domain, $key, $scope, $connection->environment()));
+
+                if ($found !== null && !$found->tombstone) {
+                    return ['key' => $key, 'value' => $found->value];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Live rows of one scope (`''` = the default scope), optionally of some domains only.
      *
      * @param list<string>|null $domains

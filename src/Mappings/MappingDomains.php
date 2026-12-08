@@ -59,6 +59,9 @@ final class MappingDomains
     private const KEYS = [
         self::ITEM => '~^(sku:.+|product:\d+)$~',
         self::TAX_CLASS => '~^(sku:.+|product:\d+|category:\d+|default)$~',
+        // {country}|{tax class}|{customer kind}|{line kind}, `*` anywhere (§13.4); `document` rows are document-level.
+        self::TAX => '~^([A-Z]{2}|\*)\|[^|]+\|(b2c|b2b_domestic|b2b_eu|b2b_non_eu|\*)\|(product|service|shipping|advance|refund|adjustment|document|\*)$~',
+        self::TAX_RATE => '~^[A-Z]{2}\|\d+\.\d{2}$~',
         self::CURRENCY => '~^[A-Z]{3}$~',
         self::ROUTE => '~^(order:.+|domain:.+|country:[A-Z]{2}|currency:[A-Z]{3}|default)$~',
         self::TRIGGER => '~^.+$~',
@@ -108,7 +111,13 @@ final class MappingDomains
         }
 
         if ($type === 'json') {
-            return is_array($target) && $target !== [] && !array_is_list($target) ? ['error' => null, 'warning' => self::taxWarning($target, $snapshot)] : $error('the target is a JSON object');
+            if (!is_array($target) || $target === [] || array_is_list($target)) {
+                return $error('the target is a JSON object');
+            }
+
+            $unreachable = $domain === self::TAX && !self::taxKeyReachable($key) ? "no tax lookup ever reaches the key {$key} (section 13.4 order)" : null;
+
+            return ['error' => null, 'warning' => $unreachable ?? self::taxWarning($target, $snapshot)];
         }
 
         if (!is_string($target) && !is_int($target)) {
@@ -157,6 +166,22 @@ final class MappingDomains
         $ids = self::ids($snapshot, $section, $field);
 
         return $ids === null || in_array($target, $ids, true) ? null : "the organization snapshot lists no {$field} {$target}";
+    }
+
+    /**
+     * Whether a well-formed `azoho.tax` key is one of the §13.4 lookup levels. The customer kind is a
+     * wildcard only in `*|*|*|*` and `*|*|*|document`, so a key such as `SK|*|*|shipping` never matches.
+     */
+    public static function taxKeyReachable(string $key): bool
+    {
+        $parts = explode('|', $key) + ['', '', '', ''];
+        $mask = implode('', array_map(static fn (string $part) => $part === '*' ? '*' : 'S', array_slice($parts, 0, 4)));
+
+        if ($parts[3] === 'document') {
+            return $parts[1] === '*' && in_array(substr($mask, 0, 3), ['S*S', '**S', '***'], true);
+        }
+
+        return in_array($mask, ['SSSS', 'SSS*', 'S*SS', 'S*S*', '*SS*', '**S*', '****'], true);
     }
 
     /** @param array<string, mixed> $target */

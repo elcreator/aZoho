@@ -172,6 +172,31 @@ Choices made without a trial organization. Each is the conservative option; all 
 - Item and contact creates use the kernel operation runner with query recovery: after a lost answer aZoho
   searches by SKU, or by exact name and currency, before sending again.
 
+## Taxes (`src/Tax`)
+
+aZoho decides nothing about tax from the Zoho answers. Check these on a real organization, per edition, before
+approving mappings:
+
+- **Taxes and groups.** Find out whether `/settings/taxes` lists tax groups next to taxes, and with what
+  `tax_percentage`. `verify` mode and the 0 % reason rule read `tax_percentage` from the snapshot. A group missing
+  from the list would stop `verify` and skip the unknown-id check.
+- **Line fields.** Find out which editions accept `tax_exemption_id` and `tax_treatment_code` on invoice lines. Tax
+  exemptions are verified for the US edition only.
+- **Document fields.** Check the values of `vat_treatment`, `tax_treatment` and `place_of_supply` in the EU and UK
+  editions. aZoho sends what the mapping holds; the reverse-charge value is to verify.
+- **Contact fields.** Check the field names `vat_reg_no` and `country_code` and whether the API takes the ISO-2
+  country.
+- **EU VAT.**
+  - Check reverse charge for a validated EU business: a 0 % tax with an exemption reason, plus the document VAT
+    treatment.
+  - Check OSS destination taxes: a Zoho tax with another `country_code`, used when the tax country is the delivery
+    country.
+  - Check that Zoho prints `exemption_reason` and `notes_append` on the PDF.
+- **Inclusive prices.** Check the rounding of tax extracted from gross line amounts (`is_inclusive_tax`) against
+  the shop's stored tax amounts.
+- **Shipping.** Find out whether `shipping_charge` can carry a tax. aZoho resolves a `shipping` line decision;
+  sending it as a line or as a charge is the invoice step's choice.
+
 ## Fake server
 
 - **In-process:** `FakeZohoBooks::seeded()->install($factory)` answers Zoho hosts on a Laravel HTTP client

@@ -31,8 +31,13 @@ final class OrderTaxes
     /** @throws AZohoException TaxMappingException, MappingException, ValidationException, ConfigurationException */
     public function resolve(OrderSnapshot $order, Connection $connection, DocumentType $type = DocumentType::INVOICE, ?\DateTimeImmutable $taxPoint = null): OrderTaxResult
     {
-        $contexts = $this->contexts->forOrder($order, $connection, $type, $taxPoint);
-        $document = $this->resolver->resolveDocument($contexts['document']);
+        $document = null;
+        // The document decides is_inclusive_tax first; line amounts are then net or gross to match it.
+        $contexts = $this->contexts->forOrder($order, $connection, $type, $taxPoint, function (TaxContext $context) use (&$document): bool {
+            $document = $this->resolver->resolveDocument($context);
+
+            return $document->pricesIncludeTax;
+        });
         $lines = [];
 
         foreach ($contexts['lines'] as $key => $context) {

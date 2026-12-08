@@ -44,34 +44,54 @@ final class TaxContextFactory
 
     /**
      * @param \DateTimeImmutable|null $taxPoint the document's tax point; the order date by default
+     * @param (\Closure(TaxContext): bool)|null $inclusive decides `prices_include_tax` from the document context
+     *        (OrderTaxes passes the resolved document decision); line and shipping amounts are then net or gross
+     *        by that decision. Without it, by the shop's flag.
      * @return array{document: TaxContext, lines: array<string, TaxContext>, shipping: ?TaxContext}
      * @throws AZohoException ConfigurationException ORGANIZATION, MappingException COUNTRY, TaxMappingException UNMAPPED
      */
-    public function forOrder(OrderSnapshot $order, Connection $connection, DocumentType $type = DocumentType::INVOICE, ?\DateTimeImmutable $taxPoint = null): array
+    public function forOrder(OrderSnapshot $order, Connection $connection, DocumentType $type = DocumentType::INVOICE, ?\DateTimeImmutable $taxPoint = null, ?\Closure $inclusive = null): array
     {
-        $base = $this->base($order, $connection, $type, $taxPoint);
+        $classes = [];
+
+        foreach ($order->lines as $line) {
+            $classes[$line->lineKey] = $this->taxClass($line, $connection);
+        }
+
+        $shipTo = $this->shipTo($order, $connection);
+
+        if ($shipTo instanceof MappingException) {
+            // The document and shipping have no class of their own: they take the `default` row's class.
+            $default = $this->mappings->exact(MappingDomains::TAX_CLASS, 'default', $connection->id(), $connection->environment());
+
+            if ($this->readsShipTo($connection, [is_string($default) ? trim($default) : null, ...array_values($classes)])) {
+                throw $shipTo;
+            }
+
+            $shipTo = null;
+        }
+
+        $base = $this->base($order, $connection, $type, $taxPoint, $shipTo);
         $orderInclusive = $order->totals?->pricesIncludeTax;
         $default = (bool) $this->setting($connection, 'prices_include_tax', true);
+        $document = new TaxContext(...$base + [
+            'lineKind' => LineKind::PRODUCT,
+            'taxClass' => null,
+            'sku' => null,
+            'productId' => null,
+            'amount' => $order->total->toDecimalString(),
+            'localType' => self::LOCAL_ORDER,
+            'localId' => $order->localId,
+            'lineTaxData' => $orderInclusive === null ? null : ['prices_include_tax' => $orderInclusive],
+        ]);
+        $decided = $inclusive === null ? null : (bool) $inclusive($document);
         $lines = [];
 
         foreach ($order->lines as $line) {
-            $lines[$line->lineKey] = $this->line($order, $line, $connection, $base, $line->pricesIncludeTax ?? $orderInclusive ?? $default);
+            $lines[$line->lineKey] = $this->line($order, $line, $classes[$line->lineKey], $connection, $base, $decided ?? $line->pricesIncludeTax ?? $orderInclusive ?? $default);
         }
 
-        return [
-            'document' => new TaxContext(...$base + [
-                'lineKind' => LineKind::PRODUCT,
-                'taxClass' => null,
-                'sku' => null,
-                'productId' => null,
-                'amount' => $order->total->toDecimalString(),
-                'localType' => self::LOCAL_ORDER,
-                'localId' => $order->localId,
-                'lineTaxData' => $orderInclusive === null ? null : ['prices_include_tax' => $orderInclusive],
-            ]),
-            'lines' => $lines,
-            'shipping' => $this->shipping($order, $base, $orderInclusive ?? $default),
-        ];
+        return ['document' => $document, 'lines' => $lines, 'shipping' => $this->shipping($order, $base, $decided ?? $orderInclusive ?? $default)];
     }
 
     /** The `azoho.tax_class` of a line, or null when no row names one. */
@@ -92,7 +112,7 @@ final class TaxContextFactory
     }
 
     /** @return array<string, mixed> TaxContext arguments shared by every context of the order */
-    private function base(OrderSnapshot $order, Connection $connection, DocumentType $type, ?\DateTimeImmutable $taxPoint): array
+    private function base(OrderSnapshot $order, Connection $connection, DocumentType $type, ?\DateTimeImmutable $taxPoint, ?string $shipTo): array
     {
         $orgCountry = $connection->config()['organization']['country_code'] ?? null;
 
@@ -113,7 +133,7 @@ final class TaxContextFactory
             'documentType' => $type,
             'customerKind' => $this->classifier->classify($connection, $orgCountry, $customerCountry ?? '', $taxId, $validated),
             'customerCountry' => $customerCountry ?? '',
-            'shipToCountry' => $this->shipTo($order, $connection, $countries),
+            'shipToCountry' => $shipTo,
             'customerTaxId' => $taxId,
             'customerTaxIdValidated' => $validated,
             'currency' => strtoupper($order->currency),
@@ -123,7 +143,7 @@ final class TaxContextFactory
     }
 
     /** @param array<string, mixed> $base */
-    private function line(OrderSnapshot $order, OrderLine $line, Connection $connection, array $base, bool $inclusive): TaxContext
+    private function line(OrderSnapshot $order, OrderLine $line, ?string $class, Connection $connection, array $base, bool $inclusive): TaxContext
     {
         $data = array_filter([
             'tax_rate' => is_numeric($line->taxRate) ? (float) $line->taxRate : null,
@@ -133,8 +153,6 @@ final class TaxContextFactory
             'tax_amount' => $line->taxAmount?->toDecimalString(),
             'prices_include_tax' => $line->pricesIncludeTax,
         ], static fn ($v) => $v !== null);
-
-        $class = $this->taxClass($line, $connection);
 
         return new TaxContext(...$base + [
             'lineKind' => $this->service($line, $class, $connection) ? LineKind::SERVICE : LineKind::PRODUCT,
@@ -204,10 +222,10 @@ final class TaxContextFactory
     }
 
     /**
-     * The delivery country, or null. An unmappable one stops the order only when a configured
-     * country strategy reads it.
+     * The delivery country, null when there is none, or the error of an unmappable one: that stops
+     * the order only when a context of the order reads it (see readsShipTo()).
      */
-    private function shipTo(OrderSnapshot $order, Connection $connection, Countries $countries): ?string
+    private function shipTo(OrderSnapshot $order, Connection $connection): string|MappingException|null
     {
         $text = $order->shipping['country'] ?? $order->shipping['recipient_country'] ?? null;
 
@@ -216,17 +234,36 @@ final class TaxContextFactory
         }
 
         try {
-            return $countries->resolve(null, (string) $text, $connection, $order->domain, $order->lang);
+            return $this->countries($connection)->resolve(null, (string) $text, $connection, $order->domain, $order->lang);
         } catch (MappingException $e) {
-            $byClass = $this->setting($connection, 'tax.country_strategy_by_class', []);
-            $strategies = [$this->setting($connection, 'tax.country_strategy', 'org_country'), ...(is_array($byClass) ? array_values($byClass) : [])];
-
-            if (in_array('ship_to_then_billing', $strategies, true)) {
-                throw $e;
-            }
-
-            return null;
+            return $e;
         }
+    }
+
+    /**
+     * Whether `tax.country_strategy` takes the delivery country for any of these tax classes, the way
+     * MappedTaxResolver::taxCountry() picks the strategy (a class missing from the map: its `default`).
+     *
+     * @param list<string|null> $classes
+     */
+    private function readsShipTo(Connection $connection, array $classes): bool
+    {
+        $strategy = $this->setting($connection, 'tax.country_strategy', 'org_country');
+
+        if ($strategy !== 'per_tax_class') {
+            return $strategy === 'ship_to_then_billing';
+        }
+
+        $byClass = $this->setting($connection, 'tax.country_strategy_by_class', []);
+        $byClass = is_array($byClass) ? $byClass : [];
+
+        foreach ($classes as $class) {
+            if (($byClass[$class === null || $class === '' ? 'default' : $class] ?? $byClass['default'] ?? null) === 'ship_to_then_billing') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function countries(Connection $connection): Countries

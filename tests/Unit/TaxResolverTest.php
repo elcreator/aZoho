@@ -562,3 +562,55 @@ it('tells the import which tax keys a lookup can reach', function (string $key, 
     ['*|standard|b2c|product', false],
     ['SK|standard|b2c|document', false],
 ]);
+
+it('picks line and shipping amounts by the resolved document decision, not by the shop flag (review)', function () {
+    ($this->tax)('*|*|*|document', ['prices_include_tax' => false]);
+    ($this->tax)('*|*|*|*', ['tax_id' => 't-23']);
+    $order = azohoOrder([
+        'lines' => [azohoLine(['taxNet' => new Money(8130, 'EUR'), 'taxGross' => new Money(10000, 'EUR'), 'pricesIncludeTax' => true])],
+        'totals' => new \Elcreator\aFina\Commerce\OrderTotals(shippingNet: new Money(400, 'EUR'), shippingGross: new Money(492, 'EUR'), pricesIncludeTax: true),
+    ]);
+
+    $mapped = ($this->taxes)()->resolve($order, $this->connection);
+    $engine = (new OrderTaxes(taxEngine('t-23'), ($this->contexts)(), new TaxDecisionValidator(taxPackage(), $this->clock)))->resolve($order, $this->connection);
+
+    expect([$mapped->document->pricesIncludeTax, $mapped->lineContexts['l1']->amount, $mapped->shippingContext?->amount])->toBe([false, '81.30', '4.00'])
+        ->and([$engine->lineContexts['l1']->amount, $engine->shippingContext?->amount])->toBe(['81.30', '4.00'])
+        ->and($mapped->lineContexts['l1']->lineTaxData['prices_include_tax'])->toBeTrue();
+});
+
+it('stops on an unmappable delivery country only when a context of this order reads it (review)', function (array $tax, ?string $defaultClass, bool $stops) {
+    ($this->tax)('*|*|*|*', ['tax_id' => 't-23']);
+    azohoMapping(MappingDomains::TAX_CLASS, 'sku:EBOOK', 'electronic_service', $this->connection->id());
+
+    if ($defaultClass !== null) {
+        azohoMapping(MappingDomains::TAX_CLASS, 'default', $defaultClass, $this->connection->id());
+    }
+
+    $order = azohoOrder(['lines' => [azohoLine()], 'shipping' => ['country' => 'Atlantis']]);
+    $ebook = azohoOrder(['lines' => [azohoLine(['sku' => 'EBOOK', 'productSku' => 'EBOOK'])], 'shipping' => ['country' => 'Atlantis']]);
+    $run = fn ($o) => ($this->taxes)(['tax' => $tax])->resolve($o, $this->connection);
+
+    if ($stops) {
+        expect(azohoCatch(fn () => $run($ebook))->errorCode)->toBe(MappingException::COUNTRY);
+    } else {
+        expect($run($ebook)->documentContext->shipToCountry)->toBeNull();
+    }
+
+    expect($run($order)->documentContext->shipToCountry)->toBeNull();
+})->with([
+    'flat strategy ignores the class map' => [['country_strategy' => 'org_country', 'country_strategy_by_class' => ['electronic_service' => 'ship_to_then_billing']], null, false],
+    'no class of the order uses it' => [['country_strategy' => 'per_tax_class', 'country_strategy_by_class' => ['default' => 'org_country', 'gift' => 'ship_to_then_billing']], null, false],
+    'a line class uses it' => [['country_strategy' => 'per_tax_class', 'country_strategy_by_class' => ['default' => 'org_country', 'electronic_service' => 'ship_to_then_billing']], null, true],
+]);
+
+it('stops on an unmappable delivery country when the document class reads it (review)', function () {
+    ($this->tax)('*|*|*|*', ['tax_id' => 't-23']);
+    azohoMapping(MappingDomains::TAX_CLASS, 'default', 'gift', $this->connection->id());
+    azohoMapping(MappingDomains::TAX_CLASS, 'sku:WF-RO-500', 'standard', $this->connection->id());
+    $order = azohoOrder(['lines' => [azohoLine()], 'shipping' => ['country' => 'Atlantis']]);
+
+    $e = azohoCatch(fn () => ($this->taxes)(['tax' => ['country_strategy' => 'per_tax_class', 'country_strategy_by_class' => ['standard' => 'org_country', 'gift' => 'ship_to_then_billing']]])->resolve($order, $this->connection));
+
+    expect($e->errorCode)->toBe(MappingException::COUNTRY);
+});

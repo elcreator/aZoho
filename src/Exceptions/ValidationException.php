@@ -16,6 +16,9 @@ final class ValidationException extends AZohoException
     /** A mappings file is not valid (format, version, connection, domain or value). */
     public const MAPPINGS_FILE = 'azoho.mappings.invalid';
 
+    /** `tax.line_data_mode=verify`: the shop's line rate differs from the mapped Zoho tax (§13.4). */
+    public const TAX_RATE_MISMATCH = 'azoho.tax.rate_mismatch';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

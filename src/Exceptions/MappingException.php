@@ -8,7 +8,7 @@ namespace Elcreator\aZoho\Exceptions;
  * A mapping or a decision aZoho needs is missing or ambiguous (§23): the delivery is parked
  * until an operator adds the mapping, then it runs again. No request was sent to Zoho.
  */
-final class MappingException extends AZohoException
+class MappingException extends AZohoException
 {
     public const CURRENCY = 'azoho.currency.unmapped';
     public const COUNTRY = 'azoho.country.unmapped';

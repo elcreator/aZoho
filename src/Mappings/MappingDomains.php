@@ -59,6 +59,9 @@ final class MappingDomains
     private const KEYS = [
         self::ITEM => '~^(sku:.+|product:\d+)$~',
         self::TAX_CLASS => '~^(sku:.+|product:\d+|category:\d+|default)$~',
+        // {country}|{tax class}|{customer kind}|{line kind}, `*` anywhere (§13.4); `document` rows are document-level.
+        self::TAX => '~^([A-Z]{2}|\*)\|[^|]+\|(b2c|b2b_domestic|b2b_eu|b2b_non_eu|\*)\|(product|service|shipping|advance|refund|adjustment|document|\*)$~',
+        self::TAX_RATE => '~^[A-Z]{2}\|\d+\.\d{2}$~',
         self::CURRENCY => '~^[A-Z]{3}$~',
         self::ROUTE => '~^(order:.+|domain:.+|country:[A-Z]{2}|currency:[A-Z]{3}|default)$~',
         self::TRIGGER => '~^.+$~',

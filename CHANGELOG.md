@@ -34,6 +34,18 @@ All notable changes to this package are recorded here. The format follows
 - Mapping domains over the aFina mapping store, `azoho:mappings:export` and `azoho:mappings:import` (validation,
   dry run, strict mode, no secrets) and a declared `mappings_file` imported by `azoho:connections:sync`.
 - The Zoho connection kind for aFina's connection screen, CLI and MCP (`ZohoConnectionSource`).
+- Tax decisions (§13):
+  - the port `TaxResolverInterface` with its contexts and decisions;
+  - the default `MappedTaxResolver`: the seven-level `azoho.tax` lookup, document rows, `tax.country_strategy`,
+    `tax.line_data_mode` (`prefer`, `verify` or `ignore`) over the shop's line tax data, and placeholders;
+  - the customer kind classifier (`tax.b2b_detection`: `never`, `vat_present` or `vat_validated`);
+  - consistency checks on every decision;
+  - `OrderTaxes`, the tax step the invoice export uses.
+
+  Errors: `azoho.tax.unmapped`, `azoho.tax.incomplete_decision`, `azoho.tax.unknown_tax_id` and
+  `azoho.tax.rate_mismatch`. A project can bind its own resolver.
+- The mappings import checks the keys of `azoho.tax` (country, customer kind, line kind) and of `azoho.tax_rate`
+  (`{country}|{rate with 2 decimals}`).
 
 ### Changed
 

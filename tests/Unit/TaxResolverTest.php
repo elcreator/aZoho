@@ -506,3 +506,59 @@ it('honours a project resolver bound after or before aZoho, and still checks its
         ->and([$incomplete->errorCode, $incomplete->context['decided_by'], $incomplete->context['line']])->toBe([TaxMappingException::INCOMPLETE, 'engine', 'l1'])
         ->and($unknown->errorCode)->toBe(TaxMappingException::UNKNOWN_TAX_ID);
 })->with(['bound after aZoho' => false, 'bound before aZoho' => true]);
+
+it('resolves a whole order under the services reference config (per_tax_class without a default entry)', function () {
+    $package = [
+        'items' => ['product_type_default' => 'service'],
+        'tax' => ['country_strategy' => 'per_tax_class', 'country_strategy_by_class' => ['service' => 'org_country', 'electronic_service' => 'billing']],
+    ];
+    azohoMapping(MappingDomains::TAX_CLASS, 'default', 'service', $this->connection->id());
+    azohoMapping(MappingDomains::TAX_CLASS, 'sku:EBOOK', 'electronic_service', $this->connection->id());
+    ($this->tax)('SK|service|b2c|*', ['tax_id' => 't-23']);
+    ($this->tax)('CZ|electronic_service|b2c|*', ['tax_id' => 't-cz21']);
+    ($this->tax)('SK|*|b2c|shipping', ['tax_id' => 't-10']);
+    ($this->tax)('SK|*|b2c|document', ['prices_include_tax' => true]);
+    $order = azohoOrder([
+        'lines' => [azohoLine(), azohoLine(['lineKey' => 'l2', 'sku' => 'EBOOK', 'productSku' => 'EBOOK'])],
+        'billing' => ['country' => 'CZ'],
+        'shipping' => ['cost' => '2.00'],
+    ]);
+
+    $result = ($this->taxes)($package)->resolve($order, $this->connection);
+
+    expect([$result->lines['l1']->taxId, $result->lines['l2']->taxId, $result->shipping?->taxId, $result->document->mappingKey])
+        ->toBe(['t-23', 't-cz21', 't-10', 'azoho.tax[SK|*|b2c|document]'])
+        ->and([$result->lineContexts['l1']->lineKind, $result->lineContexts['l2']->lineKind])->toBe([LineKind::SERVICE, LineKind::SERVICE]);
+});
+
+it('takes the line kind from the item product type as the item resolver does', function () {
+    azohoMapping(MappingDomains::TAX_CLASS, 'sku:INSTALL', 'service', $this->connection->id());
+    $order = azohoOrder(['lines' => [azohoLine(), azohoLine(['lineKey' => 'l2', 'sku' => 'INSTALL', 'productSku' => 'INSTALL'])]]);
+
+    $lines = ($this->contexts)(['items' => ['product_type_by_tax_class' => ['service' => 'digital_service']]])->forOrder($order, $this->connection)['lines'];
+
+    expect([$lines['l1']->lineKind, $lines['l2']->lineKind])->toBe([LineKind::PRODUCT, LineKind::SERVICE]);
+});
+
+it('refuses an unknown line data mode instead of guessing one', function () {
+    ($this->tax)('*|*|*|*', ['tax_id' => 't-23']);
+
+    $e = azohoCatch(fn () => ($this->resolver)(['tax' => ['line_data_mode' => 'verfy']])->resolveLine(($this->context)()));
+
+    expect([$e->errorCode, $e->context])->toBe([TaxMappingException::UNMAPPED, ['setting' => 'tax.line_data_mode']]);
+});
+
+it('tells the import which tax keys a lookup can reach', function (string $key, bool $reachable) {
+    expect(MappingDomains::taxKeyReachable($key))->toBe($reachable);
+})->with([
+    ['SK|standard|b2c|product', true],
+    ['*|standard|b2b_eu|*', true],
+    ['*|*|*|*', true],
+    ['SK|*|b2c|document', true],
+    ['*|*|*|document', true],
+    ['SK|*|*|shipping', false],
+    ['*|*|*|advance', false],
+    ['*|*|b2c|shipping', false],
+    ['*|standard|b2c|product', false],
+    ['SK|standard|b2c|document', false],
+]);

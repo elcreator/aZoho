@@ -25,7 +25,8 @@ use Elcreator\aZoho\Support\Settings;
  * - countries: billing through `Countries` (§11.4); ship-to from the snapshot's `shipping.country`
  *   (or `recipient_country`), null when nothing is delivered;
  * - tax class: `azoho.tax_class` `sku:{effective SKU}` → `product:{id}` → `default`, else none;
- * - line kind: SERVICE for a line that is not shipped, else PRODUCT; shipping is SHIPPING.
+ * - line kind: SERVICE for a service item (not shipped, or a service product type), else PRODUCT;
+ *   shipping is SHIPPING.
  */
 final class TaxContextFactory
 {
@@ -133,9 +134,11 @@ final class TaxContextFactory
             'prices_include_tax' => $line->pricesIncludeTax,
         ], static fn ($v) => $v !== null);
 
+        $class = $this->taxClass($line, $connection);
+
         return new TaxContext(...$base + [
-            'lineKind' => $line->requiresShipping ? LineKind::PRODUCT : LineKind::SERVICE,
-            'taxClass' => $this->taxClass($line, $connection),
+            'lineKind' => $this->service($line, $class, $connection) ? LineKind::SERVICE : LineKind::PRODUCT,
+            'taxClass' => $class,
             'sku' => ItemResolver::sku($line),
             'productId' => $line->productId > 0 ? (string) $line->productId : null,
             'amount' => (($inclusive ? $line->taxGross : $line->taxNet) ?? $line->lineTotal)->toDecimalString(),
@@ -143,6 +146,24 @@ final class TaxContextFactory
             'localId' => $order->localId . '/' . $line->lineKey,
             'lineTaxData' => $data === [] ? null : $data,
         ]);
+    }
+
+    /**
+     * The line's item is a service (§14.3): the line is not shipped, or its product type, chosen as
+     * ItemResolver chooses it for a new item, is `service` or `digital_service`.
+     */
+    private function service(OrderLine $line, ?string $class, Connection $connection): bool
+    {
+        if (!$line->requiresShipping) {
+            return true;
+        }
+
+        $byClass = $this->setting($connection, 'items.product_type_by_tax_class', []);
+        $type = is_array($byClass) && $class !== null && is_string($byClass[$class] ?? null)
+            ? $byClass[$class]
+            : $this->setting($connection, 'items.product_type_default', 'goods');
+
+        return in_array($type, ['service', 'digital_service'], true);
     }
 
     /**

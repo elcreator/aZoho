@@ -55,7 +55,13 @@ final class MappedTaxResolver implements TaxResolverInterface
         $connection = $this->connection($context);
         $country = $this->taxCountry($context, $connection);
         $mode = $this->setting($connection, 'tax.line_data_mode', 'prefer');
-        $mode = in_array($mode, self::LINE_DATA_MODES, true) ? $mode : 'prefer';
+
+        if (!in_array($mode, self::LINE_DATA_MODES, true)) {
+            throw new TaxMappingException(TaxMappingException::UNMAPPED, 'tax.line_data_mode is not one of ' . implode(', ', self::LINE_DATA_MODES) . '.', [
+                'setting' => 'tax.line_data_mode',
+            ]);
+        }
+
         $data = $mode === 'ignore' ? null : $context->lineTaxData;
         $hit = $mode === 'prefer' && $data !== null ? $this->sourceHit($data, $country, $connection) : null;
         $keys = self::lineKeys($country, $context->taxClass, $context->customerKind, $context->lineKind->value);
@@ -203,8 +209,9 @@ final class MappedTaxResolver implements TaxResolverInterface
     }
 
     /**
-     * The tax country per `tax.country_strategy` (§13.4). `per_tax_class` maps the class (`default`
-     * for a line without one) through `tax.country_strategy_by_class`, falling back to its `default`.
+     * The tax country per `tax.country_strategy` (§13.4). `per_tax_class` maps the class through
+     * `tax.country_strategy_by_class`, falling back to its `default` entry. A context without a class
+     * (the document, shipping) takes the `azoho.tax_class` `default` class.
      *
      * @throws TaxMappingException UNMAPPED for a strategy that is not configured
      * @throws MappingException COUNTRY when the strategy needs a customer country the order lacks
@@ -216,12 +223,14 @@ final class MappedTaxResolver implements TaxResolverInterface
         if ($strategy === 'per_tax_class') {
             $byClass = $this->setting($connection, 'tax.country_strategy_by_class', []);
             $byClass = is_array($byClass) ? $byClass : [];
-            $strategy = $byClass[$context->taxClass ?? 'default'] ?? $byClass['default'] ?? null;
+            $class = $context->taxClass ?? $this->mappings->exact(MappingDomains::TAX_CLASS, 'default', $connection->id(), $connection->environment());
+            $class = is_string($class) && trim($class) !== '' ? trim($class) : 'default';
+            $strategy = $byClass[$class] ?? $byClass['default'] ?? null;
 
             if ($strategy === 'per_tax_class' || !in_array($strategy, self::STRATEGIES, true)) {
                 throw new TaxMappingException(TaxMappingException::UNMAPPED, 'tax.country_strategy_by_class gives no strategy for the tax class.', [
                     'setting' => 'tax.country_strategy_by_class',
-                    'tax_class' => $context->taxClass ?? 'default',
+                    'tax_class' => $class,
                 ]);
             }
         }

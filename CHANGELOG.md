@@ -45,7 +45,8 @@ All notable changes to this package are recorded here. The format follows
   Errors: `azoho.tax.unmapped`, `azoho.tax.incomplete_decision`, `azoho.tax.unknown_tax_id` and
   `azoho.tax.rate_mismatch`. A project can bind its own resolver.
 - The mappings import checks the keys of `azoho.tax` (country, customer kind, line kind) and of `azoho.tax_rate`
-  (`{country}|{rate with 2 decimals}`).
+  (`{country}|{rate with 2 decimals}`). It warns about `azoho.tax` keys that no lookup reaches, such as
+  `SK|*|*|shipping`.
 
 ### Changed
 

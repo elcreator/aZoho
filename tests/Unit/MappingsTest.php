@@ -85,9 +85,12 @@ it('checks keys and targets of each domain', function (string $domain, string $k
     'tax key customer kind' => [MappingDomains::TAX, 'SK|*|b2b|*', ['tax_id' => 't-23'], 'error', null],
     'tax document key' => [MappingDomains::TAX, '*|*|b2b_eu|document', ['document' => ['vat_treatment' => 'eu_vat_registered']], null, null],
     'tax rate key' => [MappingDomains::TAX_RATE, 'SK|23.00', ['tax_id' => 't-23'], null, null],
+    'tax key no lookup reaches' => [MappingDomains::TAX, 'SK|*|*|shipping', ['tax_id' => 't-23'], null, 'warning'],
+    'tax document key with a class' => [MappingDomains::TAX, 'SK|standard|b2c|document', ['tax_id' => 't-23'], null, 'warning'],
+    'tax catch-all key' => [MappingDomains::TAX, '*|*|*|*', ['tax_id' => 't-23'], null, null],
     'tax rate key without decimals' => [MappingDomains::TAX_RATE, 'SK|23', ['tax_id' => 't-23'], 'error', null],
-    'tax unknown id' => [MappingDomains::TAX, 'SK|*|*|*', ['tax_id' => 't-99'], null, 'warning'],
-    'tax not an object' => [MappingDomains::TAX, 'SK|*|*|*', 't-23', 'error', null],
+    'tax unknown id' => [MappingDomains::TAX, 'SK|*|b2c|*', ['tax_id' => 't-99'], null, 'warning'],
+    'tax not an object' => [MappingDomains::TAX, 'SK|*|b2c|*', 't-23', 'error', null],
     'trigger' => [MappingDomains::TRIGGER, 'default', 'on_payment', null, null],
     'trigger value' => [MappingDomains::TRIGGER, 'default', 'whenever', 'error', null],
     'country' => [MappingDomains::COUNTRY, 'slovensko', 'SK', null, null],
@@ -100,7 +103,7 @@ it('checks keys and targets of each domain', function (string $domain, string $k
 
 it('exports one scope as the section 12.1 file, without other packages or secrets', function () {
     azohoMapping(MappingDomains::CURRENCY, 'EUR', '9000000000101', $this->sk->id());
-    azohoMapping(MappingDomains::TAX, 'SK|*|*|*', ['tax_id' => 't-23', 'prices_include_tax' => true], $this->sk->id());
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|*', ['tax_id' => 't-23', 'prices_include_tax' => true], $this->sk->id());
     azohoMapping(MappingDomains::PAYMENT_MODE, 'card', 'creditcard', $this->sk->id());
     azohoMapping('dolibarr.product', 'x', 'y', $this->sk->id());
     azohoMapping(MappingDomains::ROUTE, 'default', 'shop-eu');
@@ -112,7 +115,7 @@ it('exports one scope as the section 12.1 file, without other packages or secret
 
     expect($export)->toBe(['version' => 1, 'connection' => 'shop-eu', 'mappings' => [
         'azoho.currency' => ['EUR' => '9000000000101'],
-        'azoho.tax' => ['SK|*|*|*' => ['tax_id' => 't-23', 'prices_include_tax' => true]],
+        'azoho.tax' => ['SK|*|b2c|*' => ['tax_id' => 't-23', 'prices_include_tax' => true]],
         'payment_mode' => ['card' => 'creditcard'],
     ]])
         ->and($global)->toBe(['version' => 1, 'connection' => null, 'mappings' => ['azoho.route' => ['default' => 'shop-eu']]])

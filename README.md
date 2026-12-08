@@ -204,7 +204,9 @@ your accountant must approve. aZoho ships no tax rows: an order with no matching
 **Key.** `{tax country}|{tax class}|{customer kind}|{line kind}`, where:
 
 - customer kind is `b2c`, `b2b_domestic`, `b2b_eu` or `b2b_non_eu`;
-- line kind is `product`, `service` (a line that is not shipped), `shipping`, `advance`, `refund` or `adjustment`;
+- line kind is `product`, `service`, `shipping`, `advance`, `refund` or `adjustment`. A line is a `service` when it
+  is not shipped, or when its product type is `service` or `digital_service` (`items.product_type_by_tax_class`,
+  then `items.product_type_default`);
 - the tax class comes from `azoho.tax_class` (`sku:{SKU}`, then `product:{id}`, then `default`). A line without a
   class, and shipping, use `*`.
 
@@ -219,7 +221,8 @@ The first hit wins, in this order:
 7. `*|*|*|*`
 
 All seven levels are tried in the connection's own rows first, then in the global rows. The customer kind is never
-a wildcard except in `*|*|*|*`.
+a wildcard except in `*|*|*|*`, so a row such as `SK|*|*|shipping` never matches: write `SK|*|b2c|shipping` and
+so on for each customer kind. The mappings import warns about such keys.
 
 The document fields come from `{country}|*|{kind}|document`, then `*|*|{kind}|document`, then `*|*|*|document`.
 Without such a row, aZoho uses the `document` part of `{country}|*|{kind}|*`, `*|*|{kind}|*` or `*|*|*|*`.
@@ -264,6 +267,8 @@ Without `prices_include_tax`, the package setting `prices_include_tax` applies.
   - `billing`;
   - `ship_to_then_billing`;
   - `per_tax_class`, with `country_strategy_by_class` such as `{"service": "org_country", "default": "billing"}`.
+    A class missing from the map uses its `default` entry. The document and shipping have no class of their own,
+    so they use the class of the `azoho.tax_class` `default` row.
 - `line_data_mode` sets what the shop's line tax data does:
   - `prefer` (default): the line's tax code selects `azoho.tax_code[{code}]`, else its rate selects
     `azoho.tax_rate[{country}|{rate with 2 decimals}]` (for example `SK|23.00`), else `azoho.tax` applies;

@@ -1,0 +1,54 @@
+# Contacts and items
+
+## Contacts
+
+A Zoho contact is found or created for each customer and remembered as an aFina external reference
+(`zoho.books.contact`), per connection and environment:
+
+- **Registered customers** are keyed by the web user id (`evo.web_user`), **guests** by a SHA-256 hash of their
+  lower-cased, trimmed email (`evo.guest_email`). The hash is not reversible, but it is still personal data: to
+  erase a guest, pass `evo.guest_email` with that hash to aFina's subject erasure. A guest order without an email
+  stops with `AZOHO_CONTACT_IDENTITY_MISSING`.
+- **B2B or B2C**: a contact is `business` when the order's customer is a company, has a company name or a VAT
+  number, otherwise `individual`. The VAT number goes to `vat_reg_no`. `vat_validated` is not used for contacts:
+  as aFina's README says, trust it only when the site sets it on the server, and the tax rules decide with it.
+- **Billing address**: name, company, street, city, region, postcode and the ISO-2 country. When the shop only has
+  a country name (`countryText`), map it with `azoho.country` (key: the lower-cased name, value: ISO-2), or set
+  `country.fallback_strategy` to `domain` or `lang` and map `domain:{domain}` or `lang:{code}`. With the default
+  `fail`, an unknown country stops with `AZOHO_COUNTRY_UNMAPPED`.
+- **One contact per currency** (`contacts.per_currency`, default on): Zoho fixes a contact's currency once it has
+  transactions, so a customer who pays in EUR and CZK gets two contacts. With `contacts.currency_suffix` their
+  names end in ` (EUR)` and ` (CZK)`. The currency needs an `azoho.currency` mapping (ISO code to the Zoho
+  `currency_id`); without one the export stops with `AZOHO_CURRENCY_UNMAPPED`.
+- **Existing Zoho contacts** (`contacts.dedupe_by_email`, default on): before creating, aZoho looks for an active
+  customer contact with the same email and currency and adopts it. When several match, `contacts.on_ambiguous`
+  decides: `park` (stop with `AZOHO_CONTACT_AMBIGUOUS` for a manual choice), `create_new` or `oldest`.
+- If Zoho refuses a duplicate display name, the contact is created again with the customer tag in its name
+  (`EVO #15` or `EVO guest 1a2b3c4d`).
+- When the billing address changed since aZoho last wrote it, the contact is updated before the next invoice
+  (`contacts.refresh_address_before_invoice`). Adopted contacts are never overwritten.
+- aZoho never deletes or merges Zoho contacts. Erasing a customer in EVO does not reach Zoho: accounting records
+  are kept there under the retention duty, so remove or anonymize them in Zoho yourself where the law allows.
+- `contacts.custom_field_evo_key` writes the local identity into that Zoho custom field. Looking contacts up by
+  it is not implemented yet (the Zoho filter is unverified).
+
+A create whose answer was lost is never sent twice: aZoho looks the contact up in Zoho by its exact name and
+currency first.
+
+An export that stops on a missing mapping or an ambiguous match does not retry by itself. Fix the mapping (or
+the duplicate in Zoho), then redeliver it from aFina's deliveries list.
+
+## Items
+
+Each order line with a SKU (the variant SKU first, then the product SKU) is matched to a Zoho item and remembered as
+an aFina external reference keyed by the SKU, per connection and environment. `items.mode` decides:
+
+- `match_or_create` (default): use the `azoho.item` override if one exists (`sku:{SKU}` or `product:{id}`), else
+  search Zoho by SKU, else create the item (name, SKU, net price, `product_type`, income account);
+- `match_only`: never create; a SKU missing in Zoho stops with `AZOHO_ITEM_UNMAPPED`. Map it with `azoho.item`;
+- `adhoc`: never use items; lines go to the invoice by name, with the `azoho.account` `adhoc` item when one is
+  mapped.
+
+Several Zoho items with the same SKU stop with `AZOHO_ITEM_AMBIGUOUS`. A line without a SKU uses a `product:{id}`
+override if one exists, otherwise `items.missing_sku` decides: `adhoc` (default) or `park`. Lines that need no
+shipping become `service` items; others take `items.product_type_by_tax_class` or `items.product_type_default`.

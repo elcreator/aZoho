@@ -28,7 +28,7 @@ Signed-off-by: Your Name <you@example.com>
 
 ## Tests
 
-Every change comes with tests. See the "Development" section of [README.md](README.md) for how to run the suite
+Every change comes with tests. See the [development guide](docs/development.md) for how to run the suite
 against a borrowed Evolution CMS core, and never run Composer inside that CMS checkout.
 
 ## Security

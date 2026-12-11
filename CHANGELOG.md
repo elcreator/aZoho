@@ -5,6 +5,10 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- README shortened; the manuals moved to `docs/` pages.
+
 ### Added
 
 - Package skeleton: service provider, `config/aZoho.php` merged under `cms.settings.aZoho`, English messages.

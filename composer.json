@@ -1,6 +1,6 @@
 {
   "name": "elcreator/azoho",
-  "description": "aZoho: Zoho Books accounting connector for Evolution CMS, built on the aFina integration kernel.",
+  "description": "aZoho helps Evolution CMS shop owners keep their Zoho Books accounting in step with their orders by connecting a Zoho Books organization to the aFina integration kernel, which exports invoices, customer payments and credit notes from the orders and reads the Zoho status back.",
   "type": "evolutioncms-plugin",
   "keywords": ["evo", "evocms", "evolution-cms", "zoho", "zoho-books", "accounting", "integration"],
   "license": "GPL-3.0-or-later",

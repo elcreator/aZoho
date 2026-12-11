@@ -33,7 +33,7 @@ Optional, never required: sCommerce (the order source, through the aFina sCommer
 
 Install the Composer package into the Evolution CMS core next to aFina. The service provider registers itself through
 Laravel package discovery. Public defaults live in `config/aZoho.php`, merged under `cms.settings.aZoho`; override
-them in `core/custom/config/cms/settings/aZoho.php`.
+them in `core/custom/config/cms/settings/aZoho.php`. Every option is listed in the [Configuration reference](docs/configuration.md).
 
 Secrets never go into configuration files. OAuth client credentials come from the manager UI, the encrypted
 connection store or the environment variables `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET`.
@@ -56,6 +56,7 @@ Until the manager screens arrive these are JSON endpoints of the aZoho manager m
 
 ## Documentation
 
+- [Configuration reference](docs/configuration.md)
 - [Connecting Zoho Books](docs/connecting.md)
 - [Environments and routing](docs/routing.md)
 - [Contacts and items](docs/contacts-and-items.md)

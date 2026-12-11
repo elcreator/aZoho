@@ -8,6 +8,7 @@ All notable changes to this package are recorded here. The format follows
 ### Changed
 
 - README shortened; the manuals moved to `docs/` pages.
+- New `docs/configuration.md`: every option of the package, where it is set and its default.
 
 ### Added
 
@@ -53,6 +54,8 @@ All notable changes to this package are recorded here. The format follows
   `SK|*|*|shipping`.
 
 ### Changed
+
+- New `docs/configuration.md`: every option of the package, where it is set and its default.
 
 - The daily throttle is kept on the kernel connection (`throttled_until`, aFina K33) instead of `azoho_rate_windows`.
 - `azoho_oauth_states.connection_id` holds the kernel connection uuid.

@@ -1,0 +1,217 @@
+# Configuration reference
+
+## Configuration reference
+
+This page lists every option of aZoho in one place, where you set it, and its default. Each topic has its own page
+with the detail; the "Details" column links to it. Options of the aFina kernel (queue, retries, connection store,
+encryption) are in [aFina's configuration reference](https://github.com/elcreator/aFina/blob/main/docs/configuration.md).
+They are not repeated here.
+
+aZoho has no setting in the EVO system settings table and no snippet or plugin parameters. Options live in four places:
+
+| Where | What |
+| --- | --- |
+| **Package config** | `config/aZoho.php`, overridden from `core/custom/config/cms/settings/aZoho.php`. |
+| **Connection override** | The `azoho` object in one connection's settings. |
+| **Environment** | Environment variables of the PHP process. |
+| **Manager module** | The aZoho module of the manager: connection fields and the permissions. |
+
+### Precedence and reloading
+
+- For an option that a connection may override: connection `azoho` override, then the package config, then the code
+  default. A connection override may be a dotted key (`"rate.per_day": 5000`) or a nested object.
+- Your `core/custom/config/cms/settings/aZoho.php` is merged over `config/aZoho.php` key by key at every depth.
+  Overriding `rate.per_minute` keeps the default `rate.per_day`. Do not edit `config/aZoho.php` itself.
+- Client credentials: a value stored on the connection wins over the environment variables.
+- Config files and environment variables are read when PHP starts. Restart queue workers and any other long-running
+  PHP process after you change them. If your site caches its configuration, clear that cache too.
+- A connection override is read from the connection store on each use. It needs no restart.
+- Options marked "not read yet" are declared for features that are not built. Changing them has no effect today.
+
+## Package config
+
+Set these in `core/custom/config/cms/settings/aZoho.php` as a nested array, for example
+`['rate' => ['per_day' => 5000]]`. "Override" says whether a connection may set the same key in its `azoho` object.
+
+### General
+
+| Key | Type, default | Override | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | bool, `true` | no | `false` registers no routes, no manager module and no OAuth callback. Console commands stay. |
+| `services` | list, `['books']` | no | Zoho services of a new connection. Not read yet: new connections get `books`. |
+| `connections` | list, `[]` | no | Connections declared in config; see [Declared connections](#declared-connections). |
+| `client.id_env` | string, `AZOHO_CLIENT_ID` | no | Name of the environment variable that holds the shared OAuth client id. |
+| `client.secret_env` | string, `AZOHO_CLIENT_SECRET` | no | Name of the environment variable that holds the shared OAuth client secret. |
+| `oauth.state_ttl_seconds` | int, `600` | no | How long an OAuth state stays valid. |
+| `oauth.use_pkce` | string, `auto` | no | `auto`, `on` or `off`. Not read yet. |
+
+Details: [Connecting Zoho Books](connecting.md).
+
+### HTTP, limits and logs
+
+| Key | Type, default | Override | Meaning |
+| --- | --- | --- | --- |
+| `http.timeout` | seconds, `30` | yes | Request timeout. The OAuth token calls use the package value only. |
+| `http.connect_timeout` | seconds, `10` | yes | Connection timeout. |
+| `rate.per_minute` | int, `80` | yes | Own request budget per Zoho organization and minute. |
+| `rate.per_day` | int, `1800` | yes | Own request budget per organization and day. Set it to your Zoho plan. |
+| `log.reads` | bool, `false` | yes | Log successful read requests. |
+| `log.payloads` | bool, `false` | no | Not read yet. |
+| `log.payload_ttl_days` | int, `7` | no | Not read yet. |
+
+Details: [Zoho API limits](rate-limits.md).
+
+### Contacts, country and items
+
+| Key | Type, default | Override | Meaning |
+| --- | --- | --- | --- |
+| `contacts.dedupe_by_email` | bool, `true` | yes | Find an existing Zoho contact by email. |
+| `contacts.on_ambiguous` | string, `park` | yes | Several matches: `park`, `create_new` or `oldest`. |
+| `contacts.per_currency` | bool, `true` | yes | One contact per customer and currency. |
+| `contacts.currency_suffix` | bool, `true` | yes | Add the currency to the contact name. |
+| `contacts.custom_field_evo_key` | string or null, `null` | yes | Zoho custom field API name that receives the EVO customer key. |
+| `contacts.tax_field_allowlist` | list | yes | Tax fields aZoho may write on a contact. |
+| `contacts.refresh_address_before_invoice` | bool, `true` | yes | Update the contact address before an invoice. |
+| `contacts.company_path` | string, `user_info.company` | no | Not read yet. |
+| `contacts.shipping_address_path` | string or null, `null` | no | Not read yet. |
+| `contacts.create_on_customer_event` | bool, `false` | no | Not read yet. |
+| `contacts.update_on_customer_event` | bool, `true` | no | Not read yet. |
+| `contacts.update_tax_fields` | bool, `false` | no | Not read yet. |
+| `country.fallback_strategy` | string, `fail` | yes | Unknown country: `fail`, `domain` or `lang`. |
+| `items.mode` | string, `match_or_create` | yes | `match_or_create`, `match_only` or `adhoc`. |
+| `items.missing_sku` | string, `adhoc` | yes | What to do with a line without a SKU. |
+| `items.product_type_default` | string, `goods` | yes | Type of a created Zoho item. |
+| `items.product_type_by_tax_class` | map, `[]` | yes | Item type per tax class. |
+| `items.income_account_id` | string or null, `null` | yes | Income account of a created item. |
+| `dedupe.custom_field_api_name` | string or null, `null` | no | Not read yet. |
+
+Details: [Contacts and items](contacts-and-items.md).
+
+### Taxes
+
+| Key | Type, default | Override | Meaning |
+| --- | --- | --- | --- |
+| `prices_include_tax` | bool, `true` | yes | Used when the tax mapping does not say. |
+| `tax.b2b_detection` | string, `never` | yes | `never`, `vat_present` or `vat_validated`. |
+| `tax.vat_validated_path` | string, `user_info.vat_validated` | yes | Customer field with the validated flag. |
+| `tax.eu_countries` | list of ISO codes | yes | Countries counted as EU. |
+| `tax.country_strategy` | string, `org_country` | yes | Which country decides the tax. |
+| `tax.country_strategy_by_class` | map, `[]` | yes | Country strategy per tax class. |
+| `tax.require_reason_for_zero` | bool, `true` | yes | A zero-tax decision needs a reason. |
+| `tax.line_data_mode` | string, `prefer` | yes | `prefer`, `verify` or `ignore` the tax data on order lines. |
+| `tax.trust_source_inclusive` | bool, `false` | yes | Trust the order's own tax-inclusive flag. |
+| `tax.vies.enabled` | bool, `false` | no | Not read yet. |
+| `tax.vies.on_unavailable` | string, `defer` | no | Not read yet. |
+| `readiness.countries` | `auto` or list | yes | Countries the readiness check covers. |
+| `readiness.currencies` | `auto` or list | no | Not read yet. |
+
+Details: [Taxes](taxes.md), [Mappings](mappings.md).
+
+### Not read yet
+
+These options belong to features that are not built: invoices, payments, refunds, polling and webhooks. They have
+defaults in `config/aZoho.php` and no effect today.
+
+| Key | Default |
+| --- | --- |
+| `invoice.trigger` | `on_payment` |
+| `invoice.shipment_statuses` | `[6]` |
+| `invoice.completion_statuses` | `[8]` |
+| `invoice.mark_sent` | `true` |
+| `invoice.send_email` | `false` |
+| `invoice.create_as_draft_only` | `false` |
+| `invoice.numbering` | `zoho_auto` |
+| `invoice.number_template` | `{reference}` |
+| `invoice.reference_template` | `{reference}` |
+| `invoice.date_source` | `order_date` |
+| `invoice.payment_terms_days` | `14` |
+| `invoice.notes` | `[]` |
+| `invoice.terms` | `[]` |
+| `invoice.default_lang` | `en` |
+| `invoice.line_description_template` | empty |
+| `invoice.custom_fields` | `[]` |
+| `shipping.mode` | `line` |
+| `shipping.line_name` | `[]` |
+| `rounding.tolerance_per_line` | `0.01` |
+| `rounding.tolerance_max` | `0.05` |
+| `rounding.label` | `[]` |
+| `cost_mismatch.policy` | `fail` |
+| `fx.source` | `zoho` |
+| `fx.fixed_rates` | `[]` |
+| `fx.payment_rate_source` | `invoice` |
+| `deposit.mode` | `partial_payment` |
+| `deposit.line_name` | `[]` |
+| `deposit.retainer_on_order` | `false` |
+| `payments.description_template` | `{provider} {provider_ref} / order {reference}` |
+| `payments.allow_default_account` | `false` |
+| `payments.default_account_id` | `null` |
+| `payments.on_overpayment` | `record_excess` |
+| `payments.defer_interval_minutes` | `15` |
+| `payments.defer_max_days` | `60` |
+| `payments.finalize_draft_on_payment` | `true` |
+| `fees.mode` | `none` |
+| `refund.partial_mode` | `manual` |
+| `cancel.draft` | `void` |
+| `cancel.unpaid` | `void` |
+| `cancel.fallback_credit_note` | `false` |
+| `policy.update_draft` | `true` |
+| `poll.interval_minutes` | `15` |
+| `poll.overlap_seconds` | `300` |
+| `poll.max_pages` | `25` |
+| `poll.adopt_by_reference` | `false` |
+| `reconcile.stale_days` | `7` |
+| `backfill.batch` | `200` |
+| `webhooks.enabled` | `false` |
+| `mcp.enabled` | `true` |
+
+## Environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AZOHO_CLIENT_ID` | none | Shared OAuth client id for all connections. The name can be changed with `client.id_env`. |
+| `AZOHO_CLIENT_SECRET` | none | Shared OAuth client secret. The name can be changed with `client.secret_env`. |
+
+aZoho reads them when it needs them and never copies them. A client id and secret stored on the connection win.
+Details: [Connecting Zoho Books](connecting.md).
+
+Test and demo only, read by the HTTP fake of Zoho (`FakeHttpServer`); see [Development and testing](development.md):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AZOHO_FAKE_STATE` | none | State file of the fake. |
+| `AZOHO_FAKE_DC` | `eu` | Data centre the fake answers for. |
+| `AZOHO_FAKE_PUBLIC_URL` | none | Public URL the fake reports. |
+
+## Connection fields
+
+Set in the aZoho manager module (JSON endpoints until the screens arrive) and, for the Zoho kind, also in aFina's
+connection screen. Needs the `azoho_manage` permission. Details: [Connecting Zoho Books](connecting.md),
+[Environments and routing](routing.md).
+
+| Field | Meaning |
+| --- | --- |
+| `key` | Stable id: lower-case letters, digits, `-` and `_`, up to 64 characters. |
+| `label` | Name shown in the screens. |
+| `data_centre` | One of `us`, `eu`, `in`, `au`, `jp`, `ca`, `sa`, `uk`, `ae`, `cn`. |
+| `environment` | `live` (default) or `test`. |
+| `client_type` | `server` or `self`. |
+| `client_id`, `client_secret` | OAuth client, stored encrypted. Without them the environment variables are used. |
+| `organization_id` | Chosen after the OAuth grant. |
+| `export_enabled` | Whether the connection takes exports. |
+| `azoho` | Per-connection overrides of the package options marked "yes" above. |
+
+### Declared connections
+
+Entries of the `connections` key may set `key`, `label`, `data_centre`, `environment`, `organization_id`,
+`services`, `azoho` and `mappings_file`, never secrets. `php artisan azoho:connections:sync` creates them. It does
+not overwrite settings changed in the UI unless you pass `--force`. Details: [Connecting Zoho Books](connecting.md),
+[Mappings](mappings.md).
+
+## Permissions
+
+Granted to the Administrator role by the migration. Assign them to other roles in the manager.
+
+| Permission | Allows |
+| --- | --- |
+| `azoho_view` | Read screens, order status, log and failures; enqueue a poll. |
+| `azoho_manage` | Everything else: connect, disconnect, mappings, exports, retries. |

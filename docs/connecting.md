@@ -2,6 +2,8 @@
 
 ## Connecting Zoho Books
 
+All options are listed in the [Configuration reference](configuration.md).
+
 A connection is one Zoho Books organization. It lives in the aFina kernel's connection store: settings in plain
 JSON, the OAuth client and tokens encrypted. Everything below needs the `azoho_manage` permission (Administrator
 role by default). Until the manager screens arrive, the steps are JSON endpoints of the aZoho manager module

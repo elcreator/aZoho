@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- `enabled` reads `AZOHO_ENABLED`; when off, the package registers nothing in the core (also the Zoho connection kind and console commands).
 - README shortened; the manuals moved to `docs/` pages.
 - New `docs/configuration.md`: every option of the package, where it is set and its default.
 

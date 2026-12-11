@@ -117,10 +117,11 @@ it('lists the 27 EU members for the VAT classifier', function () {
         ->not->toContain('GB', 'CH', 'NO');
 });
 
-it('holds only environment variable names, never secrets or env() reads', function () {
+it('holds only environment variable names and the one enabled switch, never secrets', function () {
     $source = (string) file_get_contents(azohoPath('config/aZoho.php'));
 
-    expect($source)->not->toContain('env(')
+    expect(substr_count($source, 'env('))->toBe(1)
+        ->and($source)->toContain("env('AZOHO_ENABLED', true)")
         ->and($source)->not->toContain('getenv(')
         ->and(azohoConfig()['client'])->toBe(['id_env' => 'AZOHO_CLIENT_ID', 'secret_env' => 'AZOHO_CLIENT_SECRET']);
 });

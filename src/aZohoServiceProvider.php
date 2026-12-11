@@ -60,10 +60,6 @@ class aZohoServiceProvider extends ServiceProvider
 
         $this->app->bindIf(ThrottleStore::class, static fn ($app) => new KernelThrottleStore($app->make(ConnectionRepository::class)));
         $this->app->singleton(ZohoConnections::class, static fn ($app) => new ZohoConnections($app->make(ConnectionRepository::class)));
-        // The Zoho kind in aFina's connection screen, commands and agent tools (aFina K36).
-        $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
-            new ZohoConnectionSource($app->make(ConnectionRepository::class), static fn () => $app->make(ZohoClientFactory::class)),
-        ));
         $this->app->singleton(ZohoClientFactory::class, static fn ($app) => new ZohoClientFactory(
             $app->make(ConnectionRepository::class),
             $app->make(Factory::class),
@@ -72,6 +68,12 @@ class aZohoServiceProvider extends ServiceProvider
             null,
             $app->bound('log') ? $app->make('log') : null,
         ));
+        // The Zoho kind in aFina's connection screen, commands and agent tools (aFina K36).
+        if (self::enabled($this->app)) {
+            $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
+                new ZohoConnectionSource($app->make(ConnectionRepository::class), static fn () => $app->make(ZohoClientFactory::class)),
+            ));
+        }
         $this->app->singleton(OAuthStates::class, static fn () => new OAuthStates());
         $this->app->singleton(SiteUrls::class, static fn () => new SiteUrls());
         $this->app->singleton(ManagerAccess::class, static fn () => new ManagerAccess());
@@ -130,11 +132,13 @@ class aZohoServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class]);
 
-        if (!$this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+        // The package holds no data-subject data, so nothing is registered while it is off.
+        if (!self::enabled($this->app)) {
             return;
         }
+
+        $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class]);
 
         if ($this->app->bound('events')) {
             $this->app->make('events')->listen(SoftEvents::COLLECT_BYPASS, new EdgeBypass());
@@ -178,6 +182,11 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         return $defaults;
+    }
+
+    private static function enabled($app): bool
+    {
+        return (bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true);
     }
 
     /** @return array<string, mixed> `cms.settings.aZoho` */

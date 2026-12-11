@@ -54,6 +54,16 @@ Administrator role.
 Until the manager screens arrive these are JSON endpoints of the aZoho manager module; every step is described in
 [Connecting Zoho Books](docs/connecting.md).
 
+## Turning the package off
+
+Set `AZOHO_ENABLED=false` (config key `enabled`). The package then registers nothing in the core: no routes,
+manager module, OAuth callback, Zoho connection kind or console commands. Migrations, config and lang stay.
+The package keeps no data-subject listeners, because it stores no personal data of its own.
+
+Events published while the package is off are not queued for it and do not arrive after it is turned on again.
+To pause temporarily, pause the package consumer in Manager (Deliveries) or disable the connection with
+`afina:connection:disable`: the queue keeps filling. For a staging copy of a site, use `AZOHO_ENABLED=false`.
+
 ## Documentation
 
 - [Configuration reference](docs/configuration.md)

@@ -37,7 +37,7 @@ Set these in `core/custom/config/cms/settings/aZoho.php` as a nested array, for 
 
 | Key | Type, default | Override | Meaning |
 | --- | --- | --- | --- |
-| `enabled` | bool, `true` | no | `false` registers no routes, no manager module and no OAuth callback. Console commands stay. |
+| `enabled` | bool, `true` (`AZOHO_ENABLED`) | no | `false` registers nothing in the core: no routes, manager module, OAuth callback, Zoho connection kind or console commands. Migrations, config and lang stay. |
 | `services` | list, `['books']` | no | Zoho services of a new connection. Not read yet: new connections get `books`. |
 | `connections` | list, `[]` | no | Connections declared in config; see [Declared connections](#declared-connections). |
 | `client.id_env` | string, `AZOHO_CLIENT_ID` | no | Name of the environment variable that holds the shared OAuth client id. |

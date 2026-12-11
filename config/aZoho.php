@@ -11,7 +11,8 @@
  * store or the environment variables named under `client`.
  */
 return [
-    'enabled' => true,
+    // false registers nothing in the core; AZOHO_ENABLED=false turns the package off.
+    'enabled' => (bool) env('AZOHO_ENABLED', true),
 
     // Default Zoho services for a new connection.
     'services' => ['books'],

@@ -108,3 +108,24 @@ it('lints every PHP file of the package on this PHP version', function () {
 
     expect($failed)->toBe([]);
 });
+
+it('registers nothing in the core while the package is off', function () {
+    $this->app->instance('events', new Illuminate\Events\Dispatcher($this->app));
+    $this->app->singleton(Elcreator\aFina\Connections\ConnectionSources::class);
+    $this->app['config']->set('cms.settings.aZoho', ['enabled' => false]);
+    $provider = new aZohoServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+
+    expect($this->app->make(Elcreator\aFina\Connections\ConnectionSources::class)->schemas())->toBe([])
+        ->and($this->app->make('events')->hasListeners(Elcreator\aZoho\Support\SoftEvents::COLLECT_BYPASS))->toBeFalse();
+});
+
+it('reads the enabled flag from AZOHO_ENABLED', function () {
+    putenv('AZOHO_ENABLED=false');
+    $off = azohoConfig()['enabled'];
+    putenv('AZOHO_ENABLED');
+
+    expect($off)->toBeFalse()
+        ->and(azohoConfig()['enabled'])->toBeTrue();
+});

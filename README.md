@@ -61,8 +61,7 @@ manager module, OAuth callback, Zoho connection kind or console commands. Migrat
 The package keeps no data-subject listeners, because it stores no personal data of its own.
 
 Events published while the package is off are not queued for it and do not arrive after it is turned on again.
-To pause temporarily, pause the package consumer in Manager (Deliveries) or disable the connection with
-`afina:connection:disable`: the queue keeps filling. For a staging copy of a site, use `AZOHO_ENABLED=false`.
+To pause temporarily, pause the package consumer in Manager (Deliveries): the queue keeps filling. For a staging copy of a site, use `AZOHO_ENABLED=false`.
 
 ## Documentation
 

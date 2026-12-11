@@ -32,3 +32,5 @@ too.
 
 Request logs carry the method, path, status, duration, organization id and a request id: never the query string,
 the body or a token. Successful reads are logged only with `log.reads = true`.
+
+All options are listed in the [Configuration reference](configuration.md).

@@ -208,8 +208,7 @@ return [
     ],
 
     'mcp' => [
-        // false registers nothing in the core; AZOHO_ENABLED=false turns the package off.
-    'enabled' => (bool) env('AZOHO_ENABLED', true),
+        'enabled' => true,
     ],
 
     // Config-declared connections keyed by their stable key; never secrets.

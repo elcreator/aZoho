@@ -7,6 +7,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- aFina's connection screen, CLI and MCP tools refuse a Zoho account key out of form (1 to 64 lower-case letters,
+  digits, `-` or `_`, starting with a letter or digit) before saving, and the form says so: aZoho declares the form as
+  the schema's account pattern. It needs an aFina with account patterns; with an older one the connection is saved
+  and its check reports the key as an error, as before.
+
 - The manager menu icon is the Tabler `file-invoice` when the installed blade-tabler-icons has it (then `receipt`,
   then Font Awesome): Evolution 3.6 no longer loads Font Awesome, so the old icon showed blank there.
 - `enabled` reads `AZOHO_ENABLED`; when off, the package registers nothing in the core (also the Zoho connection kind and console commands).

@@ -50,7 +50,20 @@ final class ZohoConnectionSource implements ConnectionSource
                 label: 'aZoho::global.field_data_centre', help: 'aZoho::global.field_data_centre_help'),
             new ConnectionField('client_id', secret: true, label: 'aZoho::global.field_client_id', help: 'aZoho::global.field_client_help'),
             new ConnectionField('client_secret', secret: true, label: 'aZoho::global.field_client_secret', help: 'aZoho::global.field_client_help'),
-        ], 'aZoho::global.connection_zoho')];
+        ], 'aZoho::global.connection_zoho', ...self::accountForm())];
+    }
+
+    /**
+     * The key form for aFina to check on every create; an aFina without account patterns takes none, and check()
+     * still reports a key out of form there.
+     *
+     * @return array<string, string>
+     */
+    private static function accountForm(): array
+    {
+        return property_exists(ConnectionSchema::class, 'accountPattern')
+            ? ['accountPattern' => ZohoConnections::ACCOUNT_PATTERN, 'accountHelp' => 'aZoho::global.field_account_help']
+            : [];
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck

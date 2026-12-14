@@ -37,7 +37,10 @@ final class ZohoConnections
     public const ENVIRONMENTS = ['live', 'test'];
     public const CLIENT_TYPES = ['server', 'self'];
 
-    public const KEY = '~^[a-z0-9][a-z0-9_-]{0,63}$~';
+    /** The connection key, as aFina's account pattern (ConnectionField::pattern(): also read by the browser, so `-` is escaped). */
+    public const ACCOUNT_PATTERN = '[a-z0-9][a-z0-9_\-]{0,63}';
+
+    public const KEY = '~^' . self::ACCOUNT_PATTERN . '$~D';
 
     /** Settings a config declaration may set (§28.2); never secrets. */
     private const DECLARED = ['label', 'data_centre', 'services', 'organization_id', 'azoho'];

@@ -70,6 +70,7 @@ return [
 
     // Fields of the Zoho connection kind in the aFina connection screen.
     'connection_zoho' => 'Zoho Books',
+    'field_account_help' => 'The connection key: 1 to 64 lower-case letters, digits, dashes or underscores, starting with a letter or digit (books-eu).',
     'field_label' => 'Label',
     'field_label_help' => 'A name for this Zoho organization in the manager.',
     'field_data_centre' => 'Data centre',

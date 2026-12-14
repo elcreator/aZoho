@@ -12,6 +12,7 @@ use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aZoho\aZohoServiceProvider;
+use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Config\Repository;
@@ -52,7 +53,26 @@ it('declares the Zoho kind to the kernel from the service provider', function ()
             ['client_id', 'string', false, true],
             ['client_secret', 'string', false, true],
         ])
-        ->and($schema->field('data_centre')->options)->toContain('eu', 'us', 'ca', 'cn');
+        ->and($schema->field('data_centre')->options)->toContain('eu', 'us', 'ca', 'cn')
+        ->and([$schema->accountPattern, $schema->accountHelp])->toBe([ZohoConnections::ACCOUNT_PATTERN, 'aZoho::global.field_account_help']);
+});
+
+it('has the kernel refuse a connection key aZoho would reject, from any screen, before anything is stored', function () {
+    $refused = [];
+    $before = DB::table('afina_connections')->count();
+
+    foreach (['Zoho Books', 'Shop', '', '-shop', str_repeat('a', 65)] as $key) {
+        try {
+            ($this->kernelCreate)($key);
+        } catch (ConnectionRefused $e) {
+            $refused[] = [$e->reason, $e->field];
+        }
+    }
+
+    expect($refused)->toBe(array_fill(0, 5, [ConnectionRefused::INVALID, 'account']))
+        ->and(DB::table('afina_connections')->count())->toBe($before)
+        ->and(($this->kernelCreate)('20109039383')->connection->status())->toBe('pending_auth')
+        ->and(preg_match(ZohoConnections::KEY, "shop\n"))->toBe(0);
 });
 
 it('creates a Zoho connection through the kernel ConnectionManager that aZoho then connects', function () {

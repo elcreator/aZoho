@@ -19,7 +19,8 @@ all connections. A value stored on the connection wins.
 Add `environment` (`live`, the default, or `test`) for a connection that takes test orders only.
 
 aZoho also declares the Zoho kind to the aFina kernel, so a Zoho connection can be created and edited from aFina's
-connection screen, CLI and MCP tools as well: label, data centre and the OAuth client. Connecting the account (step 2)
+connection screen, CLI and MCP tools as well: account (the connection key, in the same form as `key` above; aFina
+refuses any other), label, data centre and the OAuth client. Connecting the account (step 2)
 and choosing the organization (step 3) always happen in aZoho. aFina's "test" button reports `pending_auth` until
 the account is connected, and `active` only after a successful read from Zoho (before step 3 it adds "Choose the
 Zoho organization"). It never lifts `needs_reauth`, and it leaves a paused or disabled connection alone. Saving the form in aFina

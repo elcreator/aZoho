@@ -129,3 +129,49 @@ it('reads the enabled flag from AZOHO_ENABLED', function () {
     expect($off)->toBeFalse()
         ->and(azohoConfig()['enabled'])->toBeTrue();
 });
+
+it('picks the menu icon the installed Tabler set has, else Font Awesome', function (array $svgs, string $icon) {
+    $dir = sys_get_temp_dir() . '/azoho-tabler-' . bin2hex(random_bytes(4));
+    mkdir($dir);
+    foreach ($svgs as $svg) {
+        file_put_contents($dir . '/' . $svg . '.svg', '<svg/>');
+    }
+    $provider = new class(new Illuminate\Container\Container(), $dir) extends aZohoServiceProvider {
+        public function __construct($app, private string $dir)
+        {
+            parent::__construct($app);
+        }
+
+        public function icon(): string
+        {
+            return $this->moduleIcon();
+        }
+
+        protected function tablerSvgDir(): ?string
+        {
+            return $this->dir;
+        }
+    };
+
+    try {
+        expect($provider->icon())->toBe($icon);
+    } finally {
+        array_map('unlink', glob($dir . '/*.svg') ?: []);
+        rmdir($dir);
+    }
+})->with([
+    'current Tabler set' => [['file-invoice', 'receipt'], 'tabler-file-invoice'],
+    'older Tabler set' => [['receipt'], 'tabler-receipt'],
+    'no Tabler SVG' => [[], 'fa fa-file-invoice-dollar'],
+]);
+
+it('prefers a Tabler icon the installed set has', function () {
+    $package = 'secondnetwork/blade-tabler-icons';
+    if (!class_exists(Composer\InstalledVersions::class) || !Composer\InstalledVersions::isInstalled($package)) {
+        $this->markTestSkipped('blade-tabler-icons is not installed.');
+    }
+
+    $svg = Composer\InstalledVersions::getInstallPath($package) . '/resources/svg/' . substr(aZohoServiceProvider::MODULE_ICONS[0], 7) . '.svg';
+
+    expect(is_file($svg))->toBeTrue();
+});

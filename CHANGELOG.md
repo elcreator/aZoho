@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- The manager menu icon is the Tabler `file-invoice` when the installed blade-tabler-icons has it (then `receipt`,
+  then Font Awesome): Evolution 3.6 no longer loads Font Awesome, so the old icon showed blank there.
 - `enabled` reads `AZOHO_ENABLED`; when off, the package registers nothing in the core (also the Zoho connection kind and console commands).
 - README shortened; the manuals moved to `docs/` pages.
 - New `docs/configuration.md`: every option of the package, where it is set and its default.

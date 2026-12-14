@@ -129,6 +129,32 @@ it('redirects the callback to the fixed module page with the outcome only', func
         ->and($replay->getTargetUrl())->toBe($module . '?oauth=error&code=azoho.oauth.state_consumed');
 });
 
+it('reaches the module page from Zoho without Zoho\'s Referer, which the manager would block', function () {
+    $connection = azohoPendingConnection();
+    $controller = new OAuthCallbackController($this->services['oauth'], new ManagerAccess(fn () => 0), Container::getInstance()->make(Elcreator\aZoho\Support\SiteUrls::class));
+    $module = 'https://shop.example.test/manager/modules/' . md5('aZoho');
+    $fromZoho = function (array $headers) use ($connection, $controller) {
+        $request = Request::create('/azoho/oauth/callback', 'GET', azohoConsent($this->http, $this->services['oauth']->start($connection->id(), 7)));
+        $request->headers->add($headers);
+
+        return $controller($request);
+    };
+
+    $fetchMeta = $fromZoho(['Sec-Fetch-Site' => 'cross-site']);
+    $refererOnly = $fromZoho(['Referer' => 'https://accounts.zoho.eu/']);
+    $sameSite = $fromZoho(['Sec-Fetch-Site' => 'same-origin', 'Referer' => 'https://accounts.zoho.eu/']);
+    $html = (string) $fetchMeta->getContent();
+    $target = $module . '?oauth=ok#connection/' . $connection->id();
+
+    expect([$fetchMeta->getStatusCode(), $refererOnly->getStatusCode(), $sameSite->getStatusCode()])->toBe([200, 200, 302])
+        ->and($fetchMeta->headers->has('Location'))->toBeFalse()
+        ->and($fetchMeta->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($html)->toContain('<meta name="referrer" content="no-referrer">')
+        ->toContain('content="0;url=' . htmlspecialchars($target, ENT_QUOTES) . '"')
+        ->toContain('location.replace(' . json_encode($target, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ')')
+        ->toContain('rel="noreferrer"');
+});
+
 it('registers the public callback and the manager routes', function () {
     $app = Container::getInstance();
     $router = new Router(new Dispatcher($app), $app);

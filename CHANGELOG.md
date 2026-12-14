@@ -5,6 +5,13 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Back from Zoho's consent screen, the manager answered "Request blocked: the browser did not confirm it came from
+  this site" instead of the aZoho page with the outcome: the redirect kept Zoho's Referer, and a `Referrer-Policy`
+  header on it loses to one the web server adds. A callback reached from another site now answers with a page that
+  carries no referrer and navigates on to the same URL.
+
 ### Changed
 
 - aFina's connection screen, CLI and MCP tools refuse a Zoho account key out of form (1 to 64 lower-case letters,

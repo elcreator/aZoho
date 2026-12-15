@@ -11,6 +11,8 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Added
 
+- **Export orders as invoices** (`export_enabled`) on aFina's connection form and in `afina:connection:update`. It could
+  only be set in the config before.
 - Invoice export: an order becomes one Zoho invoice on payment, on order or with `azoho:invoice:export {order}`
   (`azoho.trigger`, `invoice.trigger`), with shipping as a line, a check of the totals before and after the create, Zoho's
   or the shop's numbers, Zoho's or fixed exchange rates, and texts by language. A lost answer is looked up in Zoho, so

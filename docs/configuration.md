@@ -204,7 +204,7 @@ connection screen. Needs the `azoho_manage` permission. Details: [Connecting Zoh
 | `client_type` | `server` or `self`. |
 | `client_id`, `client_secret` | OAuth client, stored encrypted. Without them the environment variables are used. |
 | `organization_id` | Chosen after the OAuth grant. |
-| `export_enabled` | Whether the connection takes exports. |
+| `export_enabled` | Whether the connection takes exports; off for a new one. On aFina's connection form: **Export orders as invoices**. |
 | `azoho` | Per-connection overrides of the package options marked "yes" above. |
 
 ### Declared connections

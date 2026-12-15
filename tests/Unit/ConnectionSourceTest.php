@@ -10,9 +10,11 @@ use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aZoho\aZohoServiceProvider;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Config\Repository;
@@ -51,6 +53,7 @@ it('declares the Zoho kind to the kernel from the service provider', function ()
             ['label', 'string', false, false],
             ['data_centre', 'enum', true, false],
             ...(azohoOrganizationField() ? [['organization_id', 'string', false, false]] : []),
+            ['export_enabled', 'bool', false, false],
             ['client_id', 'string', false, true],
             ['client_secret', 'string', false, true],
         ])
@@ -110,6 +113,27 @@ it('keeps what OAuth recorded when the kernel saves the form', function () {
         ->and($after->config()['org_snapshot'])->toBe($before->config()['org_snapshot'])
         ->and(azohoConnections()->credentials($id))->toHaveKey('refresh_token')
         ->and($after->status())->toBe('active');
+});
+
+it('switches the invoice export on and off from the aFina form', function () {
+    $id = ($this->kernelCreate)()->connection->id();
+    ($this->connect)($id);
+    $consumers = function () use ($id): array {
+        $delivery = static fn () => throw new LogicException('not delivered here');
+
+        return (new Consumers($delivery))->register(new SubscriptionRegistry(), new Repository(), [azohoConnections()->get($id)]);
+    };
+    $save = fn (mixed $on) => $this->manager->update($id, azohoConnections()->get($id)->configRevision(),
+        ['label' => 'Made in aFina', 'data_centre' => 'eu', 'export_enabled' => $on] + (azohoOrganizationField() ? ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] : []));
+    $seen = [$consumers()];
+
+    foreach (['1', '0'] as $on) {
+        $save($on);
+        $seen[] = $consumers();
+    }
+
+    expect(array_map('count', $seen))->toBe([0, 2, 0])
+        ->and(azohoConnections()->get($id)->config()['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID);
 });
 
 it('never reports a connection active without a read, and never lifts needs_reauth', function () {

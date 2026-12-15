@@ -25,8 +25,8 @@ use Elcreator\aZoho\OAuth\ZohoGrant;
  * created, changed, tested and deleted from aFina's manager screen, its `afina:connection:*`
  * commands and its agent tools, next to aZoho's own screen.
  *
- * Declared fields are what an owner types: label, data centre and the optional OAuth client
- * (secret, encrypted). Everything OAuth and the organization choice record (tokens,
+ * Declared fields are what an owner sets: label, data centre, whether orders are exported and the
+ * optional OAuth client (secret, encrypted). Everything OAuth and the organization choice record (tokens,
  * organization, snapshot, `api_domain`) stays undeclared, so the kernel keeps it on every save.
  * OAuth runs in aZoho, and also through aFina's Connect where {@see ZohoOAuthConnectionSource} is used.
  *
@@ -81,6 +81,7 @@ class ZohoConnectionSource implements ConnectionSource
             new ConnectionField('data_centre', 'enum', true, options: array_map(static fn (DataCentre $dc) => $dc->value, DataCentre::cases()),
                 label: 'aZoho::global.field_data_centre', help: 'aZoho::global.field_data_centre_help'),
             ...$this->organizationFields(),
+            new ConnectionField('export_enabled', 'bool', label: 'aZoho::global.field_export_enabled', help: 'aZoho::global.field_export_enabled_help'),
             new ConnectionField('client_id', secret: true, label: 'aZoho::global.field_client_id', help: 'aZoho::global.field_client_help'),
             new ConnectionField('client_secret', secret: true, label: 'aZoho::global.field_client_secret', help: 'aZoho::global.field_client_help'),
         ], 'aZoho::global.connection_zoho', ...self::accountForm())];

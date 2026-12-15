@@ -95,6 +95,8 @@ return [
     'oauth_grant_organization' => 'This Zoho account cannot use the organization this connection uses. Sign in with an account that can, or disconnect first. Nothing was changed.',
     'field_organization' => 'Organization',
     'field_organization_help' => 'The Zoho organization of the connected account. Connect the account first, then choose it from the list. It cannot be changed once the connection has Zoho documents.',
+    'field_export_enabled' => 'Export orders as invoices',
+    'field_export_enabled_help' => 'Creates a Zoho Books invoice for each order, when the order is paid unless you mapped another trigger. Map your currencies and taxes first. Orders placed while this is off are not exported later.',
     'field_client_id' => 'OAuth client id',
     'field_client_secret' => 'OAuth client secret',
     'field_client_help' => 'From the Zoho API Console. Leave empty to use AZOHO_CLIENT_ID and AZOHO_CLIENT_SECRET from the environment.',

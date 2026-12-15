@@ -9,7 +9,8 @@ happens, keeps its Zoho id in aFina, marks it as sent and records it with the or
 
 ## Before the first invoice
 
-1. Connect the organization and set `export_enabled` on the connection. Without it the connection has no consumers,
+1. Connect the organization and switch on **Export orders as invoices** on the connection's form in aFina, or run
+   `php artisan afina:connection:update <connection> --config=export_enabled=true`. Without it the connection has no consumers,
    and what happens meanwhile is not exported later by itself.
 2. Map every currency you sell in (`azoho.currency`) and the taxes your accountant approved (`azoho.tax`). See
    [Mappings](mappings.md) and [Taxes](taxes.md).

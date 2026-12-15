@@ -230,3 +230,11 @@ it('keeps shipping a line when its tax is an exemption the charge field cannot h
     expect($payload)->not->toHaveKey('shipping_charge')
         ->and($payload['line_items'][1])->toMatchArray(['rate' => 23.0, 'tax_exemption_id' => '555']);
 });
+
+it('notes why an adjustment line is exempt', function () {
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|adjustment', ['tax_exemption_id' => '555', 'exemption_reason' => 'Outside the scope of VAT'], $this->connection->id());
+    $payload = ($this->build)(azohoSimpleOrder(['total' => ($this->eur)(11000)]), ['cost_mismatch' => ['policy' => 'adjustment_line']])->payload;
+
+    expect($payload['line_items'][2]['tax_exemption_id'])->toBe('555')
+        ->and($payload['notes'])->toContain('Outside the scope of VAT');
+});

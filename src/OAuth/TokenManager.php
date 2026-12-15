@@ -18,8 +18,9 @@ use Psr\Log\NullLogger;
  * The access token of one connection (§6.5), shared by every process of the site.
  *
  * - A token this instance holds is used while it is valid for more than 120 s, the connection
- *   is still usable and its credentials are the revision the token came from (one unlocked
- *   read per call: another process may have disabled, disconnected or reconnected it).
+ *   is still usable, its credentials are the revision the token came from and it is still the
+ *   stored access token (two reads per call: another process may have disabled, disconnected,
+ *   refreshed or reconnected it; aFina's OAuth writer leaves the revision as it is).
  * - Otherwise, under the kernel connection lock (KR-2): the credentials are read again, and a
  *   token another process stored meanwhile is used; only if there is none is the refresh token
  *   spent. The new token is stored in aFina's OAuth layout ({@see ZohoGrant}), which adopts a grant of
@@ -71,7 +72,8 @@ final class TokenManager implements AccessTokenProvider
         if (!$forceRefresh && $this->token !== null && $this->fresh($this->expiresAt)) {
             $current = $this->connections->get($this->connectionId);
 
-            if (in_array($current->status(), self::USABLE, true) && $current->credentialsRevision() === $this->revision) {
+            if (in_array($current->status(), self::USABLE, true) && $current->credentialsRevision() === $this->revision
+                && hash_equals((string) ($this->connections->credentials($this->connectionId)[ZohoGrant::ACCESS_TOKEN] ?? ''), $this->token)) {
                 return $this->token;
             }
         }

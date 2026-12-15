@@ -140,6 +140,27 @@ it('drops a held token when another process replaced the credentials', function 
         ->and($this->fake->calls())->toBe([]);
 });
 
+it('drops a held token once another worker refreshed it or aFina stored a new grant, though the revision stays', function () {
+    $first = ($this->manager)();
+    $second = ($this->manager)();
+    $held = $first->accessToken();
+    $revision = azohoConnections()->get($this->id)->credentialsRevision();
+
+    // Zoho refused the held token to the second worker, which refreshed it.
+    $second->accessToken();
+    $refreshed = $second->accessToken(true);
+    $afterRefresh = $first->accessToken();
+
+    // A reconnect through aFina's Connect, which writes the grant without raising the revision.
+    azohoConnections()->replaceOAuthCredentials($this->id, ['access_token' => 'reconnected-token']);
+
+    expect($refreshed)->not->toBe($held)
+        ->and($afterRefresh)->toBe($refreshed)
+        ->and($first->accessToken())->toBe('reconnected-token')
+        ->and(azohoConnections()->get($this->id)->credentialsRevision())->toBe($revision)
+        ->and(($this->refreshes)())->toBe(1);
+});
+
 it('treats the refresh rate limit, a server error and an unreadable answer as transient', function (callable $arrange, string $code) {
     $arrange($this);
     $this->fake->advance(3601);

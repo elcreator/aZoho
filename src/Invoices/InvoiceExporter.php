@@ -123,9 +123,9 @@ final class InvoiceExporter
 
         if (!(bool) $row->finalized && (bool) $this->setting($connection, 'policy.update_draft', true)) {
             // The accountant may have finalized or deleted it since aZoho last looked.
-            $status = $this->read($connection, $reference->externalId)['status'] ?? InvoiceDocuments::DELETED;
+            $current = $this->read($connection, $reference->externalId);
 
-            if ($status === InvoiceDocuments::DRAFT) {
+            if ($current !== null && $current['status'] === InvoiceDocuments::DRAFT) {
                 $revised = $this->revise($order, $connection, $reference);
 
                 if ($revised !== null) {
@@ -133,8 +133,11 @@ final class InvoiceExporter
                 }
 
                 $row = $this->documents->find($connection, $reference->externalId);
+            } elseif ($current === null) {
+                $this->documents->status($row, InvoiceDocuments::DELETED);
             } else {
-                $this->documents->status($row, $status);
+                $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, $total, $this->tolerance($order, $connection));
+                $this->documents->register($connection, $order, $reference, $row);
             }
         }
 
@@ -467,8 +470,9 @@ final class InvoiceExporter
         $data = $order->toArray();
 
         return hash('sha256', json_encode([
-            array_intersect_key($data, array_flip(['reference', 'currency', 'total', 'totals', 'lines', 'customer_id', 'guest_identity', 'customer', 'billing_address', 'delivery_required', 'shipping_method'])),
+            array_intersect_key($data, array_flip(['reference', 'currency', 'total', 'totals', 'lines', 'customer_id', 'guest_identity', 'customer', 'contact', 'billing_address', 'delivery_required', 'shipping_method', 'lang', 'domain'])),
             $order->shipping['cost'] ?? null,
+            $order->shipping['country'] ?? $order->shipping['recipient_country'] ?? null,
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
 

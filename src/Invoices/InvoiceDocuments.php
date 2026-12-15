@@ -11,9 +11,11 @@ use Elcreator\aFina\Documents\DocumentChange;
 use Elcreator\aFina\Documents\DocumentConflictException;
 use Elcreator\aFina\Documents\DocumentDates;
 use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\EventPublisher;
@@ -49,6 +51,7 @@ final class InvoiceDocuments
 
     public const DRAFT = 'draft';
     public const DELETED = 'deleted_remote';
+    public const VOID = 'void';
 
     /** `drift_note` of an order changed after its invoice could not follow any more. */
     public const ORDER_CHANGED = 'order_changed';
@@ -141,11 +144,21 @@ final class InvoiceDocuments
 
     /**
      * The invoice in aFina's document registry: a draft until Zoho finalized it, then issued with
-     * frozen content. A later edit in Zoho does not rewrite the issued record.
+     * frozen content. A later edit in Zoho does not rewrite the issued record; a void cancels it.
      */
     public function register(Connection $connection, OrderSnapshot $order, ExternalReference $reference, object $row): void
     {
-        if ($this->registry === null || in_array($row->status, ['void', self::DELETED], true)) {
+        if ($this->registry === null || $row->status === self::DELETED) {
+            return;
+        }
+
+        if ($row->status === self::VOID) {
+            $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $row->zoho_id);
+
+            if ($document !== null && $document->status() !== DocumentStatus::CANCELLED) {
+                $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: 'void', source: ZohoConnections::PROVIDER));
+            }
+
             return;
         }
 

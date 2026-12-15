@@ -516,11 +516,11 @@ function azohoOrderEvent(string $type = 'OrderUpdated', string $orderId = '813',
 }
 
 /** What an event does to the invoices of a connection, over {@see azohoInvoices()}. */
-function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Delivery\InvoiceDelivery
+function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($services, $shop, $package);
+    ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($services, $shop, $package, $events);
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter);

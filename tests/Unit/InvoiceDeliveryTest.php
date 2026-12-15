@@ -21,10 +21,12 @@ use Elcreator\aZoho\aZohoServiceProvider;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
 use Elcreator\aZoho\Delivery\PaymentsSubscriber;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Config\Repository;
+use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -184,3 +186,23 @@ it('wires the export in the service provider, and nothing while the package is o
     expect($this->app->make(SubscriptionRegistry::class)->handledConsumers())->toHaveCount($enabled ? 2 : 0)
         ->and($this->app->make(InvoiceDelivery::class))->toBeInstanceOf(InvoiceDelivery::class);
 })->with([true, false]);
+
+it('stays parked for every order of a payment that can still be corrected', function () {
+    foreach (['813', '814'] as $id) {
+        $this->shop->orders[$id] = azohoSimpleOrder(['localId' => $id, 'reference' => 'DEMO-' . $id, 'total' => new Money(1, 'EUR')]);
+    }
+    $this->shop->orders['812'] = azohoSimpleOrder(['localId' => '812', 'reference' => 'DEMO-812']);
+    $events = new Dispatcher();
+    $events->listen(InvoiceBuilder::PAYLOAD_EVENT, function (array &$payload, $order) {
+        // Refused for good.
+        $order->localId !== '812' ?: throw new RuntimeException('refused');
+    });
+    $delivery = azohoDelivery($this->services, $this->shop, [], $events);
+    $refused = $delivery->payment($this->connection->id(), azohoCapture(['812']));
+    $outcome = $delivery->payment($this->connection->id(), azohoCapture(['812', '813', '814']));
+    $orders = array_values(array_filter(array_map(fn ($s) => $s->toArray(), $outcome->wakeOn), fn ($s) => $s['entity_type'] === 'order'));
+
+    expect($refused->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(array_column($orders, 'entity_id'))->toEqualCanonicalizing(['813', '814']);
+});

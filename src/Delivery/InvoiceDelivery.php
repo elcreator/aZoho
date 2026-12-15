@@ -8,6 +8,7 @@ use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
@@ -97,7 +98,7 @@ final class InvoiceDelivery
         }
 
         $receipts = [];
-        $failed = null;
+        $failures = [];
 
         foreach ($orders as [$source, $id]) {
             try {
@@ -112,13 +113,37 @@ final class InvoiceDelivery
             } catch (NotFoundException) {
                 $receipts[] = ['skipped' => 'order_not_found', 'order' => $id];
             } catch (\Throwable $e) {
-                $outcome = $this->outcomes->map($e, null, [Consumers::mappingSubject($connection->environment()), ['source' => $source, 'entity_type' => 'order', 'entity_id' => $id]]);
-                // A retry runs every order again, so it wins over a parked or refused one.
-                $failed = $failed === null || ($failed->kind !== DeliveryOutcome::RETRY && $outcome->kind === DeliveryOutcome::RETRY) ? $outcome : $failed;
+                $failures[] = $this->outcomes->map($e, null, [Consumers::mappingSubject($connection->environment()), ['source' => $source, 'entity_type' => 'order', 'entity_id' => $id]]);
             }
         }
 
-        return $failed ?? DeliveryOutcome::succeeded(count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts]);
+        return self::combine($failures) ?? DeliveryOutcome::succeeded(count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts]);
+    }
+
+    /**
+     * One outcome for the orders that did not end: every run takes all of them again, so the delivery ends as
+     * refused only once no order is left that may still succeed.
+     *
+     * @param list<DeliveryOutcome> $failures
+     */
+    private static function combine(array $failures): ?DeliveryOutcome
+    {
+        foreach ([static fn (DeliveryOutcome $o) => $o->kind === DeliveryOutcome::RETRY && !$o->waits, static fn (DeliveryOutcome $o) => $o->waits] as $first) {
+            if (($found = array_values(array_filter($failures, $first))) !== []) {
+                return $found[0];
+            }
+        }
+
+        $parked = array_values(array_filter($failures, static fn (DeliveryOutcome $o) => $o->kind === DeliveryOutcome::PARKED));
+
+        if ($parked === []) {
+            return $failures[0] ?? null;
+        }
+
+        // Any of the orders being corrected wakes it.
+        $subjects = array_map(static fn (Subject $s) => $s->toArray(), array_merge(...array_map(static fn (DeliveryOutcome $o) => $o->wakeOn, $parked)));
+
+        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, remedy: $parked[0]->remedy);
     }
 
     private static function skipped(string $reason): DeliveryOutcome

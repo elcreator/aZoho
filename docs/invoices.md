@@ -36,7 +36,7 @@ Never exported: deleted, cancelled and failed orders, and the old orders aFina i
   passed on as a discount of the line. A price the shop stored only in the other form is refused
   (`azoho.invoice.price_mode`), never converted.
 - **Shipping**: a line of its own, named by `shipping.line_name` or the delivery method, with the item mapped as
-  `azoho.account` `shipping`. `shipping.mode` = `shipping_charge` uses Zoho's shipping field instead.
+  `azoho.account` `shipping`. `shipping.mode` = `shipping_charge` uses Zoho's shipping field instead, unless the shipping is tax exempt: that needs a line.
 - **Rounding**: the lines and shipping must add up to the order total. A gap of up to `rounding.tolerance_per_line` per
   line, at most `rounding.tolerance_max`, becomes the invoice's adjustment. A larger gap stops the export
   (`azoho.invoice.cost_mismatch`). The usual cause is a discount on the whole order that the shop does not spread over

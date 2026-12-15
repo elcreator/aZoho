@@ -228,14 +228,19 @@ final class InvoiceBuilder
         $inclusive = $taxes->document->pricesIncludeTax;
         $totals = $order->totals;
 
+        [$wanted, $other] = $inclusive ? [$totals?->shippingGross, $totals?->shippingNet] : [$totals?->shippingNet, $totals?->shippingGross];
+
         // The context falls back to the other amount when the shop stored one only.
-        if (($inclusive ? $totals?->shippingGross : $totals?->shippingNet) === null && $totals?->pricesIncludeTax === !$inclusive) {
+        if ($wanted === null && ($other !== null || $totals?->pricesIncludeTax === !$inclusive)) {
             throw self::priceMode($order, 'shipping', $inclusive);
         }
 
         $amount = Decimal::round($taxes->shippingContext->amount, $precision);
 
-        if ($this->setting($connection, 'shipping.mode', 'line') === 'shipping_charge') {
+        // Zoho's charge field takes a tax id only: an exemption or treatment needs a line to be on the invoice.
+        $plain = $taxes->shipping->taxExemptionId === null && $taxes->shipping->taxTreatmentCode === null;
+
+        if ($plain && $this->setting($connection, 'shipping.mode', 'line') === 'shipping_charge') {
             return ['amount' => $amount, 'document' => array_filter(['shipping_charge' => (float) $amount, 'shipping_charge_tax_id' => $taxes->shipping->taxId],
                 static fn ($value) => $value !== null)];
         }

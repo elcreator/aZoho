@@ -420,3 +420,38 @@ it('sends nothing for an order that became wrong after a create that never arriv
         ->and($none)->toBe([])
         ->and(($this->export)())->toMatchArray(['number' => 'INV-000001', 'status' => 'sent']);
 });
+
+it('looks at the draft in Zoho before it finalizes it', function (string $change, string $status, ?string $drift) {
+    ($this->export)(['invoice' => ['create_as_draft_only' => true]]);
+    $id = ($this->row)()->zoho_id;
+    $client = $this->services['clients']->forConnection($this->connection);
+    match ($change) {
+        'deleted' => ($this->remove)($id),
+        'edited' => $client->put("/invoices/{$id}", ['line_items' => [['name' => 'By hand', 'quantity' => 1, 'rate' => 100]]]),
+        'sent' => $client->post("/invoices/{$id}/status/sent"),
+    };
+    $this->fake->clearJournal();
+    $receipt = ($this->export)();
+
+    expect($receipt)->toMatchArray(['status' => $status, 'drift' => $drift])
+        ->and($this->fake->writes('/books/v3/invoices/*/status/sent'))->toBe([]);
+})->with([
+    'deleted' => ['deleted', 'deleted_remote', null],
+    'edited' => ['edited', 'draft', '-23.00'],
+    'sent' => ['sent', 'sent', null],
+]);
+
+it('repeats a draft update that stopped before its reference was moved', function () {
+    ($this->export)([], InvoiceTrigger::MANUAL);
+    $before = json_encode(($this->reference)()->metadata);
+    $order = ($this->change)(['total' => new Money(11300, 'EUR'), 'shipping' => ['cost' => '13.00']]);
+    ($this->exporter)()->orderChanged($order, $this->connection);
+    $row = ($this->row)();
+    DB::table('afina_external_refs')->where('entity_type', 'zoho.books.invoice')->update(['metadata' => $before]);
+    $this->fake->clearJournal();
+    $receipt = ($this->exporter)()->orderChanged($order, $this->connection);
+
+    expect($row->local_total)->toEqual(113)
+        ->and($receipt)->toMatchArray(['total' => '113.00', 'drift' => null, 'order_changed' => false])
+        ->and($this->fake->writes('/books/v3/invoices/*'))->toBe([]);
+});

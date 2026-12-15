@@ -357,3 +357,19 @@ it('keeps the status Zoho reports after a lost answer to marking it as sent', fu
     expect(($this->export)()['status'])->toBe('void')
         ->and($this->fake->writes('/books/v3/invoices/*/status/sent'))->toBe([]);
 });
+
+it('moves a draft to the contact of another customer with the same details', function () {
+    ($this->export)([], InvoiceTrigger::MANUAL);
+    $before = $this->fake->records('invoices')[0]['customer_id'];
+    ($this->exporter)(['contacts' => ['dedupe_by_email' => false]])->orderChanged(($this->change)(['customerId' => '16']), $this->connection);
+
+    expect($this->fake->records('invoices')[0]['customer_id'])->not->toBe($before);
+});
+
+it('reports amounts with the decimals of the currency', function () {
+    $receipt = ($this->export)();
+    DB::table('azoho_documents')->update(['currency' => 'KWD', 'total' => '1.234']);
+
+    expect($receipt['total'])->toBe('123.00')
+        ->and(($this->export)()['total'])->toBe('1.234');
+});

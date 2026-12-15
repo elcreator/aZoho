@@ -60,7 +60,7 @@ return [
     'error_azoho_policy_payment_on_draft' => 'The Zoho invoice of this paid order is still a draft. Check it and mark it as sent in Zoho; the payment is recorded after that.',
     'error_azoho_policy_payment_on_void' => 'The Zoho invoice of this paid order is void or deleted. Decide in Zoho what the money belongs to.',
     'error_azoho_policy_overpayment' => 'The Zoho invoice is already paid, or the payment is larger than what is left to pay. If the payment is in Zoho already, ignore this delivery; otherwise record it in Zoho by hand.',
-    'error_azoho_policy_split_payment' => 'One payment covers orders of several Zoho customers or connections. Record it in Zoho by hand.',
+    'error_azoho_policy_split_payment' => 'One payment covers orders of several Zoho customers or connections, or invoices with different exchange rates. Record it in Zoho by hand.',
     'error_azoho_country_unmapped' => 'The customer country cannot be turned into a country code. Add an azoho.country mapping for it; the export runs again after that.',
     'error_azoho_item_unmapped' => 'No Zoho item fits this order line. Create the item in Zoho or add an azoho.item mapping; the export runs again after that.',
     'error_azoho_item_ambiguous' => 'Zoho holds several items with this SKU. Make the SKU unique in Zoho or add an azoho.item mapping.',

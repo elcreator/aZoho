@@ -179,7 +179,7 @@ final class PaymentExporter
         $left = $total;
         $applied = [];
         $customers = [];
-        $rate = null;
+        $rates = [];
 
         foreach ($invoices as $row) {
             $id = $row['reference']->externalId;
@@ -199,12 +199,12 @@ final class PaymentExporter
             }
 
             $customers[$invoice['customer_id']] = true;
-            $rate ??= $invoice['exchange_rate'];
             $part = self::least($row['share'], $invoice['balance'], $left);
 
             if (Decimal::cmp($part, '0') > 0) {
                 $applied[] = ['invoice_id' => $id, 'amount_applied' => self::plain($part, $amount->currency)];
                 $left = Decimal::sub($left, $part);
+                $rates[] = $invoice['exchange_rate'];
             }
         }
 
@@ -215,6 +215,14 @@ final class PaymentExporter
         if ($applied === [] || (Decimal::cmp($left, '0') > 0 && Settings::get($connection, $this->package, 'payments.on_overpayment', 'record_excess') === 'park')) {
             throw new PolicyException(PolicyException::OVERPAYMENT, $applied === [] ? 'Nothing is left to pay on the invoices of the payment.'
                 : 'The payment is larger than what is left to pay on its invoices.', ['excess' => self::plain($left, $amount->currency), 'currency' => $amount->currency]);
+        }
+
+        $base = strtoupper((string) ($connection->config()['organization']['currency_code'] ?? ''));
+        // The rate of the invoice, so the payment leaves no exchange difference of its own.
+        $rate = $amount->currency !== $base && Settings::get($connection, $this->package, 'fx.payment_rate_source', 'invoice') === 'invoice' ? $rates[0] : null;
+
+        if ($rate !== null && array_filter($rates, static fn (?string $other) => $other === null || Decimal::cmp($other, $rate) !== 0) !== []) {
+            throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The invoices of the payment have different exchange rates.', ['rates' => $rates]);
         }
 
         $method = trim((string) ($event->payload['method_code'] ?? ''));
@@ -231,7 +239,6 @@ final class PaymentExporter
             'invoices' => $applied,
             'excess' => self::plain($left, $amount->currency),
         ];
-        $base = strtoupper((string) ($connection->config()['organization']['currency_code'] ?? ''));
         $payload = [
             'customer_id' => $sent['customer_id'],
             'payment_mode' => $mode,
@@ -242,8 +249,7 @@ final class PaymentExporter
             'invoices' => array_map(static fn (array $row) => ['amount_applied' => (float) $row['amount_applied']] + $row, $applied),
         ] + array_filter([
             'account_id' => $sent['account_id'],
-            // The rate of the invoice, so the payment leaves no exchange difference of its own.
-            'exchange_rate' => $rate !== null && $amount->currency !== $base && Settings::get($connection, $this->package, 'fx.payment_rate_source', 'invoice') === 'invoice' ? (float) $rate : null,
+            'exchange_rate' => $rate === null ? null : (float) $rate,
         ], static fn ($value) => $value !== null);
 
         $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);

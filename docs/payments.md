@@ -40,7 +40,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
-| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections |
+| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, or their invoices have different exchange rates |
 
 A payment is never sent twice: after a timeout or a crash aZoho looks in Zoho for a payment with the same
 reference, customer, day and amount before it sends again, and waits when there are several.

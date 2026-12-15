@@ -237,6 +237,18 @@ it('pays in a foreign currency at the rate of the invoice', function (string $so
     }
 })->with([['invoice', true], ['zoho', false]]);
 
+it('parks one foreign payment of invoices at different rates, unless Zoho chooses the rate', function (string $source, string $kind) {
+    $czk = fn (string $id) => azohoSimpleOrder(['localId' => $id, 'reference' => 'DEMO-' . $id, 'currency' => 'CZK', 'total' => new Money(12300, 'CZK'),
+        'lines' => [azohoLine(['unitPrice' => new Money(10000, 'CZK'), 'lineTotal' => new Money(10000, 'CZK')])]]);
+    $fx = fn (float $rate) => ['fx' => ['source' => 'fixed', 'fixed_rates' => ['CZK' => $rate], 'payment_rate_source' => $source]];
+    $this->shop->orders = ['813' => $czk('813'), '814' => $czk('814')];
+    azohoInvoices($this->services, $this->shop, $fx(0.04))['exporter']->export($this->shop->orders['813'], $this->connection, 'on_order');
+    $outcome = ($this->pay)(azohoCapture(['813', '814'], ['currency' => 'CZK']), $fx(0.05));
+
+    expect($outcome->kind)->toBe($kind)
+        ->and(($this->payments)())->toHaveCount($kind === DeliveryOutcome::PARKED ? 0 : 1);
+})->with([['invoice', DeliveryOutcome::PARKED], ['zoho', DeliveryOutcome::SUCCEEDED]]);
+
 it('records one payment for several orders of one customer', function () {
     $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
     $outcome = ($this->pay)(azohoCapture(['813', '814']));

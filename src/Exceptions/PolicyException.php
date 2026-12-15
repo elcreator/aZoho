@@ -19,7 +19,7 @@ final class PolicyException extends AZohoException
     /** The invoices of a payment are paid already, or the excess may not be recorded (`payments.on_overpayment=park`). */
     public const OVERPAYMENT = 'azoho.policy.overpayment';
 
-    /** One payment covers orders of several customers or connections; splitting it is the accountant's decision. */
+    /** One payment covers orders of several customers or connections, or invoices at different exchange rates; splitting it is the accountant's decision. */
     public const SPLIT_PAYMENT = 'azoho.policy.split_payment';
 
     /** @param array<string, mixed> $context */

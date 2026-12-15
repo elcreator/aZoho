@@ -227,6 +227,50 @@ it('does not hold back a connection whose organization comes from config', funct
         ->and(($this->claimed)($connection->id()))->toBe([]);
 });
 
+it('finishes an organization chosen on the form of a connection declared in config without one', function () {
+    $this->services['connections']->syncFromConfig(['config-shop' => ['data_centre' => 'eu', 'label' => 'Made in aFina']]);
+    $id = $this->services['connections']->findByKey('config-shop')->id();
+    azohoConnections()->replaceCredentials($id, 0, ['client_id' => FakeZohoBooks::CLIENT_ID, 'client_secret' => FakeZohoBooks::CLIENT_SECRET]);
+    $this->services['oauth']->selfClient($id, 'eu', $this->fake->issueSelfClientCode(Scopes::required()));
+
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $settings = ($this->settings)($id);
+
+    expect(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID])
+        ->and($settings['organization']['name'])->toBe('Example Shop SK')
+        ->and($settings)->toHaveKey('org_snapshot')
+        ->and($settings['config_declared'])->toBeTrue();
+});
+
+it('keeps an organization declared in config when another connection holds it too', function () {
+    $this->services['connections']->syncFromConfig(['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]]);
+    $id = $this->services['connections']->findByKey('config-shop')->id();
+    azohoConnections()->replaceCredentials($id, 0, ['client_id' => FakeZohoBooks::CLIENT_ID, 'client_secret' => FakeZohoBooks::CLIENT_SECRET]);
+    $this->services['oauth']->selfClient($id, 'eu', $this->fake->issueSelfClientCode(Scopes::required()));
+    azohoConnection('rival');
+
+    $tested = $this->manager->test($id);
+
+    expect($tested->check->status)->toBe('active')
+        ->and(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID);
+});
+
+it('clears the choice when the recorded organization was taken while the choice was open', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID] + $s);
+    azohoConnection('rival-new', ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]);
+    azohoConnection('rival-old');
+
+    $tested = $this->manager->test($id);
+    $settings = ($this->settings)($id);
+
+    expect($tested->check->message)->toContain('choice was cleared')
+        ->and($settings['organization_id'])->toBeNull()
+        ->and($settings)->not->toHaveKeys(['organization', 'org_snapshot'])
+        ->and(($this->claimed)($id))->toBe([]);
+});
+
 it('holds back a connection whose stored organization is not the recorded one', function () {
     $connection = azohoConnection('half', ['organization' => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]]);
     $bare = azohoConnection('bare', ['organization' => null, 'organization_id' => '2', 'data_centre' => 'us']);
@@ -251,5 +295,5 @@ it('keeps the JSON steps working over the shared code', function () {
 
 it('points the module page to aFina\'s connections screen', function () {
     expect((new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/'))->afinaModule())
-        ->toBe('https://shop.example.test/manager/modules/' . md5('aFina'));
+        ->toBe('https://shop.example.test/manager/modules/' . md5('aFina') . '?tab=connections');
 });

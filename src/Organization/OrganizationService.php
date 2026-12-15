@@ -106,23 +106,41 @@ final class OrganizationService
     }
 
     /**
-     * Puts back the organization recorded before an unfinished choice, or clears the choice when there was none.
+     * Puts back the organization recorded before an unfinished choice, or clears the choice when there was none or
+     * another connection took it meanwhile (the settings did not name it, so its claim was free to take).
      * Does nothing when the connection names another organization by now.
      */
     public function abandonChoice(string $connectionId, string $organizationId): Connection
     {
-        $connection = $this->connections->get($connectionId);
+        return DB::connection()->transaction(function () use ($connectionId, $organizationId) {
+            $connection = $this->connections->get($connectionId);
+            $settings = $connection->config();
 
-        if ((string) ($connection->config()['organization_id'] ?? '') !== $organizationId) {
-            return $connection;
-        }
+            if ((string) ($settings['organization_id'] ?? '') !== $organizationId) {
+                return $connection;
+            }
 
-        $recorded = self::recordedId($connection);
+            $recorded = self::recordedId($connection);
 
-        return $this->connections->updateSettings($connection, static function (array $s) use ($recorded) {
-            $s['organization_id'] = $recorded === '' ? null : $recorded;
+            try {
+                if ($recorded !== '') {
+                    $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $recorded);
+                }
+            } catch (ConnectionStateException) {
+                $recorded = '';
+            }
 
-            return $s;
+            if ($recorded === '') {
+                $this->claims->release($connectionId);
+            }
+
+            return $this->connections->updateSettings($connection, static function (array $s) use ($recorded) {
+                if ($recorded === '') {
+                    unset($s['organization'], $s['org_snapshot']);
+                }
+
+                return ['organization_id' => $recorded === '' ? null : $recorded] + $s;
+            });
         });
     }
 

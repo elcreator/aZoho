@@ -36,7 +36,7 @@ final class SiteUrls
     public function afinaModule(): string
     {
         return rtrim($this->managerUrl ?? self::constant(['EVO_MANAGER_URL', 'MODX_MANAGER_URL'], '/manager/'), '/')
-            . '/modules/' . md5('aFina');
+            . '/modules/' . md5('aFina') . '?tab=connections';
     }
 
     /** Where the callback sends the browser: the module page with the outcome, never input. */

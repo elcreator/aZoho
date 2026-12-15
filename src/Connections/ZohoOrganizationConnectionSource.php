@@ -102,7 +102,10 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
             return isset($settings['organization']) || isset($settings['org_snapshot']) ? $service->releaseChoice($connection->id()) : $connection;
         }
 
-        if (!ZohoConnections::organizationPending($connection)) {
+        // Also one of a connection declared in config, which is usable without a record: it may come from the form.
+        $unclaimed = ($connection->config()['config_declared'] ?? false) === true && OrganizationService::recordedId($connection) === '';
+
+        if (!$unclaimed && !ZohoConnections::organizationPending($connection)) {
             return $connection;
         }
 
@@ -111,6 +114,11 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
         } catch (ConnectionStateException $e) {
             if (!in_array($e->errorCode, [ConnectionStateException::DUPLICATE_ORG, ConnectionStateException::ORG_UNKNOWN, ConnectionStateException::ORG_CHANGE_FORBIDDEN], true)) {
                 throw $e;
+            }
+
+            if ($unclaimed) {
+                // The config decides: it goes on without a claim, and the health read reports what Zoho says.
+                return $connection;
             }
 
             // The choice cannot stand: never leave the connection holding an organization it has no claim on.

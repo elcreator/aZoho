@@ -114,7 +114,8 @@ screen; aZoho's module page names its address as `connections_screen`):
    lost to a concurrent choice, the previous organization is put back (or the choice cleared) and the check says
    why. If Zoho cannot be reached meanwhile, the next check finishes it; until then nothing is sent to that
    organization. Clearing the field without documents releases the claim and drops the record and snapshot.
-   Organizations declared in config (`azoho:connections:sync`) keep working as before.
+   An organization declared in config (`azoho:connections:sync`) works at once; its first check claims and records
+   it the same way, and when that is refused the declared organization still stays.
 
 An aFina without choices after connect has no such field; use the deprecated JSON steps below.
 

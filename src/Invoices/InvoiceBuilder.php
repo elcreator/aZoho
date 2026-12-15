@@ -85,13 +85,14 @@ final class InvoiceBuilder
 
         $total = Decimal::round($order->total->toDecimalString(), $precision);
         $tolerance = $this->tolerance($connection, count($lines));
+        $adjustment = null;
 
         // Net prices: Zoho adds the tax, so the totals are compared after the create.
         if ($inclusive) {
             $gap = Decimal::round(Decimal::sub($total, Decimal::add($sum, $shipping['amount'] ?? '0')), $precision);
 
             if (Decimal::cmp($gap, '0') !== 0) {
-                [$line, $fields] = $this->close($gap, $total, $tolerance, $order, $connection, $taxes);
+                [$line, $fields, $adjustment] = $this->close($gap, $total, $tolerance, $order, $connection, $taxes);
                 $line === null || $lines[] = $line;
                 $document += $fields;
             }
@@ -108,7 +109,7 @@ final class InvoiceBuilder
             'tax_treatment' => $taxes->document->taxTreatment,
             'place_of_supply' => $taxes->document->placeOfSupply,
             'tax_exemption_id' => $taxes->document->taxExemptionId,
-            'notes' => $this->notes($order, $connection, $taxes),
+            'notes' => $this->notes($order, $connection, $taxes, $adjustment),
             'terms' => $this->text($connection, 'invoice.terms', $order->lang),
             'template_id' => $this->template($order, $connection),
             'custom_fields' => $this->customFields($order, $connection, $operationKey),
@@ -254,13 +255,13 @@ final class InvoiceBuilder
      * Closes the gap between the lines and the order total: a rounding adjustment within the
      * tolerance, else by `cost_mismatch.policy`.
      *
-     * @return array{0: ?array<string, mixed>, 1: array<string, mixed>} a line, document fields
+     * @return array{0: ?array<string, mixed>, 1: array<string, mixed>, 2: ?TaxDecision} a line, document fields, the line's tax
      */
     private function close(string $gap, string $total, string $tolerance, OrderSnapshot $order, Connection $connection, OrderTaxResult $taxes): array
     {
         if (Decimal::cmp(Decimal::abs($gap), $tolerance) <= 0) {
             return [null, array_filter(['adjustment' => (float) $gap, 'adjustment_description' => $this->text($connection, 'rounding.label', $order->lang)],
-                static fn ($value) => $value !== null)];
+                static fn ($value) => $value !== null), null];
         }
 
         if ($this->setting($connection, 'cost_mismatch.policy', 'fail') !== 'adjustment_line') {
@@ -274,7 +275,9 @@ final class InvoiceBuilder
             ]);
         }
 
-        return [$this->extraLine('adjustment', Lang::get('invoice_line_adjustment'), $gap, $this->taxes->adjustment($taxes, $gap, $connection), $connection), []];
+        $tax = $this->taxes->adjustment($taxes, $gap, $connection);
+
+        return [$this->extraLine('adjustment', Lang::get('invoice_line_adjustment'), $gap, $tax, $connection), [], $tax];
     }
 
     /** @return array<string, mixed> a line of a service item (`azoho.account`, §14.4), or by name without one */
@@ -338,9 +341,9 @@ final class InvoiceBuilder
         return $date->setTimezone(self::zone($connection))->format('Y-m-d');
     }
 
-    private function notes(OrderSnapshot $order, Connection $connection, OrderTaxResult $taxes): string
+    private function notes(OrderSnapshot $order, Connection $connection, OrderTaxResult $taxes, ?TaxDecision $adjustment): string
     {
-        $decisions = array_filter([...array_values($taxes->lines), $taxes->shipping]);
+        $decisions = array_filter([...array_values($taxes->lines), $taxes->shipping, $adjustment]);
         $reasons = array_map(static fn (TaxDecision $tax) => trim((string) $tax->exemptionReason), $decisions);
 
         return implode("\n", array_unique(array_filter([

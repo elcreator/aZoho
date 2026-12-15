@@ -113,7 +113,8 @@ screen; aZoho's module page names its address as `connections_screen`):
    the time it was taken. The organization's time zone sets when the daily request budget resets. If the claim is
    lost to a concurrent choice, the previous organization is put back (or the choice cleared) and the check says
    why. If Zoho cannot be reached meanwhile, the next check finishes it; until then nothing is sent to that
-   organization. Clearing the field without documents releases the claim and drops the record and snapshot.
+   organization. A snapshot that fails leaves the choice in place: the check says so and
+   the next one takes it again. Clearing the field without documents releases the claim and drops the record and snapshot.
    An organization declared in config (`azoho:connections:sync`) works at once; its first check claims and records
    it the same way, and when that is refused the declared organization still stays.
 

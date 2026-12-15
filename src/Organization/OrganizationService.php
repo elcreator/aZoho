@@ -88,17 +88,23 @@ final class OrganizationService
      */
     public function select(string $connectionId, string $organizationId): array
     {
-        return $this->choose($connectionId, $organizationId, null);
+        $connection = $this->choose($connectionId, $organizationId, null);
+
+        try {
+            return ['connection' => $this->refreshMetadata($connection->id()), 'metadata_error' => null];
+        } catch (AZohoException $e) {
+            return ['connection' => $this->connections->get($connection->id()), 'metadata_error' => $e->errorCode];
+        }
     }
 
     /**
-     * Completes a choice aFina stored as the bare `organization_id` (the connection form): the same claim, record and
-     * snapshot as {@see select()}. The organization the connection recorded before counts as the one it changes from.
+     * Completes a choice aFina stored as the bare `organization_id` (the connection form): the same claim and
+     * record as {@see select()}, with the organization recorded before as the one it changes from. The snapshot is
+     * left to the caller, which retries it.
      *
-     * @return array{connection: Connection, metadata_error: ?string}
      * @throws AZohoException as select(), and CONFLICT when the choice changed while Zoho was asked
      */
-    public function finishChoice(string $connectionId): array
+    public function finishChoice(string $connectionId): Connection
     {
         $connection = $this->connections->get($connectionId);
 
@@ -136,7 +142,7 @@ final class OrganizationService
 
             return $this->connections->updateSettings($connection, static function (array $s) use ($recorded) {
                 if ($recorded === '') {
-                    unset($s['organization'], $s['org_snapshot']);
+                    unset($s['organization'], $s['org_snapshot'], $s[ZohoConnections::ORGANIZATION_DECLARED]);
                 }
 
                 return ['organization_id' => $recorded === '' ? null : $recorded] + $s;
@@ -157,7 +163,7 @@ final class OrganizationService
             $this->claims->release($connectionId);
 
             return $this->connections->updateSettings($connection, static function (array $s) {
-                unset($s['organization'], $s['org_snapshot']);
+                unset($s['organization'], $s['org_snapshot'], $s[ZohoConnections::ORGANIZATION_DECLARED]);
 
                 return $s;
             });
@@ -175,9 +181,8 @@ final class OrganizationService
     /**
      * @param ?string $previous the organization the connection changes from, for a choice already stored, which must
      *        still stand when it is written; null stores the choice over the current `organization_id`
-     * @return array{connection: Connection, metadata_error: ?string}
      */
-    private function choose(string $connectionId, string $organizationId, ?string $previous): array
+    private function choose(string $connectionId, string $organizationId, ?string $previous): Connection
     {
         $listed = null;
 
@@ -192,7 +197,7 @@ final class OrganizationService
         }
 
         // Claim, document check and the write in one transaction: a refusal releases the claim.
-        $connection = DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed, $previous) {
+        return DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed, $previous) {
             $connection = $this->connections->get($connectionId);
             $settings = $connection->config();
             $current = $previous ?? (string) ($settings['organization_id'] ?? '');
@@ -218,12 +223,6 @@ final class OrganizationService
                 return array_replace($s, ['organization_id' => $organizationId, 'organization' => $listed + ['fetched_at' => $now]]);
             });
         });
-
-        try {
-            return ['connection' => $this->refreshMetadata($connection->id()), 'metadata_error' => null];
-        } catch (AZohoException $e) {
-            return ['connection' => $this->connections->get($connection->id()), 'metadata_error' => $e->errorCode];
-        }
     }
 
     /** @throws AZohoException ConfigurationException without an organization, rate limit or auth failures, or a required section */

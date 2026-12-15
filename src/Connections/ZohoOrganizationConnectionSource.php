@@ -11,7 +11,10 @@ use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
+use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
+use Elcreator\aZoho\Exceptions\RateLimitException;
+use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 
@@ -127,17 +130,17 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
             $settings = $connection->config();
 
             // The id was cleared (only without documents): let the claim, record and snapshot go.
-            return isset($settings['organization']) || isset($settings['org_snapshot']) ? $service->releaseChoice($connection->id()) : $connection;
+            return isset($settings['organization']) || isset($settings['org_snapshot']) || isset($settings[ZohoConnections::ORGANIZATION_DECLARED]) ? $service->releaseChoice($connection->id()) : $connection;
         }
 
         $declared = ZohoConnections::declaredUnrecorded($connection);
 
         if (!$declared && !ZohoConnections::organizationPending($connection)) {
-            return $connection;
+            return $this->withSnapshot($service, $connection);
         }
 
         try {
-            return $service->finishChoice($connection->id())['connection'];
+            $finished = $service->finishChoice($connection->id());
         } catch (ConnectionStateException $e) {
             if (!in_array($e->errorCode, [ConnectionStateException::DUPLICATE_ORG, ConnectionStateException::ORG_UNKNOWN, ConnectionStateException::ORG_CHANGE_FORBIDDEN], true)) {
                 throw $e;
@@ -159,6 +162,32 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
 
             return new ConnectionCheck('degraded', $e->getMessage() . ($kept ? ' The previous organization stays.' : ' The organization choice was cleared; choose another one.'),
                 ['connected' => true, 'organization' => $kept], false);
+        }
+
+        return $this->withSnapshot($service, $finished);
+    }
+
+    /**
+     * Takes the snapshot of a recorded organization that has none, so one that failed is tried again by every check.
+     * The choice stands either way; the mapping screens and the readiness check need the snapshot.
+     */
+    private function withSnapshot(OrganizationService $service, Connection $connection): Connection|ConnectionCheck
+    {
+        if (is_array($connection->config()['org_snapshot'] ?? null)) {
+            return $connection;
+        }
+
+        try {
+            return $service->refreshMetadata($connection->id());
+        } catch (ZohoAuthException|RateLimitException $e) {
+            throw $e;
+        } catch (AZohoException $e) {
+            if ((string) ($this->connections->get($connection->id())->config()[self::FIELD] ?? '') !== (string) $connection->config()[self::FIELD]) {
+                throw new ConnectionStateException(ConnectionStateException::CONFLICT, 'The connection changed meanwhile.');
+            }
+
+            return new ConnectionCheck('degraded', 'The organization is chosen, but its taxes and accounts could not be read from Zoho: ' . $e->getMessage() . ' Test the connection again.',
+                ['connected' => true, 'organization' => true]);
         }
     }
 

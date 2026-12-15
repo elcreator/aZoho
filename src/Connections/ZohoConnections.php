@@ -46,6 +46,9 @@ final class ZohoConnections
     /** Settings a config declaration may set (§28.2); never secrets. */
     private const DECLARED = ['label', 'data_centre', 'services', 'organization_id', 'azoho'];
 
+    /** The `organization_id` the sync stored from config, see declaredUnrecorded(). */
+    public const ORGANIZATION_DECLARED = 'organization_declared';
+
     /** Recorded by OAuth and the organization choice; a forced sync leaves them alone once connected. */
     private const BOUND = ['data_centre', 'organization_id'];
 
@@ -164,16 +167,20 @@ final class ZohoConnections
      * Whether the connection names an organization no choice finished for: aFina stores the bare `organization_id` of its
      * form, and aZoho records the claim and the `organization` of it in the check that follows. Until then nothing may
      * use the organization. The organization the config declares for the connection is used before a check records it:
-     * not pending. One chosen on the form of such a connection is.
+     * not pending. One chosen on the form of such a connection is. An aFina without the form field stores no such choice.
      */
     public static function organizationPending(Connection $connection): bool
     {
         $id = (string) ($connection->config()['organization_id'] ?? '');
 
-        return $id !== '' && OrganizationService::recordedId($connection) !== $id && !self::declaredUnrecorded($connection);
+        return $id !== '' && ZohoConnectionSource::offersOrganization() && OrganizationService::recordedId($connection) !== $id && !self::declaredUnrecorded($connection);
     }
 
-    /** Whether the connection uses the organization its entry in `cms.settings.aZoho.connections` declares, with none recorded yet. */
+    /**
+     * Whether the connection uses an organization that came from its entry in `cms.settings.aZoho.connections`, with
+     * none recorded yet. The sync notes the id it stored (ORGANIZATION_DECLARED), so the connection keeps working when
+     * the entry changes or goes; the entry itself answers for one synced before the sync noted it.
+     */
     public static function declaredUnrecorded(Connection $connection): bool
     {
         $settings = $connection->config();
@@ -182,10 +189,16 @@ final class ZohoConnections
             return false;
         }
 
+        $id = (string) ($settings['organization_id'] ?? '');
+
+        if ($id !== '' && (string) ($settings[self::ORGANIZATION_DECLARED] ?? '') === $id) {
+            return true;
+        }
+
         $entries = Container::getInstance()->make('config')->get('cms.settings.aZoho.connections', []);
         $declared = is_array($entries) ? ($entries[$connection->accountKey()]['organization_id'] ?? null) : null;
 
-        return is_scalar($declared) && (string) $declared !== '' && (string) $declared === (string) ($settings['organization_id'] ?? '');
+        return $id !== '' && is_scalar($declared) && (string) $declared === $id;
     }
 
     /** Whether the connection holds kernel references to Zoho documents (read-only). */
@@ -277,7 +290,8 @@ final class ZohoConnections
         if ($existing === null) {
             $dc = DataCentre::fromConfig($declared['data_centre']);
             $label = is_string($declared['label'] ?? null) && trim($declared['label']) !== '' ? trim($declared['label']) : $key;
-            $this->createInKernel($key, $environment, $label, $dc, [], array_diff_key($declared, ['label' => 1, 'data_centre' => 1]) + ['config_declared' => true], 'config');
+            $this->createInKernel($key, $environment, $label, $dc, [], array_diff_key($declared, ['label' => 1, 'data_centre' => 1]) + ['config_declared' => true]
+                + (isset($declared['organization_id']) ? [self::ORGANIZATION_DECLARED => (string) $declared['organization_id']] : []), 'config');
 
             return 'created';
         }
@@ -307,6 +321,11 @@ final class ZohoConnections
         }
 
         $merged = $force ? array_replace($current, $declared) : $current + $declared;
+
+        if (isset($declared['organization_id']) && (string) ($merged['organization_id'] ?? '') === (string) $declared['organization_id']) {
+            $merged[self::ORGANIZATION_DECLARED] = (string) $declared['organization_id'];
+        }
+
         $note = $kept === [] ? '' : ' (kept ' . implode(', ', $kept) . ': set by connecting)';
 
         if ($merged == $current) {

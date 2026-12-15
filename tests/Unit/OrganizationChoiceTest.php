@@ -173,6 +173,25 @@ it('leaves a choice to the next check when Zoho goes down while it is finished, 
         ->and(($this->settings)($id)['organization']['name'])->toBe('Example Shop SK');
 });
 
+it('takes a snapshot that failed again with the next check, and says so meanwhile', function (Fault $fault) {
+    $id = ($this->connectedWithoutOrganization)();
+    $this->fake->inject($fault, 'GET', 'settings/taxes', 8);
+
+    $saved = ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $settings = ($this->settings)($id);
+
+    expect($saved->check->status)->toBe('degraded')
+        ->and($saved->check->message)->toContain('taxes and accounts could not be read')
+        ->and($settings['organization']['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and($settings)->not->toHaveKey('org_snapshot')
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+
+    $this->fake->clearFaults();
+
+    expect($this->manager->test($id)->check->status)->toBe('active')
+        ->and(($this->settings)($id)['org_snapshot']['taxes'])->not->toBe([]);
+})->with(['Zoho down' => [fn () => Fault::serverError(503)], 'refused' => [fn () => Fault::invalidJson(400)]]);
+
 it('refuses to change, clear or drop the organization of a connection with documents', function (?string $organization) {
     $id = ($this->connectedWithoutOrganization)();
     ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
@@ -239,6 +258,27 @@ it('does not hold back a connection whose organization comes from config', funct
     expect(ZohoConnections::organizationPending($connection))->toBeFalse()
         ->and($this->services['clients']->forConnection($connection))->not->toBeNull()
         ->and(($this->claimed)($connection->id()))->toBe([]);
+});
+
+it('keeps an organization from config usable when its entry changes or goes, also one synced before the sync noted it', function () {
+    $declared = ['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]];
+    $config = Container::getInstance()->make('config');
+    $this->services['connections']->syncFromConfig($declared);
+    $connection = $this->services['connections']->findByKey('config-shop');
+    $gone = ZohoConnections::organizationPending($connection);
+
+    // As an earlier version stored it.
+    $older = $this->services['connections']->updateSettings($connection, fn (array $s) => array_diff_key($s, [ZohoConnections::ORGANIZATION_DECLARED => 1]));
+    $config->set('cms.settings.aZoho.connections', $declared);
+    $known = ZohoConnections::organizationPending($older);
+    $report = $this->services['connections']->syncFromConfig($declared);
+    $config->set('cms.settings.aZoho.connections', ['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]]);
+
+    expect($gone)->toBeFalse()
+        ->and($known)->toBeFalse()
+        ->and($report)->toBe(['config-shop' => 'updated'])
+        ->and($this->services['connections']->syncFromConfig($declared))->toBe(['config-shop' => 'unchanged'])
+        ->and(ZohoConnections::organizationPending($this->services['connections']->findByKey('config-shop')))->toBeFalse();
 });
 
 it('finishes an organization chosen on the form of a connection declared in config without one', function () {

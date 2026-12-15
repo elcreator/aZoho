@@ -58,10 +58,17 @@ class ZohoConnectionSource implements ConnectionSource
             return new self($connections, $clients);
         }
 
-        // The organization field needs both its flag and the interface that lists its choices.
-        return property_exists(ConnectionField::class, 'choicesAfterConnect') && interface_exists(\Elcreator\aFina\Connections\ChoicesProvidingConnectionSource::class)
+        return self::offersOrganization()
             ? new ZohoOrganizationConnectionSource($connections, $clients)
             : new ZohoOAuthConnectionSource($connections, $clients);
+    }
+
+    /** Whether this aFina's form takes the organization: it needs both the field's flag and the interface that lists its choices. */
+    public static function offersOrganization(): bool
+    {
+        return interface_exists(\Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource::class)
+            && property_exists(ConnectionField::class, 'choicesAfterConnect')
+            && interface_exists(\Elcreator\aFina\Connections\ChoicesProvidingConnectionSource::class);
     }
 
     public function schemas(): array

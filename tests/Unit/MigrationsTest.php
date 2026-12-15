@@ -188,3 +188,13 @@ it('keys OAuth states by the kernel connection uuid', function () {
 
     expect(Schema::getColumnType('azoho_oauth_states', 'connection_id'))->toBe('integer');
 });
+
+it('never drops exported documents to change the id columns', function () {
+    ($this->tables)()->up();
+    $migration = require azohoPath('database/migrations/2026_12_15_100005_documents_connection_uuid.php');
+    $migration->up();
+    DB::table('azoho_documents')->insert(azohoDocument());
+
+    expect(fn () => $migration->down())->toThrow(RuntimeException::class)
+        ->and(DB::table('azoho_documents')->count())->toBe(1);
+});

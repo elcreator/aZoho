@@ -443,3 +443,68 @@ function azohoInvoiceBuilder(array $services, array $package = [], ?\Illuminate\
 
     return new \Elcreator\aZoho\Invoices\InvoiceBuilder($taxes, $resolvers['contacts'], $resolvers['items'], $resolvers['mappings'], $package, static fn () => $events);
 }
+
+/** An order source holding the snapshots of `$orders`, which a test may replace between calls. */
+function azohoShop(array $orders): \Elcreator\aFina\Commerce\OrderProviderInterface
+{
+    $shop = new class () implements \Elcreator\aFina\Commerce\OrderProviderInterface {
+        /** @var array<string, \Elcreator\aFina\Commerce\OrderSnapshot> */
+        public array $orders = [];
+
+        public int $reads = 0;
+
+        /** Runs before a read, e.g. to change an order meanwhile. @var (callable(self, string): void)|null */
+        public $onRead = null;
+
+        public function get(string $localId): \Elcreator\aFina\Commerce\OrderSnapshot
+        {
+            $this->reads++;
+
+            if ($this->onRead !== null) {
+                ($this->onRead)($this, $localId);
+            }
+
+            return $this->orders[$localId] ?? throw new \Elcreator\aFina\Commerce\NotFoundException('No order ' . $localId);
+        }
+    };
+
+    foreach ($orders as $order) {
+        $shop->orders[$order->localId] = $order;
+    }
+
+    return $shop;
+}
+
+/**
+ * The invoice export on the suite's database, wired as the provider wires it.
+ *
+ * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, orders: \Elcreator\aZoho\Orders\OrderSource}
+ */
+function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null): array
+{
+    $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
+    $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
+    $orders = new \Elcreator\aZoho\Orders\OrderSource($shop);
+    $documents = new \Elcreator\aZoho\Invoices\InvoiceDocuments($publisher, new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']);
+    $exporter = new \Elcreator\aZoho\Invoices\InvoiceExporter(azohoInvoiceBuilder($services, $package, $events), $documents, $services['clients'],
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config);
+
+    return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders];
+}
+
+/** A capture of these orders as the minimised view the consumer gets. */
+function azohoCapture(array $orderIds = ['813'], array $payload = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return azohoEvent('PaymentCaptured', 'afina', 'payment', 'a3f0c1d2-0000-4000-8000-000000000001', $payload + [
+        'environment' => 'live',
+        'method_code' => 'stripe',
+        'captured_at' => '2026-12-09T23:30:00.000Z',
+        'allocations' => array_map(static fn (string $id) => ['commerce_source' => 'scommerce', 'order_local_id' => $id, 'amount_minor' => 12300], $orderIds),
+    ]);
+}
+
+function azohoEvent(string $type, string $source, string $entity, string $id, array $payload): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Elcreator\aFina\Events\IntegrationEvent::newId(), $type, 1, $source, $entity, $id, null,
+        '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z', \Elcreator\aFina\Events\IntegrationEvent::newId(), null, $payload);
+}

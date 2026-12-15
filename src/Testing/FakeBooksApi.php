@@ -366,6 +366,11 @@ final class FakeBooksApi
             return $this->invoiceStatus($id, $segments[3]);
         }
 
+        // Emailing a draft marks it as sent (to verify).
+        if ($method === 'POST' && count($segments) === 3 && $segments[2] === 'email') {
+            return ($body['to_mail_ids'] ?? []) === [] ? throw self::invalid('to_mail_ids') : $this->invoiceStatus($id, 'sent');
+        }
+
         return self::invalidUrl();
     }
 
@@ -856,7 +861,7 @@ final class FakeBooksApi
             $rate = round((float) ($line['rate'] ?? $item['rate'] ?? 0), 2);
             $tax = $this->tax($line['tax_id'] ?? $item['tax_id'] ?? null);
             $percentage = isset($tax) ? (float) $tax['tax_percentage'] : 0.0;
-            $itemTotal = round($rate * $quantity, 2);
+            $itemTotal = round($rate * $quantity - (float) ($line['discount'] ?? 0), 2);
             $taxAmount = $inclusive
                 ? round($itemTotal - $itemTotal / (1 + $percentage / 100), 2)
                 : round($itemTotal * $percentage / 100, 2);

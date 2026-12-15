@@ -1,0 +1,469 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Invoices;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\References\ExternalReference;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\ConflictException;
+use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Http\ZohoHttpClient;
+use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\Settings;
+
+/**
+ * Exports one order as one Zoho invoice (§14, §21): create, keep the reference, finalize, record,
+ * announce. Each step is safe to run again and continues where an earlier run stopped, so a
+ * redelivered event or a crash never makes a second invoice.
+ *
+ * An invoice whose Zoho total differs from the order by more than the tolerance stays a draft
+ * with `drift_flag`: aZoho does not finalize an amount the order does not have.
+ */
+final class InvoiceExporter
+{
+    /** Shop statuses never exported (§14.1): deleted, cancelled, failed. */
+    public const NOT_EXPORTABLE = [0, 9, 13];
+
+    public const SKIPPED_STATUS = 'azoho.order.not_exportable';
+
+    /** A reference kept before the create: what was sent, so a lost answer is looked up by that and not by the order as it is later. */
+    private const ATTEMPT = 'azoho.invoice_attempt';
+
+    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    public function __construct(
+        private readonly InvoiceBuilder $builder,
+        private readonly InvoiceDocuments $documents,
+        private readonly ZohoClientFactory $clients,
+        private readonly ExternalReferenceRepository $references,
+        private readonly ZohoOperations $operations,
+        private readonly OrderSource $orders,
+        private readonly array $package,
+    ) {
+    }
+
+    public static function exportable(OrderSnapshot $order): bool
+    {
+        return !$order->deleted && !in_array($order->status, self::NOT_EXPORTABLE, true);
+    }
+
+    public function reference(OrderSnapshot $order, Connection $connection): ?ExternalReference
+    {
+        return $this->references->find($this->query($order, $connection));
+    }
+
+    /**
+     * @param string $trigger an InvoiceTrigger value; kept from the first export
+     * @param \DateTimeImmutable|null $paidAt when the payment that triggered it was captured
+     * @param IntegrationEvent|null $cause the event that triggered it; null for a manual export
+     * @return array<string, mixed> what was done, for the delivery receipt; no personal data
+     * @throws AZohoException
+     */
+    public function export(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt = null, ?IntegrationEvent $cause = null): array
+    {
+        if (!self::exportable($order)) {
+            return ['skipped' => self::SKIPPED_STATUS, 'order' => $order->localId];
+        }
+
+        $reference = $this->reference($order, $connection);
+
+        if ($reference === null) {
+            $reference = $this->create($order, $connection, $trigger, $paidAt);
+            // An order update handled while the invoice was being created found no reference to act on.
+            $order = $this->orders->get($order->localId);
+        }
+
+        // Before it is finalized: a draft follows the order, anything else is flagged and stays as it is.
+        if (($reference->metadata['order_hash'] ?? null) !== self::hash($order)) {
+            $this->orderChanged($order, $connection, $cause);
+            $reference = $this->reference($order, $connection) ?? $reference;
+        }
+
+        return $this->finish($order, $connection, $reference, $cause);
+    }
+
+    /**
+     * An order changed after its export (§9.2): a draft follows it while `policy.update_draft`; an
+     * invoice finalized in Zoho is never rewritten, only flagged.
+     *
+     * @return array<string, mixed>
+     * @throws AZohoException
+     */
+    public function orderChanged(OrderSnapshot $order, Connection $connection, ?IntegrationEvent $cause = null): array
+    {
+        $reference = $this->reference($order, $connection);
+
+        if ($reference === null || !self::exportable($order)) {
+            return ['skipped' => $reference === null ? 'no_invoice' : self::SKIPPED_STATUS, 'order' => $order->localId];
+        }
+
+        $row = $this->row($order, $connection, $reference);
+        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+
+        if (($reference->metadata['order_hash'] ?? null) === self::hash($order)) {
+            $this->documents->current($row, $total, $this->tolerance($order, $connection));
+
+            return ['skipped' => 'unchanged', 'order' => $order->localId];
+        }
+
+        if (!(bool) $row->finalized && (bool) $this->setting($connection, 'policy.update_draft', true)) {
+            // The accountant may have finalized or deleted it since aZoho last looked.
+            $status = $this->read($connection, $reference->externalId)['status'] ?? InvoiceDocuments::DELETED;
+
+            if ($status === InvoiceDocuments::DRAFT) {
+                return $this->finish($order, $connection, $this->revise($order, $connection, $reference), $cause);
+            }
+
+            $this->documents->status($row, $status);
+        }
+
+        $this->documents->outdated($row, $total);
+
+        return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
+    }
+
+    /** Creates the invoice, or finds the one an interrupted run created, and keeps its reference. */
+    private function create(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt): ExternalReference
+    {
+        $key = $this->key($order, $connection, 'invoice.create');
+        $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
+        $client = $this->clients->forConnection($connection);
+        $ambiguous = [];
+
+        try {
+            // One create per order: an order corrected after a refusal is not another request.
+            $invoice = $this->operations->write($connection, 'invoice.create', $key, ['order' => ConnectionRouter::orderType($order) . '-' . $order->localId],
+                function () use ($order, $client, $draft, $connection): array {
+                    $this->references->attach(new ReferenceBinding($this->query($order, $connection, self::ATTEMPT), self::attemptId($order, $connection), self::sent($order, $draft)));
+
+                    return $this->send($client, $draft, $connection);
+                },
+                function () use ($order, $client, $draft, $connection, $key, &$ambiguous): Recovery {
+                    $found = $this->search($client, $this->attempt($order, $connection, $draft), $connection, $key);
+
+                    if ($found === null) {
+                        return Recovery::inconclusive('Zoho returned more invoices than one page for the reference.');
+                    }
+
+                    $ambiguous = count($found) > 1 ? array_column($found, 'zoho_id') : [];
+
+                    return match (count($found)) {
+                        0 => Recovery::absent(),
+                        1 => Recovery::found($found[0] + ['adopted' => true]),
+                        default => Recovery::inconclusive('Zoho holds several invoices with the reference.'),
+                    };
+                });
+        } catch (InDoubtException $e) {
+            if ($ambiguous === []) {
+                throw $e;
+            }
+
+            throw new ConflictException(ConflictException::AMBIGUOUS, "Zoho holds several invoices with the reference {$draft->reference()}.", [
+                'order' => $order->localId,
+                'candidates' => $ambiguous,
+            ]);
+        }
+
+        $sent = $this->attempt($order, $connection, $draft);
+        $reference = $this->attach($order, $connection, (string) $invoice['zoho_id'], [
+            'trigger' => $trigger,
+            'routed_connection_key' => $connection->accountKey(),
+            'order_hash' => $sent['order_hash'],
+            'contact_id' => $sent['contact_id'],
+            'number' => (string) ($invoice['number'] ?? ''),
+            'reference' => $sent['reference'],
+            'date' => (string) ($invoice['date'] ?? '') ?: $sent['date'],
+            'adopted' => (bool) ($invoice['adopted'] ?? false),
+            'revision' => 0,
+        ]);
+        $this->documents->store($connection, $order, $reference, $invoice, $draft->orderTotal, $draft->tolerance);
+
+        return $reference;
+    }
+
+    /** @return array{order_hash: string, contact_id: string, reference: string, date: string} */
+    private static function sent(OrderSnapshot $order, InvoiceDraft $draft): array
+    {
+        return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'date' => $draft->date()];
+    }
+
+    /**
+     * What the last create sent; the draft at hand when none was recorded.
+     *
+     * @return array{order_hash: string, contact_id: string, reference: string, date: string}
+     */
+    private function attempt(OrderSnapshot $order, Connection $connection, InvoiceDraft $draft): array
+    {
+        return ($this->references->find($this->query($order, $connection, self::ATTEMPT))?->metadata ?? []) + self::sent($order, $draft);
+    }
+
+    private static function attemptId(OrderSnapshot $order, Connection $connection): string
+    {
+        return 'attempt-' . hash('sha256', $connection->id() . "\n" . ConnectionRouter::orderType($order) . "\n" . $order->localId);
+    }
+
+    /** @return array<string, mixed> */
+    private function send(ZohoHttpClient $client, InvoiceDraft $draft, Connection $connection): array
+    {
+        try {
+            $invoice = self::state($client->post('/invoices', $draft->payload, $draft->query)->json('invoice', []));
+        } catch (AZohoException $e) {
+            // Which code Zoho gives a taken number is to verify, so ask for the number instead.
+            if (isset($draft->payload['invoice_number']) && in_array($e->context['http_status'] ?? null, [400, 409, 422], true)
+                && $this->numberTaken($client, (string) $draft->payload['invoice_number'])) {
+                throw new ConflictException(ConflictException::DUPLICATE_NUMBER, "Zoho already has an invoice {$draft->payload['invoice_number']}.", ['invoice_number' => $draft->payload['invoice_number']]);
+            }
+
+            throw $e;
+        }
+
+        if ($invoice['zoho_id'] === '') {
+            throw new InDoubtException('Zoho accepted the invoice without returning its id.');
+        }
+
+        return $invoice;
+    }
+
+    private function numberTaken(ZohoHttpClient $client, string $number): bool
+    {
+        foreach ((array) $client->get('/invoices', ['invoice_number' => $number])->json('invoices', []) as $row) {
+            if (is_array($row) && (string) ($row['invoice_number'] ?? '') === $number) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The invoices that can be the one a lost answer left behind (§21.3). Zoho may ignore a filter
+     * it does not take, so reference and customer are compared here too.
+     *
+     * @param array{contact_id: string, reference: string} $sent
+     * @return list<array<string, mixed>>|null null when the list is longer than one page
+     */
+    private function search(ZohoHttpClient $client, array $sent, Connection $connection, string $key): ?array
+    {
+        $response = $client->get('/invoices', ['reference_number' => $sent['reference'], 'customer_id' => $sent['contact_id']]);
+
+        if ((bool) $response->json('page_context.has_more_page', false)) {
+            return null;
+        }
+
+        $rows = array_values(array_filter((array) $response->json('invoices', []), static fn ($row) => is_array($row)
+            && (string) ($row['reference_number'] ?? '') === $sent['reference'] && (string) ($row['customer_id'] ?? '') === $sent['contact_id']));
+        $field = $this->setting($connection, 'dedupe.custom_field_api_name');
+
+        if (is_string($field) && $field !== '') {
+            $rows = array_values(array_filter($rows, fn (array $row) => $this->carries($client, (string) $row['invoice_id'], $field, $key)));
+        }
+
+        return array_map(self::state(...), $rows);
+    }
+
+    /** Whether the invoice carries the operation key in the configured custom field. */
+    private function carries(ZohoHttpClient $client, string $invoiceId, string $field, string $key): bool
+    {
+        foreach ((array) $client->get('/invoices/' . rawurlencode($invoiceId))->json('invoice.custom_fields', []) as $row) {
+            if (is_array($row) && ($row['api_name'] ?? null) === $field && (string) ($row['value'] ?? '') === $key) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Rewrites a draft from the order as it is now; the date and number stay. */
+    private function revise(OrderSnapshot $order, Connection $connection, ExternalReference $reference): ExternalReference
+    {
+        $metadata = $reference->metadata ?? [];
+        $hash = self::hash($order);
+        $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), null, (string) ($metadata['date'] ?? '') ?: null, $this->key($order, $connection, 'invoice.create'));
+        $payload = array_diff_key($draft->payload, ['invoice_number' => true]);
+        $client = $this->clients->forConnection($connection);
+        $path = '/invoices/' . rawurlencode($reference->externalId);
+        // The revision tells A→B from a later A→B again, which the runner would otherwise replay without sending.
+        $revision = (int) ($metadata['revision'] ?? 0) + 1;
+        $invoice = $this->operations->write($connection, 'invoice.update_draft', $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($hash, 0, 16)),
+            ['invoice_id' => $reference->externalId, 'order_hash' => $hash],
+            static fn () => self::state($client->put($path, $payload)->json('invoice', [])),
+            function () use ($connection, $reference): Recovery {
+                $current = $this->read($connection, $reference->externalId);
+
+                // The same full update is safe to send again while the invoice is a draft.
+                return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current);
+            });
+        $reference = $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
+        $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
+
+        return $reference;
+    }
+
+    /** Finalizes, records and announces an invoice that has its reference. */
+    private function finish(OrderSnapshot $order, Connection $connection, ExternalReference $reference, ?IntegrationEvent $cause): array
+    {
+        $row = $this->row($order, $connection, $reference);
+
+        if ($row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag && self::exportable($order) && ($reference->metadata['trigger'] ?? null) !== InvoiceTrigger::MANUAL
+            && !(bool) $this->setting($connection, 'invoice.create_as_draft_only', false)) {
+            $this->finalize($order, $connection, $reference, $row);
+            $row = $this->documents->find($connection, $reference->externalId);
+        }
+
+        $this->documents->register($connection, $order, $reference, $row);
+        $this->documents->announce($connection, $order, $reference, $row, $cause);
+
+        return $this->receipt($reference, $row);
+    }
+
+    /** Sends the invoice by email, or marks it as sent (§14.9); either finalizes it. */
+    private function finalize(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row): void
+    {
+        $email = trim((string) $order->customer?->email);
+        $mail = (bool) $this->setting($connection, 'invoice.send_email', false) && $email !== '';
+
+        if (!$mail && !(bool) $this->setting($connection, 'invoice.mark_sent', true)) {
+            return;
+        }
+
+        $client = $this->clients->forConnection($connection);
+        $path = '/invoices/' . rawurlencode($reference->externalId);
+        $operation = $mail ? 'invoice.email' : 'invoice.mark_sent';
+        $result = $this->operations->write($connection, $operation, $this->key($order, $connection, $operation), ['invoice_id' => $reference->externalId],
+            static function () use ($client, $path, $mail, $email): array {
+                $mail ? $client->post($path . '/email', ['to_mail_ids' => [$email]]) : $client->post($path . '/status/sent');
+
+                return ['status' => 'sent'];
+            },
+            function () use ($connection, $reference): Recovery {
+                $current = $this->read($connection, $reference->externalId);
+
+                return $current !== null && $current['status'] !== InvoiceDocuments::DRAFT ? Recovery::found(['status' => $current['status']]) : Recovery::absent();
+            }, OperationClass::FINANCIAL_WRITE);
+        // A recovery may find it paid or void meanwhile.
+        $this->documents->status($row, (string) ($result['status'] ?? 'sent'));
+    }
+
+    /** The stored row; read from Zoho when a crash came between the reference and the row. */
+    private function row(OrderSnapshot $order, Connection $connection, ExternalReference $reference): object
+    {
+        $row = $this->documents->find($connection, $reference->externalId);
+
+        if ($row !== null) {
+            return $row;
+        }
+
+        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $invoice = $this->read($connection, $reference->externalId)
+            ?? ['zoho_id' => $reference->externalId, 'number' => (string) ($reference->metadata['number'] ?? ''), 'status' => InvoiceDocuments::DELETED, 'total' => $total, 'balance' => '0'];
+
+        return $this->documents->store($connection, $order, $reference, $invoice, $total, $this->tolerance($order, $connection));
+    }
+
+    /** @return array<string, mixed>|null null when Zoho no longer has the invoice */
+    private function read(Connection $connection, string $invoiceId): ?array
+    {
+        try {
+            return self::state($this->clients->forConnection($connection)->get('/invoices/' . rawurlencode($invoiceId))->json('invoice', []));
+        } catch (AZohoException $e) {
+            if (($e->context['http_status'] ?? null) === 404) {
+                return null;
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * The minimal state kept of a Zoho invoice (§21.1); amounts as decimal strings.
+     *
+     * @return array{zoho_id: string, number: string, status: string, total: string, balance: string, date: string, exchange_rate: ?string}
+     */
+    private static function state(mixed $invoice): array
+    {
+        $invoice = is_array($invoice) ? $invoice : [];
+
+        return [
+            'zoho_id' => (string) ($invoice['invoice_id'] ?? ''),
+            'number' => (string) ($invoice['invoice_number'] ?? ''),
+            'status' => (string) ($invoice['status'] ?? InvoiceDocuments::DRAFT),
+            'total' => Decimal::of($invoice['total'] ?? '0'),
+            'balance' => Decimal::of($invoice['balance'] ?? $invoice['total'] ?? '0'),
+            'date' => (string) ($invoice['date'] ?? ''),
+            'exchange_rate' => is_numeric($invoice['exchange_rate'] ?? null) ? Decimal::of($invoice['exchange_rate']) : null,
+        ];
+    }
+
+    /**
+     * What of an order an invoice shows. Payment and fulfilment changes are not in it, so they
+     * never touch the invoice; the customer data is kept as a hash only.
+     */
+    private static function hash(OrderSnapshot $order): string
+    {
+        $data = $order->toArray();
+
+        return hash('sha256', json_encode([
+            array_intersect_key($data, array_flip(['reference', 'currency', 'total', 'totals', 'lines', 'customer', 'billing_address', 'delivery_required', 'shipping_method'])),
+            $order->shipping['cost'] ?? null,
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+    }
+
+    private function tolerance(OrderSnapshot $order, Connection $connection): string
+    {
+        return $this->builder->tolerance($connection, count($order->lines) + (isset($order->shipping['cost']) || $order->totals?->shippingGross !== null ? 1 : 0));
+    }
+
+    /** @param array<string, mixed> $metadata */
+    private function attach(OrderSnapshot $order, Connection $connection, string $invoiceId, array $metadata): ExternalReference
+    {
+        try {
+            return $this->references->attach(new ReferenceBinding($this->query($order, $connection), $invoiceId, $metadata));
+        } catch (ReferenceException $e) {
+            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => ConnectionRouter::INVOICE_ENTITY, 'invoice_id' => $invoiceId]);
+        }
+    }
+
+    private function query(OrderSnapshot $order, Connection $connection, string $entity = ConnectionRouter::INVOICE_ENTITY): ReferenceQuery
+    {
+        return new ReferenceQuery(ZohoConnections::PROVIDER, $entity, ConnectionRouter::orderType($order), $order->localId, $connection->id(), $connection->environment());
+    }
+
+    private function key(OrderSnapshot $order, Connection $connection, string $operation, ?string $qualifier = null): string
+    {
+        return ZohoOperations::key($connection->id(), $operation, ConnectionRouter::orderType($order) . '-' . $order->localId, $qualifier);
+    }
+
+    /** @return array<string, mixed> */
+    private function receipt(ExternalReference $reference, object $row): array
+    {
+        return [
+            'invoice_id' => (string) $row->zoho_id,
+            'number' => (string) $row->zoho_number,
+            'status' => (string) $row->status,
+            'total' => Decimal::round((string) $row->total, 2),
+            'currency' => (string) $row->currency,
+            'trigger' => (string) ($reference->metadata['trigger'] ?? ''),
+            'adopted' => (bool) ($reference->metadata['adopted'] ?? false),
+            'drift' => (bool) $row->drift_flag ? Decimal::round((string) $row->drift_amount, 2) : null,
+        ];
+    }
+
+    private function setting(Connection $connection, string $key, mixed $default = null): mixed
+    {
+        return Settings::get($connection, $this->package, $key, $default);
+    }
+}

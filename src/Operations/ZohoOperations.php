@@ -56,19 +56,21 @@ final class ZohoOperations
     }
 
     /**
-     * Runs one NORMAL_WRITE and returns what the effect (or the recovery) returned.
+     * Runs one write and returns what the effect (or the recovery) returned.
      *
      * @param array<string, mixed> $body what makes the request this one; its hash guards the key
      * @param callable(): array<string, mixed> $effect sends the write; returns the minimal result
      * @param callable(): Recovery $recover looks the record up in Zoho after an unknown outcome
+     * @param OperationClass $class FINANCIAL_WRITE for a write that finalizes a document or moves money (§21.1)
      * @return array<string, mixed>
      * @throws AZohoException the effect's own failure, InDoubtException while the outcome is open,
      *     ConflictException when the key holds another request
      */
-    public function write(Connection $connection, string $operation, string $key, array $body, callable $effect, callable $recover): array
+    public function write(Connection $connection, string $operation, string $key, array $body, callable $effect, callable $recover,
+        OperationClass $class = OperationClass::NORMAL_WRITE): array
     {
         $thrown = null;
-        $request = new OperationRequest($key, OperationClass::NORMAL_WRITE, $body, self::SCOPE, $connection->id(), $connection->environment(),
+        $request = new OperationRequest($key, $class, $body, self::SCOPE, $connection->id(), $connection->environment(),
             $connection->accountKey(), $operation, recovery: RecoveryStrategy::QUERY);
 
         try {

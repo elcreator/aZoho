@@ -5,28 +5,17 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- Back from Zoho's consent screen, the manager answered "Request blocked: the browser did not confirm it came from
-  this site" instead of the aZoho page with the outcome: the redirect kept Zoho's Referer, and a `Referrer-Policy`
-  header on it loses to one the web server adds. A callback reached from another site now answers with a page that
-  carries no referrer and navigates on to the same URL.
-
-### Changed
-
-- aFina's connection screen, CLI and MCP tools refuse a Zoho account key out of form (1 to 64 lower-case letters,
-  digits, `-` or `_`, starting with a letter or digit) before saving, and the form says so: aZoho declares the form as
-  the schema's account pattern. It needs an aFina with account patterns; with an older one the connection is saved
-  and its check reports the key as an error, as before.
-
-- The manager menu icon is the Tabler `file-invoice` when the installed blade-tabler-icons has it (then `receipt`,
-  then Font Awesome): Evolution 3.6 no longer loads Font Awesome, so the old icon showed blank there.
-- `enabled` reads `AZOHO_ENABLED`; when off, the package registers nothing in the core (also the Zoho connection kind and console commands).
-- README shortened; the manuals moved to `docs/` pages.
-- New `docs/configuration.md`: every option of the package, where it is set and its default.
+**Upgrade note:** add aFina's OAuth callback URL (`https://your-site/afina/oauth/callback`, or the one aFina's
+connection card shows) as a redirect URI of your client in the Zoho API Console. Connections connected with 0.1.7
+keep working without a reconnect.
 
 ### Added
 
+- Connect a Zoho account from aFina's connection card (aFina with its public OAuth callback and token endpoint
+  choice): aFina runs the sign-in, takes the token endpoint of the login's data centre from Zoho's
+  `accounts-server` (Zoho's accounts hosts only) and keeps it for refresh and revoke. aZoho refuses a grant of
+  another data centre than the chosen organization and records the data centre and `api_domain` of an accepted
+  one. A connection whose OAuth client comes from the environment keeps aZoho's own connect.
 - Package skeleton: service provider, `config/aZoho.php` merged under `cms.settings.aZoho`, English messages.
 - Migrations for the aZoho tables (`azoho_documents`, `azoho_oauth_states`, `azoho_rate_windows`) and the
   `azoho_view` / `azoho_manage` manager permissions.
@@ -70,6 +59,22 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- The grant is stored under aFina's OAuth keys (`expires_at`, `oauth_issued_at`, `grant_client`, `oauth_scope`,
+  `oauth_claims`) by every path: aFina's Connect, the self-client code, aZoho's callback and the token refresh. A
+  grant stored by 0.1.7 (`access_token_expires_at`, `api_domain`, `granted_scopes`) is moved under the row lock on
+  its first refresh or check; its refresh token stays. A token refresh no longer raises `credentials_revision`.
+- The connection check reports missing scopes from the stored scope list, and lifts `needs_reauth` for a grant
+  stored after it.
+- aFina's connection screen, CLI and MCP tools refuse a Zoho account key out of form (1 to 64 lower-case letters,
+  digits, `-` or `_`, starting with a letter or digit) before saving, and the form says so: aZoho declares the form as
+  the schema's account pattern. It needs an aFina with account patterns; with an older one the connection is saved
+  and its check reports the key as an error, as before.
+
+- The manager menu icon is the Tabler `file-invoice` when the installed blade-tabler-icons has it (then `receipt`,
+  then Font Awesome): Evolution 3.6 no longer loads Font Awesome, so the old icon showed blank there.
+- `enabled` reads `AZOHO_ENABLED`; when off, the package registers nothing in the core (also the Zoho connection kind and console commands).
+- README shortened; the manuals moved to `docs/` pages.
+- New `docs/configuration.md`: every option of the package, where it is set and its default.
 - New `docs/configuration.md`: every option of the package, where it is set and its default.
 
 - The daily throttle is kept on the kernel connection (`throttled_until`, aFina K33) instead of `azoho_rate_windows`.
@@ -81,3 +86,18 @@ All notable changes to this package are recorded here. The format follows
   them and aFina's screen can edit them.
 - `azoho_organization_claims` keeps one connection per data centre and organization, so two concurrent choices of
   the same organization cannot both succeed.
+
+### Deprecated
+
+- `POST connections/{id}/oauth/start` and the public `azoho/oauth/callback`: use aFina's Connect. Kept for one
+  release. A state the callback does not know goes on to aFina's callback, which shows the outcome on its card.
+
+### Fixed
+
+- After connecting, the connection card kept the check from before ("Connect the Zoho account in aZoho (OAuth) to
+  use this connection", `connected` false) until a manual test. A new grant is now checked at once.
+
+- Back from Zoho's consent screen, the manager answered "Request blocked: the browser did not confirm it came from
+  this site" instead of the aZoho page with the outcome: the redirect kept Zoho's Referer, and a `Referrer-Policy`
+  header on it loses to one the web server adds. A callback reached from another site now answers with a page that
+  carries no referrer and navigates on to the same URL.

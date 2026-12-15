@@ -20,10 +20,12 @@ Add `environment` (`live`, the default, or `test`) for a connection that takes t
 
 aZoho also declares the Zoho kind to the aFina kernel, so a Zoho connection can be created and edited from aFina's
 connection screen, CLI and MCP tools as well: account (the connection key, in the same form as `key` above; aFina
-refuses any other), label, data centre and the OAuth client. Connecting the account (step 2)
-and choosing the organization (step 3) always happen in aZoho. aFina's "test" button reports `pending_auth` until
-the account is connected, and `active` only after a successful read from Zoho (before step 3 it adds "Choose the
-Zoho organization"). It never lifts `needs_reauth`, and it leaves a paused or disabled connection alone. Saving the form in aFina
+refuses any other), label, data centre and the OAuth client. With an aFina that has its own Connect (step 2a),
+the account is connected from aFina's connection card; choosing the organization (step 3) happens in aZoho.
+aFina's "test" button reports `pending_auth` until the account is connected, and `active` only after a successful
+read from Zoho (before step 3 it adds "Choose the Zoho organization"). It lifts `needs_reauth` only for a grant
+stored after it, and it leaves a paused or disabled connection alone. Every new grant, from either path, is
+checked at once, so the card shows the new state without a manual test. Saving the form in aFina
 keeps the tokens and the organization; changing the data centre afterwards asks for a new grant. aFina refuses to
 delete a connection that has Zoho documents or a stored grant: disconnect it in aZoho first.
 
@@ -36,7 +38,32 @@ command creates are ordinary connections of the aFina store, editable in aFina's
 deletes a connection, skips keys of connections created by hand, and never overwrites a setting changed in the
 UI, unless you pass `--force`.
 
-### 2a. Server-based client (normal case)
+### 2a. Server-based client through aFina's Connect (normal case)
+
+Needs an aFina with Connect that picks the token endpoint from the redirect back (aFina's public OAuth callback and
+token endpoint choice).
+
+1. In the Zoho API Console, add a **Server-based Applications** client. Set the redirect URI to aFina's callback
+   that the connection card shows (`https://your-site/afina/oauth/callback` unless aFina's `oauth.callback_url`
+   says otherwise). Enable multi-DC if the console offers it.
+2. Store the client id and secret on the connection (step 1). A client from the environment
+   (`AZOHO_CLIENT_ID`) is aZoho's only: such a connection shows no Connect in aFina and connects as in the next
+   section.
+3. Press **Connect** on the connection card, sign in to Zoho and accept. aZoho's profile asks for the Books scopes,
+   offline access and consent, so Zoho issues a refresh token.
+4. Zoho sends the browser back with `accounts-server`, the accounts host of your Zoho login. aFina accepts it only
+   when it is one of Zoho's accounts hosts (`https://`, no port or path), exchanges the code there and keeps that
+   token endpoint for every refresh and the revoke. aZoho records that data centre and Zoho's `api_domain` in the
+   settings, and refuses a login of another data centre once an organization is chosen (connect with a login of
+   that data centre, or disconnect first). The connection is then checked and becomes active.
+
+**Upgrade note (from aZoho 0.1.7):** add aFina's callback URL as a redirect URI of your client in the Zoho API
+Console; keep the old `azoho/oauth/callback` URI for this release. A connection connected with 0.1.7 keeps working
+without a reconnect: its grant moves to aFina's OAuth keys on the first token refresh or check.
+
+### 2a (deprecated). Server-based client through aZoho
+
+Kept for one release, and for a connection whose OAuth client comes from the environment.
 
 1. In the Zoho API Console, add a **Server-based Applications** client. Set the redirect URI to
    `https://your-site/azoho/oauth/callback` (the site URL plus `azoho/oauth/callback`). Enable multi-DC if the
@@ -53,7 +80,8 @@ If Zoho answers from another data centre than the one you picked, aZoho uses and
 is public (Zoho calls it from your browser without a manager session); the state is its authorization. With
 aCloudflare installed, aZoho announces the path through `aCloudflare.CollectBypass` so the edge never caches or
 challenges it. A refused state or accounts host fires the string event `azoho.WebhookRejected`
-`{route, reason, ip, at}` for aAnalytics or an edge rule.
+`{route, reason, ip, at}` for aAnalytics or an edge rule. A state aZoho does not know goes on to aFina's callback
+where aFina has one, which finishes an aFina sign-in or names the outcome on its connection card.
 
 ### 2b. Self client (intranet, staging, quick test)
 
@@ -63,6 +91,7 @@ Use this when your browser cannot reach the site's callback URL.
 2. `GET oauth/scopes` gives the scope string. In the console choose **Generate Code**, paste the scopes, pick a
    duration and copy the code. It is valid for 2 minutes.
 3. `POST connections/{id}/oauth/self-client` with `data_centre` (the one of your Zoho account) and `code`.
+   The grant is stored the way aFina's Connect stores it, so aFina's card shows the connection as connected.
 
 ### 3. Choose the organization
 
@@ -83,8 +112,13 @@ rest is kept.
 
 Access tokens last an hour. aZoho renews one 2 minutes before it expires, under the kernel's connection lock, so
 many workers renew it once between them. If Zoho refuses the refresh token (revoked in Zoho, or the client was
-deleted), the connection moves to **needs reauth** and exports wait without using attempts. Run step 2a or 2b
-again on the same connection: it becomes active and the waiting exports continue.
+deleted), the connection moves to **needs reauth** and exports wait without using attempts. Connect again (step
+2a or 2b) on the same connection: it becomes active and the waiting exports continue.
+
+The grant lives in the connection's encrypted credentials under aFina's OAuth keys (`access_token`,
+`refresh_token`, `expires_at`, `oauth_issued_at`, `grant_client`, `oauth_scope`, `oauth_claims` with `api_domain`,
+and `oauth_token_url` after aFina's Connect), whichever path stored it. aZoho renews the token itself, which also
+serves a client from the environment.
 
 `POST connections/{id}/disconnect` with `confirm=1` disables the connection, revokes the refresh token at Zoho and
 wipes the tokens. If Zoho cannot be reached, the connection is still disconnected locally and the failed revoke is

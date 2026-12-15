@@ -50,7 +50,9 @@ class InvoiceExportCommand extends Command
 
         $this->line("[azoho:invoice:export] order {$id}: invoice {$receipt['number']} ({$receipt['status']}), {$receipt['total']} {$receipt['currency']}, connection {$connection->accountKey()}");
 
-        if ($receipt['drift'] !== null) {
+        if ($receipt['order_changed']) {
+            $this->warn('The order changed after its invoice could not follow it any more; check the invoice in Zoho.');
+        } elseif ($receipt['drift'] !== null) {
             $this->warn("The Zoho total differs from the order by {$receipt['drift']} {$receipt['currency']}; check the invoice in Zoho.");
         }
 

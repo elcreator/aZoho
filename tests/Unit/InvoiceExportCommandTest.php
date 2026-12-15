@@ -56,3 +56,14 @@ it('says why an order is not exported', function () {
         ->and($none)->toContain('the shop has no order 999')
         ->and($this->fake->records('invoices'))->toBe([]);
 });
+
+it('warns that the order changed after its invoice was finalized, not of a difference of zero', function () {
+    ($this->run)('813');
+    $id = $this->fake->records('invoices')[0]['invoice_id'];
+    $this->services['clients']->forConnection($this->connection)->post("/invoices/{$id}/status/sent");
+    $this->shop->orders['813'] = azohoSimpleOrder(['customerId' => '16']);
+    [, $text] = ($this->run)('813');
+
+    expect($text)->toContain('The order changed after its invoice')
+        ->and($text)->not->toContain('differs');
+});

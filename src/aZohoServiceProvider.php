@@ -11,6 +11,7 @@ use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
@@ -183,7 +184,8 @@ class aZohoServiceProvider extends ServiceProvider
             return;
         }
 
-        // Consumers go in when the registry is built: before the delivery worker reads the minimisation policy.
+        // Consumers and their policies go in when the registry is built; the minimiser reads the policies once, so the registry comes first.
+        $this->app->beforeResolving(Minimiser::class, static fn (string $abstract, array $parameters, $app) => $app->make(SubscriptionRegistry::class));
         $this->whenResolved(SubscriptionRegistry::class, static function (SubscriptionRegistry $registry, $app): void {
             try {
                 if (ConnectionRepository::installed()) {

@@ -63,6 +63,11 @@ final class InvoiceDelivery
             return self::skipped('own_event');
         }
 
+        // A capture a provider imports later is history, as are the orders aFina imports.
+        if (($event->payload['backfill'] ?? false) === true) {
+            return self::skipped('backfill');
+        }
+
         $orders = [];
 
         foreach ((array) ($event->payload['allocations'] ?? []) as $allocation) {

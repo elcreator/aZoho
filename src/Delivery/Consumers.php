@@ -22,7 +22,7 @@ use Illuminate\Contracts\Config\Repository;
 final class Consumers
 {
     public const ORDERS_ALLOW = ['/environment', '/backfill'];
-    public const PAYMENTS_ALLOW = ['/allocations', '/environment', '/method_code', '/captured_at'];
+    public const PAYMENTS_ALLOW = ['/allocations', '/environment', '/method_code', '/captured_at', '/backfill'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */
     public function __construct(private readonly \Closure $delivery)

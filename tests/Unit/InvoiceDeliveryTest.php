@@ -9,11 +9,14 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\EventRecord;
+use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Outbox\OutboxPublisher;
@@ -170,6 +173,26 @@ it('wakes a parked delivery when an aZoho mapping is saved', function () {
 
     expect($untouched)->toBe($later)
         ->and(DB::table('afina_deliveries')->value('next_at'))->not->toBe($later);
+});
+
+it('does not invoice the history of payments a provider imports', function () {
+    $event = azohoCapture(['813'], ['backfill' => true]);
+
+    expect(($this->payment)($event)->receipt['skipped'])->toBe('backfill')
+        ->and(Consumers::PAYMENTS_ALLOW)->toContain('/backfill')
+        ->and($this->fake->records('invoices'))->toBe([]);
+});
+
+it('gives the minimiser the policies of its consumers even when it is resolved first', function () {
+    $this->app->instance('config', new Repository(['cms' => ['settings' => ['aZoho' => ['enabled' => true], 'aFina' => []]]]));
+    $this->app->singleton(SubscriptionRegistry::class);
+    $this->app->singleton(Minimiser::class, fn ($app) => Minimiser::fromConfig((array) $app['config']->get('cms.settings.aFina.minimisation', [])));
+    (new aZohoServiceProvider($this->app))->register();
+    $minimiser = $this->app->make(Minimiser::class);
+    $event = azohoCapture();
+    $view = $minimiser->project(new EventRecord($event, 1, EventValidator::aggregateKey($event->source, $event->source_entity_type, $event->source_entity_id), 1, EventValidator::payloadHash($event->payload), 'eu'), 'azoho/' . $this->connection->id() . '/payments.v1');
+
+    expect($view->event->payload['allocations'])->toBe($event->payload['allocations']);
 });
 
 it('wires the export in the service provider, and nothing while the package is off', function (bool $enabled) {

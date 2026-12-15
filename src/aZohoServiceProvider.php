@@ -6,19 +6,31 @@ namespace Elcreator\aZoho;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
+use Elcreator\aZoho\Console\InvoiceExportCommand;
 use Elcreator\aZoho\Console\MappingsExportCommand;
 use Elcreator\aZoho\Console\MappingsImportCommand;
 use Elcreator\aZoho\Console\MetadataCommand;
 use Elcreator\aZoho\Contacts\ContactResolver;
+use Elcreator\aZoho\Delivery\Consumers;
+use Elcreator\aZoho\Delivery\InvoiceDelivery;
 use Elcreator\aZoho\Http\KernelThrottleStore;
 use Elcreator\aZoho\Http\ThrottleStore;
 use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Items\ItemResolver;
 use Elcreator\aZoho\Mappings\MappingExporter;
 use Elcreator\aZoho\Mappings\MappingImporter;
@@ -128,8 +140,75 @@ class aZohoServiceProvider extends ServiceProvider
             new TaxContextFactory($app->make(Mappings::class), self::package($app)),
             new TaxDecisionValidator(self::package($app), $app->make(ZohoClientFactory::class)->clock()),
         ));
+        $this->registerInvoices();
         $this->app->singleton(MappingExporter::class, static fn ($app) => new MappingExporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
         $this->app->singleton(MappingImporter::class, static fn ($app) => new MappingImporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
+    }
+
+    /** Invoice export (§14): lazy services, and the consumers of the connections that export. */
+    private function registerInvoices(): void
+    {
+        $this->app->singleton(InvoiceTrigger::class, static fn ($app) => new InvoiceTrigger($app->make(Mappings::class), self::package($app)));
+        $this->app->singleton(InvoiceBuilder::class, static fn ($app) => new InvoiceBuilder(
+            $app->make(OrderTaxes::class),
+            $app->make(ContactResolver::class),
+            $app->make(ItemResolver::class),
+            $app->make(Mappings::class),
+            self::package($app),
+            static fn () => $app->bound('events') ? $app->make('events') : null,
+        ));
+        $this->app->singleton(InvoiceDocuments::class, static fn ($app) => new InvoiceDocuments(
+            $app->make(EventPublisher::class),
+            $app->make(DocumentRegistry::class),
+            $app->make(ZohoClientFactory::class)->clock(),
+            $app->bound('log') ? $app->make('log') : null,
+        ));
+        $this->app->singleton(InvoiceExporter::class, static fn ($app) => new InvoiceExporter(
+            $app->make(InvoiceBuilder::class),
+            $app->make(InvoiceDocuments::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(ZohoOperations::class),
+            $app->make(OrderSource::class),
+            self::package($app),
+        ));
+        $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
+            $app->make(ZohoConnections::class),
+            $app->make(OrderSource::class),
+            $app->make(ConnectionRouter::class),
+            $app->make(InvoiceTrigger::class),
+            $app->make(InvoiceExporter::class),
+        ));
+
+        if (!self::enabled($this->app)) {
+            return;
+        }
+
+        // Consumers and their policies go in when the registry is built; the minimiser reads the policies once, so the registry comes first.
+        $this->app->beforeResolving(Minimiser::class, static fn (string $abstract, array $parameters, $app) => $app->make(SubscriptionRegistry::class));
+        $this->whenResolved(SubscriptionRegistry::class, static function (SubscriptionRegistry $registry, $app): void {
+            try {
+                if (ConnectionRepository::installed()) {
+                    (new Consumers(static fn () => $app->make(InvoiceDelivery::class)))->register($registry, $app['config'], $app->make(ZohoConnections::class)->all());
+                }
+            } catch (\Throwable $e) {
+                // The site keeps working without the integration; the operator sees the error in the log.
+                if ($app->bound('log')) {
+                    $app->make('log')->error('aZoho: the event consumers are not registered: ' . $e::class, ['exception' => $e]);
+                }
+            }
+        });
+        $this->whenResolved(MappingRepository::class, static fn (MappingRepository $mappings, $app) => Consumers::wakeOnMapping($mappings, $app->make(Parking::class)));
+    }
+
+    /** Runs now for a service another package resolved before this one registered, else when it is. */
+    private function whenResolved(string $abstract, \Closure $callback): void
+    {
+        if ($this->app->resolved($abstract)) {
+            $callback($this->app->make($abstract), $this->app);
+        } else {
+            $this->app->afterResolving($abstract, $callback);
+        }
     }
 
     public function boot(): void
@@ -142,7 +221,8 @@ class aZohoServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class]);
+        $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
+            InvoiceExportCommand::class]);
 
         if ($this->app->bound('events')) {
             $this->app->make('events')->listen(SoftEvents::COLLECT_BYPASS, new EdgeBypass());

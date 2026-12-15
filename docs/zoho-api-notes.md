@@ -131,6 +131,26 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Invoice statuses `overdue`, `viewed` | verified | Never produced by the fake |
 | Retainer invoices, webhooks, `customerpayments/{id}/refunds` | — | Not in the Gate A fake |
 
+## Invoices (`src/Invoices`)
+
+Choices made without a trial organization; check them with one real draft before the export is switched on.
+
+- Whether `discount` on a line is an amount with `discount_type=item_level` and `is_discount_before_tax=true`, and how
+  Zoho rounds it. Until then the total check after the create keeps a wrong invoice a draft.
+- `shipping_charge_tax_id`, sent with `shipping.mode=shipping_charge`: whether the field exists in every edition. An
+  untaxed charge shows as a difference of the totals, so the invoice stays a draft.
+- `adjustment` and `adjustment_description` with inclusive taxes, and `item_order` starting at 1.
+- `POST /invoices/{id}/email` with `to_mail_ids`, whether it takes a draft and marks it as sent. The fake does.
+- The code of a duplicate `invoice_number` (the fake: 1001). aZoho does not read it: after a 400, 409 or 422 it asks
+  for an invoice with the number.
+- Custom fields by `api_name` in the create body, and `custom_fields` with `api_name` in `GET /invoices/{id}`.
+- Whether `PUT /invoices/{id}` without `invoice_number` keeps the number of a draft.
+- How soon a new invoice appears in `GET /invoices?reference_number=…`. aZoho looks only after a lost answer, not
+  before the retry pause of the delivery.
+- Web app addresses `https://books.zoho.{dc}/app/{organization}#/invoices/{id}` and `#/contacts/{id}`: from use, not from
+  Zoho's documentation. The contact address is verified in the EU data centre (a real organization, December 2026); the
+  invoice address and the other data centres are to verify (Canada: `books.zohocloud.ca`).
+
 ## Connecting (`src/OAuth`, `src/Organization`)
 
 - Callback rules (§7.2): one-time hashed state (10 minutes, bound to manager, connection and data centre), the

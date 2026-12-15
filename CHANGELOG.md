@@ -11,6 +11,15 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Added
 
+- Invoice export: an order becomes one Zoho invoice on payment, on order or with `azoho:invoice:export {order}`
+  (`azoho.trigger`, `invoice.trigger`), with shipping as a line, a check of the totals before and after the create, Zoho's
+  or the shop's numbers, Zoho's or fixed exchange rates, and texts by language. A lost answer is looked up in Zoho, so
+  it makes no second invoice. A changed order updates a draft and flags a finalized invoice. Connections with
+  `export_enabled` subscribe to aFina's order and payment events; what needs the owner is parked and runs again after a
+  mapping or the order changes. Publishes `InvoiceCreated` and records the invoice in aFina's documents. Needs `ext-bcmath`.
+- Links into Zoho Books on aFina's screens (aFina with `LinkingConnectionSource`): the organization of a connection,
+  an exported invoice and its contact.
+- The `azoho.account` mapping takes `adjustment`.
 - The Zoho organization is chosen on aFina's connection form (aFina with choices after connect): the **Organization**
   field lists the organizations of the connected login. aZoho refuses one another Zoho connection holds, and a change
   or clearing once the connection has Zoho documents; the check after the save claims it, records it and takes the
@@ -65,6 +74,7 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Changed
 
+- `azoho_documents` is rebuilt with text ids for the aFina connection and reference. No version wrote the table before.
 - The grant is stored under aFina's OAuth keys (`expires_at`, `oauth_issued_at`, `grant_client`, `oauth_scope`,
   `oauth_claims`) by every path: aFina's Connect, the self-client code, aZoho's callback and the token refresh. A
   grant stored by 0.1.7 (`access_token_expires_at`, `api_domain`, `granted_scopes`) is moved under the row lock on

@@ -3,7 +3,8 @@
 aZoho helps Evolution CMS shop owners keep their Zoho Books accounting in step with their orders by connecting a Zoho Books organization to the [aFina](https://github.com/elcreator/aFina) integration kernel, which exports invoices, customer payments and credit notes from the orders and reads the Zoho status back.
 
 > **Status: early development.** Connecting a Zoho Books organization works (OAuth, organization choice,
-> metadata snapshot), and so do routing, contacts, items and mappings. Exporting documents follows in later steps.
+> metadata snapshot), and so do routing, contacts, items, mappings and the invoice export. The export is tested against
+> a fake of Zoho Books, not yet against a real organization. Payments, refunds and reading statuses back follow.
 > Nothing here is ready for production use yet.
 
 ## What it does
@@ -16,13 +17,14 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 - **Route**: one order, one connection, per environment (`live` or `test`). See [Environments and routing](docs/routing.md).
 - **Contacts and items**: found or adopted in Zoho, never merged or deleted. See [Contacts and items](docs/contacts-and-items.md).
 - **Taxes**: mapped rows or your own resolver; aZoho never decides a tax. See [Taxes](docs/taxes.md).
+- **Invoices**: one invoice per order, on payment, on order or by hand; never a second one after a lost answer; links to it, its contact and the organization in aFina. See [Invoices](docs/invoices.md).
 - **Mappings**: currencies, countries, items, accounts, routes and tax rows, with JSON import and export. See [Mappings](docs/mappings.md).
 - **API limits**: a shared request budget below Zoho's limits; waits cost no delivery attempts. See [Zoho API limits](docs/rate-limits.md).
 - **Testing**: `FakeZohoBooks`, an in-process and HTTP fake of Zoho Books. See [Development and testing](docs/development.md).
 
 ## Requirements
 
-- PHP 8.3+
+- PHP 8.3+ with the `bcmath` extension
 - Evolution CMS 3.5.9+
 - the aFina kernel (`elcreator/afina`) with connection status transitions and the connection throttle (aFina card K33)
 
@@ -70,6 +72,7 @@ To pause temporarily, pause the package consumer in Manager (Deliveries): the qu
 - [Environments and routing](docs/routing.md)
 - [Contacts and items](docs/contacts-and-items.md)
 - [Taxes](docs/taxes.md)
+- [Invoices](docs/invoices.md)
 - [Mappings](docs/mappings.md)
 - [Zoho API limits](docs/rate-limits.md)
 - [Development and testing](docs/development.md)

@@ -27,7 +27,8 @@ The mapping `azoho.trigger` of the order's payment method decides, then its `def
 | `manual` | you run `azoho:invoice:export {order}` |
 | `on_shipment`, `on_completion` | not built yet: treated as `manual` |
 
-Never exported: deleted, cancelled and failed orders, and the old orders aFina imports when it is installed.
+Never exported: deleted, cancelled and failed orders, the old orders aFina imports when it is installed, and the old
+payments a provider imports.
 `azoho:invoice:export` works for any other order, whatever its trigger.
 
 ## What the invoice holds
@@ -36,7 +37,8 @@ Never exported: deleted, cancelled and failed orders, and the old orders aFina i
   passed on as a discount of the line. A price the shop stored only in the other form is refused
   (`azoho.invoice.price_mode`), never converted.
 - **Shipping**: a line of its own, named by `shipping.line_name` or the delivery method, with the item mapped as
-  `azoho.account` `shipping`. `shipping.mode` = `shipping_charge` uses Zoho's shipping field instead, unless the shipping is tax exempt: that needs a line.
+  `azoho.account` `shipping`. `shipping.mode` = `shipping_charge` uses Zoho's shipping field
+  instead, unless the shipping is tax exempt: that needs a line.
 - **Rounding**: the lines and shipping must add up to the order total. A gap of up to `rounding.tolerance_per_line` per
   line, at most `rounding.tolerance_max`, becomes the invoice's adjustment. A larger gap stops the export
   (`azoho.invoice.cost_mismatch`). The usual cause is a discount on the whole order that the shop does not spread over
@@ -59,7 +61,9 @@ the connection. It may not change the customer, the currency or the reference.
 ## Draft, sent and the total check
 
 After the create aZoho compares Zoho's total with the order's. When they agree it marks the invoice as sent
-(`invoice.mark_sent`), or lets Zoho email it to the customer (`invoice.send_email`). It stays a draft when:
+(`invoice.mark_sent`), or lets Zoho email it to the customer (`invoice.send_email`). Before that it
+reads the draft again, so one you edited, sent or deleted in Zoho meanwhile is not finalized blindly. It stays a draft
+when:
 
 - it was exported by hand, or `invoice.create_as_draft_only` is on;
 - the totals differ by more than the tolerance. The invoice is then flagged (`drift_flag` in `azoho_documents`) and left

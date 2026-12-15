@@ -163,15 +163,29 @@ final class ZohoConnections
     /**
      * Whether the connection names an organization no choice finished for: aFina stores the bare `organization_id` of its
      * form, and aZoho records the claim and the `organization` of it in the check that follows. Until then nothing may
-     * use the organization. An organization declared in config is used before a check records it: not pending.
+     * use the organization. The organization the config declares for the connection is used before a check records it:
+     * not pending. One chosen on the form of such a connection is.
      */
     public static function organizationPending(Connection $connection): bool
     {
-        $settings = $connection->config();
-        $id = (string) ($settings['organization_id'] ?? '');
-        $recorded = OrganizationService::recordedId($connection);
+        $id = (string) ($connection->config()['organization_id'] ?? '');
 
-        return $id !== '' && $recorded !== $id && !(($settings['config_declared'] ?? false) === true && $recorded === '');
+        return $id !== '' && OrganizationService::recordedId($connection) !== $id && !self::declaredUnrecorded($connection);
+    }
+
+    /** Whether the connection uses the organization its entry in `cms.settings.aZoho.connections` declares, with none recorded yet. */
+    public static function declaredUnrecorded(Connection $connection): bool
+    {
+        $settings = $connection->config();
+
+        if (($settings['config_declared'] ?? false) !== true || OrganizationService::recordedId($connection) !== '') {
+            return false;
+        }
+
+        $entries = Container::getInstance()->make('config')->get('cms.settings.aZoho.connections', []);
+        $declared = is_array($entries) ? ($entries[$connection->accountKey()]['organization_id'] ?? null) : null;
+
+        return is_scalar($declared) && (string) $declared !== '' && (string) $declared === (string) ($settings['organization_id'] ?? '');
     }
 
     /** Whether the connection holds kernel references to Zoho documents (read-only). */

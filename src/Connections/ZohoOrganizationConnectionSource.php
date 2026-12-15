@@ -7,6 +7,7 @@ namespace Elcreator\aZoho\Connections;
 use Elcreator\aFina\Connections\ChoicesProvidingConnectionSource;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
@@ -28,6 +29,8 @@ use Elcreator\aZoho\Organization\OrganizationService;
 final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource implements ChoicesProvidingConnectionSource, ValidatingConnectionSource
 {
     public const FIELD = 'organization_id';
+
+    private const ATTEMPTS = 3;
 
     private const HAS_DOCUMENTS = 'The connection has Zoho documents of its organization; create a new connection for another one.';
 
@@ -90,7 +93,32 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
         return [];
     }
 
+    /** Starts over on the stored settings when another save changed them meanwhile: the last choice is the one to finish. */
     protected function finishOrganization(Connection $connection): Connection|ConnectionCheck
+    {
+        for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
+            try {
+                $finished = $this->finishOnce($connection);
+
+                if ($finished instanceof ConnectionCheck || !ZohoConnections::organizationPending($finished)) {
+                    return $finished;
+                }
+            } catch (ConnectionException) {
+                // The kernel refused a write on the revision.
+            } catch (ConnectionStateException $e) {
+                if ($e->errorCode !== ConnectionStateException::CONFLICT) {
+                    throw $e;
+                }
+            }
+
+            $connection = $this->connections->get($connection->id());
+        }
+
+        return new ConnectionCheck('degraded', 'The organization of the connection kept changing while it was checked. Test the connection again.',
+            ['connected' => true, 'organization' => false]);
+    }
+
+    private function finishOnce(Connection $connection): Connection|ConnectionCheck
     {
         $id = (string) ($connection->config()[self::FIELD] ?? '');
         $service = $this->organizations();
@@ -102,10 +130,9 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
             return isset($settings['organization']) || isset($settings['org_snapshot']) ? $service->releaseChoice($connection->id()) : $connection;
         }
 
-        // Also one of a connection declared in config, which is usable without a record: it may come from the form.
-        $unclaimed = ($connection->config()['config_declared'] ?? false) === true && OrganizationService::recordedId($connection) === '';
+        $declared = ZohoConnections::declaredUnrecorded($connection);
 
-        if (!$unclaimed && !ZohoConnections::organizationPending($connection)) {
+        if (!$declared && !ZohoConnections::organizationPending($connection)) {
             return $connection;
         }
 
@@ -116,13 +143,19 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
                 throw $e;
             }
 
-            if ($unclaimed) {
+            if ($declared) {
                 // The config decides: it goes on without a claim, and the health read reports what Zoho says.
                 return $connection;
             }
 
             // The choice cannot stand: never leave the connection holding an organization it has no claim on.
-            $kept = (string) ($service->abandonChoice($connection->id(), $id)->config()[self::FIELD] ?? '') !== '';
+            $after = $service->abandonChoice($connection->id(), $id);
+
+            if (ZohoConnections::organizationPending($after)) {
+                return $after;
+            }
+
+            $kept = (string) ($after->config()[self::FIELD] ?? '') !== '';
 
             return new ConnectionCheck('degraded', $e->getMessage() . ($kept ? ' The previous organization stays.' : ' The organization choice was cleared; choose another one.'),
                 ['connected' => true, 'organization' => $kept], false);

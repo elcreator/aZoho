@@ -96,7 +96,7 @@ final class OrganizationService
      * snapshot as {@see select()}. The organization the connection recorded before counts as the one it changes from.
      *
      * @return array{connection: Connection, metadata_error: ?string}
-     * @throws AZohoException as select()
+     * @throws AZohoException as select(), and CONFLICT when the choice changed while Zoho was asked
      */
     public function finishChoice(string $connectionId): array
     {
@@ -144,13 +144,19 @@ final class OrganizationService
         });
     }
 
-    /** Releases the claim and drops the record and snapshot of a choice that was cleared. */
+    /** Releases the claim and drops the record and snapshot of a choice that was cleared; nothing when one was made since. */
     public function releaseChoice(string $connectionId): Connection
     {
         return DB::connection()->transaction(function () use ($connectionId) {
+            $connection = $this->connections->get($connectionId);
+
+            if ((string) ($connection->config()['organization_id'] ?? '') !== '') {
+                return $connection;
+            }
+
             $this->claims->release($connectionId);
 
-            return $this->connections->updateSettings($this->connections->get($connectionId), static function (array $s) {
+            return $this->connections->updateSettings($connection, static function (array $s) {
                 unset($s['organization'], $s['org_snapshot']);
 
                 return $s;
@@ -167,7 +173,8 @@ final class OrganizationService
     }
 
     /**
-     * @param ?string $previous the organization the connection changes from; null reads `organization_id`
+     * @param ?string $previous the organization the connection changes from, for a choice already stored, which must
+     *        still stand when it is written; null stores the choice over the current `organization_id`
      * @return array{connection: Connection, metadata_error: ?string}
      */
     private function choose(string $connectionId, string $organizationId, ?string $previous): array
@@ -189,6 +196,12 @@ final class OrganizationService
             $connection = $this->connections->get($connectionId);
             $settings = $connection->config();
             $current = $previous ?? (string) ($settings['organization_id'] ?? '');
+
+            // Zoho was asked meanwhile: a newer save must not be overwritten by the choice it replaced.
+            if ($previous !== null && ((string) ($settings['organization_id'] ?? '') !== $organizationId || self::recordedId($connection) !== $previous)) {
+                throw new ConnectionStateException(ConnectionStateException::CONFLICT, 'The connection changed meanwhile.');
+            }
+
             $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $organizationId);
 
             if ($current !== '' && $current !== $organizationId && $this->connections->hasDocuments($connection->id())) {

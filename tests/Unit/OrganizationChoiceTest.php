@@ -13,6 +13,7 @@ use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Testing\Fault;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -38,6 +39,18 @@ beforeEach(function () {
     // What aFina's form posts: the settings it shows, with the organization.
     $this->save = fn (string $id, ?string $organization) => $this->manager->update($id, azohoConnections()->get($id)->configRevision(),
         ['label' => 'Made in aFina', 'data_centre' => 'eu'] + ($organization === null ? [] : ['organization_id' => $organization]));
+    // Another save of the settings while Zoho answers the next organization list.
+    $this->meanwhile = function (string $id, callable $change): void {
+        $done = false;
+        $this->http->globalRequestMiddleware(function ($request) use (&$done, $id, $change) {
+            if (!$done && str_ends_with($request->getUri()->getPath(), '/organizations')) {
+                $done = true;
+                $this->services['connections']->updateSettings(azohoConnections()->get($id), $change);
+            }
+
+            return $request;
+        });
+    };
     $this->settings = fn (string $id) => azohoConnections()->get($id)->config();
     $this->claimed = fn (string $id) => DB::table(OrganizationClaims::TABLE)->where('connection_id', $id)->pluck('organization_id')->all();
 });
@@ -219,6 +232,7 @@ it('makes no extra request or write when a finished choice is checked again', fu
 
 it('does not hold back a connection whose organization comes from config', function () {
     $declared = ['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]];
+    Container::getInstance()->make('config')->set('cms.settings.aZoho.connections', $declared);
     $this->services['connections']->syncFromConfig($declared);
     $connection = $this->services['connections']->findByKey('config-shop');
 
@@ -242,8 +256,62 @@ it('finishes an organization chosen on the form of a connection declared in conf
         ->and($settings['config_declared'])->toBeTrue();
 });
 
+it('holds back and clears a form choice on a connection declared in config when its claim is lost', function () {
+    $declared = ['config-shop' => ['data_centre' => 'eu']];
+    Container::getInstance()->make('config')->set('cms.settings.aZoho.connections', $declared);
+    $this->services['connections']->syncFromConfig($declared);
+    $id = $this->services['connections']->findByKey('config-shop')->id();
+    azohoConnections()->replaceCredentials($id, 0, ['client_id' => FakeZohoBooks::CLIENT_ID, 'client_secret' => FakeZohoBooks::CLIENT_SECRET]);
+    $this->services['oauth']->selfClient($id, 'eu', $this->fake->issueSelfClientCode(Scopes::required()));
+    azohoConnection('rival');
+    $stored = $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] + $s);
+
+    expect(azohoCatch(fn () => $this->services['clients']->forConnection($stored)))->toBeInstanceOf(ConfigurationException::class)
+        ->and($this->manager->test($id)->check->message)->toContain('choice was cleared')
+        ->and(($this->settings)($id)['organization_id'])->toBeNull();
+});
+
+it('finishes the newer choice when the organization is changed while Zoho is asked', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] + $s);
+    ($this->meanwhile)($id, fn (array $s) => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID] + $s);
+
+    $tested = $this->manager->test($id);
+
+    expect($tested->check->status)->toBe('active')
+        ->and(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::SECOND_ORGANIZATION_ID)
+        ->and(($this->settings)($id)['organization']['organization_id'])->toBe(FakeZohoBooks::SECOND_ORGANIZATION_ID)
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::SECOND_ORGANIZATION_ID]);
+});
+
+it('leaves the organization cleared when it is cleared while Zoho is asked', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] + $s);
+    ($this->meanwhile)($id, fn (array $s) => ['organization_id' => null] + $s);
+
+    $tested = $this->manager->test($id);
+
+    expect($tested->check->message)->toContain('Choose the Zoho organization')
+        ->and(($this->settings)($id)['organization_id'])->toBeNull()
+        ->and(($this->settings)($id))->not->toHaveKey('organization')
+        ->and(($this->claimed)($id))->toBe([]);
+});
+
+it('does not release an organization chosen since it was seen cleared', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $before = ($this->settings)($id);
+
+    $this->services['organizations']->releaseChoice($id);
+
+    expect(($this->settings)($id))->toBe($before)
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+});
+
 it('keeps an organization declared in config when another connection holds it too', function () {
-    $this->services['connections']->syncFromConfig(['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]]);
+    $declared = ['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]];
+    Container::getInstance()->make('config')->set('cms.settings.aZoho.connections', $declared);
+    $this->services['connections']->syncFromConfig($declared);
     $id = $this->services['connections']->findByKey('config-shop')->id();
     azohoConnections()->replaceCredentials($id, 0, ['client_id' => FakeZohoBooks::CLIENT_ID, 'client_secret' => FakeZohoBooks::CLIENT_SECRET]);
     $this->services['oauth']->selfClient($id, 'eu', $this->fake->issueSelfClientCode(Scopes::required()));

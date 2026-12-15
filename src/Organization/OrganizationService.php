@@ -252,6 +252,15 @@ final class OrganizationService
             throw new ConnectionStateException(ConnectionStateException::ORG_UNKNOWN, 'Zoho returned no details of the organization.', ['organization_id' => $organizationId]);
         }
 
+        if (!is_string($organization['country_code'] ?? null) || $organization['country_code'] === '') {
+            // The details name the country in the address only; its code, which the taxes need, is in the list.
+            foreach ($this->organizations($connectionId)['organizations'] as $listed) {
+                if ((string) $listed['organization_id'] === $organizationId) {
+                    $organization = array_replace($organization, array_intersect_key($listed, ['country' => true, 'country_code' => true]));
+                }
+            }
+        }
+
         $snapshot = ['payment_modes' => self::PAYMENT_MODES];
         $unavailable = [];
 

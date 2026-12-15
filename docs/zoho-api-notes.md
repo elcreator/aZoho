@@ -62,7 +62,7 @@ once a trial organization exists.
 | Base URL `{api_domain}/books/v3` | verified | |
 | Header `Authorization: Zoho-oauthtoken {token}` | verified | Any other scheme (e.g. `Bearer`) gets 401 |
 | `organization_id` on every request | verified | |
-| `GET /organizations` needs no `organization_id` | to verify | |
+| `GET /organizations` needs no `organization_id` | verified | |
 | Scope format `ZohoBooks.<module>.<CREATE\|READ\|UPDATE\|DELETE\|ALL>` | verified | Also `ZohoBooks.fullaccess.all` |
 | Items under the `settings` scope module | to verify | |
 | Status changes (`…/status/*`) need `UPDATE`; other POSTs need `CREATE` | to verify | |
@@ -99,7 +99,7 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Resource | Status | Fake behaviour (choices to verify in brackets) |
 |---|---|---|
 | `GET /organizations` | verified | Lists the organizations of the token's DC |
-| `GET /organizations/{id}` | to verify | |
+| `GET /organizations/{id}` | verified | |
 | `GET /settings/taxes` | verified | Seeded per organization |
 | `GET /settings/taxes/{id}` | to verify | |
 | `GET /settings/currencies[/{id}]` | to verify (endpoint) | Seeded per organization |
@@ -107,7 +107,7 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | `GET /invoices/templates` with `templates[template_id, template_name, template_type, is_default]` | to verify | Two synthetic templates |
 | `GET /settings/taxexemptions` exists in the US edition only | verified | Other editions get 400 code 1004 (shape to verify); aZoho records the section as unavailable on any refusal |
 | An endpoint for custom payment modes | to verify | None. The snapshot lists the verified standard modes only |
-| `GET /organizations/{id}` returns `organization` with `time_zone` and `version` (the edition) | to verify | |
+| `GET /organizations/{id}` returns `organization` with `time_zone` and `version` (the edition) | verified | No `country_code` and no `country`, only `address.country` with the name; the list has both. aZoho takes the code from the list |
 | Contacts create, read, update, list | to verify (Appendix A verifies only the `language_code` and `customer_sub_type` values) | [`email` is the primary contact person's email; filter by `email` (case-insensitive) and `contact_name`; duplicate display names refused with code 3062] |
 | `customer_sub_type` individual/business | verified | [Default `business`] |
 | Items `POST /items` with `name` ≤ 100, `rate`, `sku`, `product_type` goods/service/digital_service, `tax_id` | verified | |
@@ -115,7 +115,7 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Invoices CRUD, `status/sent`, `status/void`, `status/draft` | verified | New invoices are `draft`. [`status/draft` only from `void`; void is refused once payments or credits are applied (code 1015); paid and void invoices cannot be edited] |
 | `ignore_auto_number_generation` | verified | [The caller's `invoice_number` is used only with the flag, otherwise the auto number `INV-000001`; a duplicate is refused with code 1001, also an auto number a manual invoice already took, and the series then does not advance] |
 | Invoice body fields of Appendix A | verified | Stored as sent; totals are recomputed |
-| Ad-hoc lines without `item_id` | to verify | Accepted with a `name` |
+| Ad-hoc lines without `item_id` | verified | Accepted with a `name` |
 | Totals: line `item_total = rate × quantity`, tax per line, inclusive tax extracted from gross | to verify (rounding) | Rounded to 2 decimals per line |
 | Tax on `shipping_charge` | to verify | Not taxed |
 | Invoice list filters `status`, `reference_number`, `customer_id` | verified | |
@@ -133,7 +133,9 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 
 ## Invoices (`src/Invoices`)
 
-Choices made without a trial organization; check them with one real draft before the export is switched on.
+Checked with one real draft (EU, global edition, December 2026): three lines with inclusive 23 % VAT, shipping as a line
+without an item, the total and the tax to the cent, the automatic number, the reference, and a repeated export that
+created nothing. Sending, updating and emailing an invoice, and the points below, are still to check.
 
 - Whether `discount` on a line is an amount with `discount_type=item_level` and `is_discount_before_tax=true`, and how
   Zoho rounds it. Until then the total check after the create keeps a wrong invoice a draft.
@@ -148,8 +150,8 @@ Choices made without a trial organization; check them with one real draft before
 - How soon a new invoice appears in `GET /invoices?reference_number=…`. aZoho looks only after a lost answer, not
   before the retry pause of the delivery.
 - Web app addresses `https://books.zoho.{dc}/app/{organization}#/invoices/{id}` and `#/contacts/{id}`: from use, not from
-  Zoho's documentation. The contact address is verified in the EU data centre (a real organization, December 2026); the
-  invoice address and the other data centres are to verify (Canada: `books.zohocloud.ca`).
+  Zoho's documentation. Verified in the EU data centre (a real organization, December 2026); the other
+  data centres are to verify (Canada: `books.zohocloud.ca`).
 
 ## Connecting (`src/OAuth`, `src/Organization`)
 
@@ -176,7 +178,7 @@ Choices made without a trial organization. Each is the conservative option; all 
 - A duplicate contact display name is refused with code 3062. aZoho retries once with the customer tag in the name.
   Unknown codes stay transient, so a wrong guess only delays the export.
 - `contact_name` is capped at 200 characters, item `name` at 100 (verified).
-- `billing_address.country` takes the ISO-2 code (Zoho's UI shows names; whether the API accepts codes is to verify).
+- `billing_address.country` takes the ISO-2 code: the API accepts it and shows the code where its own screens have the name.
 - The VAT number is sent as `vat_reg_no` (EU editions); the field name per edition is to verify. Other tax fields
   pass only through `contacts.tax_field_allowlist`.
 - With `contacts.per_currency`, every contact name gets the currency suffix, even the first one, so names never

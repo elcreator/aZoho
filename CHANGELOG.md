@@ -112,6 +112,8 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Fixed
 
+- A refresh of the organization lost its country code, which Zoho gives only in the list of organizations, and every
+  invoice then stopped with `azoho.org.not_selected`. Run `php artisan azoho:metadata` once after updating.
 - After connecting, the connection card kept the check from before ("Connect the Zoho account in aZoho (OAuth) to
   use this connection", `connected` false) until a manual test. A new grant is now checked at once.
 

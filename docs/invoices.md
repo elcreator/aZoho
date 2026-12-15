@@ -3,7 +3,7 @@
 One order becomes one Zoho Books invoice, in the connection the order is routed to. aZoho creates it when its trigger
 happens, keeps its Zoho id in aFina, marks it as sent and records it with the order's documents in aFina.
 
-> Tested against the Zoho fake, not yet against a real organization. What has to be checked there is listed in
+> Creating a draft is checked against a real organization, sending and changing one only against the Zoho fake. What is left is listed in
 > [Zoho API notes](zoho-api-notes.md#invoices-srcinvoices). Try it with one order first
 > (`azoho:invoice:export`), or with `invoice.create_as_draft_only`.
 

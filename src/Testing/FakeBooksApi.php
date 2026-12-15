@@ -141,7 +141,11 @@ final class FakeBooksApi
         if (isset($segments[1])) {
             $organization = $visible[$segments[1]]['organization'] ?? throw self::notFound('Organization');
 
-            return self::ok(['organization' => $organization]);
+            // As Zoho answers: only the list has the country code, the details name the country in the address.
+            $country = $organization['country'] ?? null;
+            unset($organization['country'], $organization['country_code']);
+
+            return self::ok(['organization' => $organization + ['address' => ['country' => $country]]]);
         }
 
         return self::ok(['organizations' => array_values(array_column($visible, 'organization'))]);

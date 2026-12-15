@@ -55,7 +55,8 @@ token endpoint choice).
    when it is one of Zoho's accounts hosts (`https://`, no port or path), exchanges the code there and keeps that
    token endpoint for every refresh and the revoke. aZoho records that data centre and Zoho's `api_domain` in the
    settings, and refuses a login of another data centre once an organization is chosen (connect with a login of
-   that data centre, or disconnect first). The connection is then checked and becomes active.
+   that data centre, or disconnect first), and a login that Zoho does not let use that organization; a refused
+   login is revoked and the stored one keeps working. The connection is then checked and becomes active.
 
 **Upgrade note (from aZoho 0.1.7):** add aFina's callback URL as a redirect URI of your client in the Zoho API
 Console; keep the old `azoho/oauth/callback` URI for this release. A connection connected with 0.1.7 keeps working

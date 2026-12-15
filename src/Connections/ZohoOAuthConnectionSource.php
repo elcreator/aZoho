@@ -5,7 +5,9 @@
 namespace Elcreator\aZoho\Connections;
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource;
 use Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice;
+use Elcreator\aFina\Connections\OAuth\OAuthGrant;
 use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connections\OAuth\TokenEndpointVetoingConnectionSource;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
@@ -13,6 +15,7 @@ use Elcreator\aZoho\Http\ZohoClientConfig;
 use Elcreator\aZoho\OAuth\ClientCredentials;
 use Elcreator\aZoho\OAuth\DataCentre;
 use Elcreator\aZoho\OAuth\Scopes;
+use Elcreator\aZoho\OAuth\TokenGrant;
 
 /**
  * The Zoho kind with aFina's Connect (K47, K74, K75): aFina runs the authorization code flow through its own
@@ -20,10 +23,10 @@ use Elcreator\aZoho\OAuth\Scopes;
  * where aZoho reads it ({@see \Elcreator\aZoho\OAuth\ZohoGrant}). aZoho keeps the token refresh, which also serves an
  * OAuth client from the environment.
  *
- * Made by {@see ZohoConnectionSource::make()} only on an aFina with the token endpoint choice; this file is never
- * loaded on an older one, which lacks its interfaces.
+ * Made by {@see ZohoConnectionSource::make()} only on an aFina with the token endpoint choice and the grant check;
+ * this file is never loaded on an older one, which lacks its interfaces.
  */
-final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements TokenEndpointVetoingConnectionSource
+final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements TokenEndpointVetoingConnectionSource, GrantVerifyingConnectionSource
 {
     public const TOKEN_PATH = '/oauth/v2/token';
     public const REVOKE_PATH = '/oauth/v2/token/revoke';
@@ -60,11 +63,83 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
     }
 
     /**
+     * Refuses a grant that cannot reach the organization the connection uses, so a reconnect with another login
+     * keeps the working grant (as aZoho's own connect does). Asks Zoho with the new access token only after the
+     * data centre and `api_domain` checks of {@see acceptGrantFrom()}; a grant short of scopes is left to the check,
+     * which asks for a reconnect with all of them.
+     */
+    public function verifyGrant(Connection $connection, OAuthGrant $grant, ?string $tokenUrl): ?string
+    {
+        $organizationId = (string) ($connection->config()['organization_id'] ?? '');
+
+        if ($connection->provider() !== ZohoConnections::PROVIDER || $organizationId === '') {
+            return null;
+        }
+
+        $target = $this->grantTarget($connection, $grant->claims, $tokenUrl);
+
+        if (is_string($target)) {
+            return $target;
+        }
+
+        $scopes = Scopes::parse($grant->scope);
+
+        if ($scopes !== [] && Scopes::missing($scopes) !== []) {
+            return null;
+        }
+
+        [$dc, $apiDomain] = $target;
+        $settings = array_replace($connection->config(), ['data_centre' => $dc->value, 'api_domain' => $apiDomain]);
+        $expiresAt = new \DateTimeImmutable('+' . max(60, $grant->expiresIn ?? 3600) . ' seconds');
+        $rows = ($this->clients)()->forGrant($connection->id(), $settings, new TokenGrant($grant->accessToken, $expiresAt, $apiDomain))
+            ->get('/organizations')->data['organizations'] ?? [];
+
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (is_array($row) && (string) ($row['organization_id'] ?? '') === $organizationId) {
+                return null;
+            }
+        }
+
+        return 'aZoho::global.oauth_grant_organization';
+    }
+
+    /**
      * Refuses a grant of another data centre than the chosen organization lives in, and one whose `api_domain` is
      * not a Zoho host. An accepted grant records its data centre and `api_domain` in the settings, which the check
-     * aFina runs next reads. Whether the new login reaches the organization is that check's to find out.
+     * aFina runs next reads. Whether the new login reaches the organization {@see verifyGrant()} found out before.
      */
     public function acceptGrantFrom(Connection $connection, array $claims, ?string $tokenUrl): ?string
+    {
+        $target = $this->grantTarget($connection, $claims, $tokenUrl);
+
+        if (is_string($target)) {
+            return $target;
+        }
+
+        [$dc, $apiDomain] = $target;
+
+        (new ZohoConnections($this->connections))->updateSettings($connection, static fn (array $s) => array_replace($s, [
+            'data_centre' => $dc->value,
+            'accounts_server' => $dc->accountsUrl(),
+            'api_domain' => $apiDomain,
+        ]));
+
+        return null;
+    }
+
+    protected function connectHint(): string
+    {
+        return 'Connect the Zoho account (Connect on this connection, or in aZoho) to use this connection.';
+    }
+
+    /**
+     * The data centre and `api_domain` a new grant serves, or the reason it is refused: an unknown data centre,
+     * another one than the chosen organization lives in, or an `api_domain` off Zoho's hosts.
+     *
+     * @param array<string, mixed> $claims
+     * @return array{0: DataCentre, 1: string}|string
+     */
+    private function grantTarget(Connection $connection, array $claims, ?string $tokenUrl): array|string
     {
         $settings = $connection->config();
         $current = DataCentre::tryFrom(strtolower((string) ($settings['data_centre'] ?? '')));
@@ -79,23 +154,10 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
         }
 
         try {
-            $apiDomain = ZohoClientConfig::checkApiDomain(($claims['api_domain'] ?? '') === '' ? null : $claims['api_domain'], $dc);
+            return [$dc, ZohoClientConfig::checkApiDomain(($claims['api_domain'] ?? '') === '' ? null : $claims['api_domain'], $dc)];
         } catch (ConfigurationException) {
             return 'aZoho::global.oauth_grant_api_domain';
         }
-
-        (new ZohoConnections($this->connections))->updateSettings($connection, static fn (array $s) => array_replace($s, [
-            'data_centre' => $dc->value,
-            'accounts_server' => $dc->accountsUrl(),
-            'api_domain' => $apiDomain,
-        ]));
-
-        return null;
-    }
-
-    protected function connectHint(): string
-    {
-        return 'Connect the Zoho account (Connect on this connection, or in aZoho) to use this connection.';
     }
 
     private function clientFromEnvironment(Connection $connection): bool

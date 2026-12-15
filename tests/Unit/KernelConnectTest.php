@@ -4,7 +4,8 @@
 
 use Elcreator\aFina\Connections\OAuth\Hybrid\HybridOAuthClient;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
-use Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice;
+use Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource;
+use Elcreator\aFina\Connections\OAuth\OAuthGrant;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aZoho\Connections\ZohoOAuthConnectionSource;
@@ -39,8 +40,8 @@ function azohoKernelHybridauth(): bool
 }
 
 beforeEach(function () {
-    if (!class_exists(OAuthEndpointChoice::class)) {
-        $this->markTestSkipped('This aFina has no Connect that picks the token endpoint (K75).');
+    if (!interface_exists(GrantVerifyingConnectionSource::class)) {
+        $this->markTestSkipped('This aFina has no Connect that picks the token endpoint and verifies the grant (K75).');
     }
 
     if (!azohoKernelHybridauth()) {
@@ -149,6 +150,49 @@ it('refuses a grant of another data centre than the chosen organization, keeping
         ->and(azohoConnections()->credentials($connection->id())['refresh_token'])->toBe($before['refresh_token'])
         ->and($after->config())->toMatchArray(['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID])
         ->and($after->status())->toBe('active');
+});
+
+it('keeps the stored grant when the new login cannot reach the chosen organization', function () {
+    $connection = azohoConnected($this->services, $this->fake, 'shop-connected');
+    // An organization the fake's login does not list.
+    $connection = $this->services['connections']->updateSettings($connection, fn (array $s) => array_replace($s, ['organization_id' => '20000000009']));
+    $before = azohoConnections()->credentials($connection->id());
+
+    $outcome = ($this->connect)($connection->id());
+    $after = azohoConnections()->get($connection->id());
+
+    expect([$outcome->outcome, $outcome->detail])->toBe([OAuthConnect::GRANT_REFUSED, 'aZoho::global.oauth_grant_organization'])
+        ->and(azohoConnections()->credentials($connection->id())['refresh_token'])->toBe($before['refresh_token'])
+        ->and($after->config())->toBe($connection->config())
+        ->and($after->status())->toBe('active')
+        ->and($this->fake->calls('POST', '/oauth/v2/token/revoke'))->toHaveCount(1)
+        ->and($this->fake->state()->refreshTokens[$before['refresh_token']]['revoked'] ?? false)->toBeFalse();
+});
+
+it('replaces the stored grant when the new login reaches the chosen organization, after asking Zoho with it', function () {
+    $connection = azohoConnected($this->services, $this->fake, 'shop-connected');
+    $before = azohoConnections()->credentials($connection->id());
+
+    $outcome = ($this->connect)($connection->id());
+    $stored = azohoConnections()->credentials($connection->id());
+    $listings = array_values(array_filter($this->fake->calls('GET', '/books/v3/organizations'),
+        fn ($call) => ($call->headers['authorization'] ?? '') === 'Zoho-oauthtoken ' . FakeZohoBooks::fingerprint($stored['access_token'])));
+
+    expect($outcome->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and($stored['refresh_token'])->not->toBe($before['refresh_token'])
+        ->and(azohoConnections()->get($connection->id())->config()['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and($listings)->not->toBe([])
+        ->and($listings[0]->host)->toBe('www.zohoapis.eu');
+});
+
+it('accepts a grant without asking Zoho when no organization is chosen or the grant is short of scopes', function () {
+    $source = ZohoOAuthConnectionSource::make(azohoConnections(), fn () => $this->services['clients']);
+    $connected = azohoConnected($this->services, $this->fake, 'shop-connected');
+    $claims = ['api_domain' => 'https://www.zohoapis.eu'];
+
+    expect($source->verifyGrant($this->connection, new OAuthGrant('token', claims: $claims), null))->toBeNull()
+        ->and($source->verifyGrant($connected, new OAuthGrant('token', scope: 'ZohoBooks.contacts.READ', claims: $claims), null))->toBeNull()
+        ->and($this->fake->calls('GET', '/books/v3/organizations'))->toBe([]);
 });
 
 it('moves a connection out of needs_reauth on a new grant through aFina', function () {

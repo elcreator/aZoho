@@ -45,12 +45,12 @@ class ZohoConnectionSource implements ConnectionSource
     }
 
     /**
-     * The source this aFina takes: with aFina's Connect where it picks Zoho's data centre from the redirect back
-     * (K75), else this one, with OAuth in aZoho only.
+     * The source this aFina takes: with aFina's Connect where it picks Zoho's data centre from the redirect back and
+     * lets a package check the new grant with the service (K75), else this one, with OAuth in aZoho only.
      */
     public static function make(ConnectionRepository $connections, callable $clients): self
     {
-        return class_exists(\Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice::class)
+        return interface_exists(\Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource::class)
             ? new ZohoOAuthConnectionSource($connections, $clients)
             : new self($connections, $clients);
     }

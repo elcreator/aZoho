@@ -78,6 +78,7 @@ return [
     'oauth_grant_data_centre' => 'Zoho sent the sign-in back from an unknown data centre. Nothing was changed.',
     'oauth_grant_other_data_centre' => 'This Zoho account is in another data centre than the organization this connection uses. Sign in with an account of that data centre, or disconnect first.',
     'oauth_grant_api_domain' => 'Zoho named an API address that is not a Zoho host. Nothing was changed.',
+    'oauth_grant_organization' => 'This Zoho account cannot use the organization this connection uses. Sign in with an account that can, or disconnect first. Nothing was changed.',
     'field_client_id' => 'OAuth client id',
     'field_client_secret' => 'OAuth client secret',
     'field_client_help' => 'From the Zoho API Console. Leave empty to use AZOHO_CLIENT_ID and AZOHO_CLIENT_SECRET from the environment.',

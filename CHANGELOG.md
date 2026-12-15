@@ -14,8 +14,8 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 - Connect a Zoho account from aFina's connection card (aFina with its public OAuth callback and token endpoint
   choice): aFina runs the sign-in, takes the token endpoint of the login's data centre from Zoho's
   `accounts-server` (Zoho's accounts hosts only) and keeps it for refresh and revoke. aZoho refuses a grant of
-  another data centre than the chosen organization and records the data centre and `api_domain` of an accepted
-  one. A connection whose OAuth client comes from the environment keeps aZoho's own connect.
+  another data centre than the chosen organization, and one that cannot reach it (asking Zoho with the new token),
+  so the stored grant keeps working; it records the data centre and `api_domain` of an accepted one. A connection whose OAuth client comes from the environment keeps aZoho's own connect.
 - Package skeleton: service provider, `config/aZoho.php` merged under `cms.settings.aZoho`, English messages.
 - Migrations for the aZoho tables (`azoho_documents`, `azoho_oauth_states`, `azoho_rate_windows`) and the
   `azoho_view` / `azoho_manage` manager permissions.

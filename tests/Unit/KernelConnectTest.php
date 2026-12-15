@@ -207,6 +207,23 @@ it('moves a connection out of needs_reauth on a new grant through aFina', functi
         ->and($this->manager->lastCheck($connection->id())['checks'])->toMatchArray(['connected' => true, 'organization' => true]);
 });
 
+it('moves a connection out of needs_reauth on a new grant stored in the same second', function () {
+    $connection = azohoConnected($this->services, $this->fake, 'shop-connected');
+    azohoConnections()->transitionStatus($connection->id(), 'needs_reauth', 'AZOHO_REAUTH');
+    expect($this->manager->test($connection->id())->connection->status())->toBe('needs_reauth');
+
+    // The clock stands still: the new grant's issue time equals the needs_reauth time.
+    $outcome = ($this->connect)($connection->id());
+    $settings = azohoConnections()->get($connection->id())->config();
+
+    expect([$outcome->outcome, $outcome->status])->toBe([OAuthConnect::CONNECTED, 'active'])
+        ->and($settings['reauth_answered'] ?? null)->toBeNull();
+
+    // The answer is used up: a later needs_reauth with the same grant stays.
+    azohoConnections()->transitionStatus($connection->id(), 'needs_reauth', 'AZOHO_REAUTH');
+    expect($this->manager->test($connection->id())->connection->status())->toBe('needs_reauth');
+});
+
 it('shows a self-client grant and an adopted aZoho 0.1.7 grant as connected on aFina\'s card', function () {
     $connection = azohoConnected($this->services, $this->fake, 'shop-connected');
 

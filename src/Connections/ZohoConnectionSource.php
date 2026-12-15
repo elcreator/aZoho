@@ -35,6 +35,9 @@ use Elcreator\aZoho\OAuth\ZohoGrant;
  */
 class ZohoConnectionSource implements ConnectionSource
 {
+    /** Setting: the needs_reauth (its status change time) a grant from aFina's Connect was stored in. */
+    public const REAUTH_ANSWERED = 'reauth_answered';
+
     /** @var \Closure(): ZohoClientFactory */
     protected \Closure $clients;
 
@@ -118,7 +121,8 @@ class ZohoConnectionSource implements ConnectionSource
             return new ConnectionCheck('needs_reauth', 'The data centre differs from the one the Zoho account was connected in. Connect again in aZoho.', ['connected' => true]);
         }
 
-        if ($connection->status() === 'needs_reauth' && !self::grantedSince($credentials, $connection->statusChangedAt())) {
+        if ($connection->status() === 'needs_reauth' && !self::grantedSince($credentials, $connection->statusChangedAt())
+            && !self::answersReauth($settings, $connection)) {
             return new ConnectionCheck('needs_reauth', 'Zoho needs a new authorization. Connect again.', ['connected' => true]);
         }
 
@@ -131,6 +135,15 @@ class ZohoConnectionSource implements ConnectionSource
             // The token manager uses active or degraded connections only; a test retries one an earlier check failed,
             // or one aFina's Connect stored a new grant for.
             $connection = $this->connections->transitionStatus($connection->id(), 'degraded', 'Testing the Zoho connection again.', ['error', 'pending_auth', 'needs_reauth']);
+        }
+
+        if (($settings[self::REAUTH_ANSWERED] ?? null) !== null) {
+            // Used up: a later needs_reauth waits for another grant.
+            $connection = (new ZohoConnections($this->connections))->updateSettings($connection, static function (array $s) {
+                unset($s[self::REAUTH_ANSWERED]);
+
+                return $s;
+            });
         }
 
         $selected = (string) ($settings['organization_id'] ?? '') !== '';
@@ -162,6 +175,24 @@ class ZohoConnectionSource implements ConnectionSource
     protected function connectHint(): string
     {
         return 'Connect the Zoho account in aZoho (OAuth) to use this connection.';
+    }
+
+    /**
+     * Whether aFina's Connect stored a grant while the connection was in its current needs_reauth, as
+     * {@see ZohoOAuthConnectionSource::acceptGrantFrom()} records it.
+     *
+     * @param array<string, mixed> $settings
+     */
+    private static function answersReauth(array $settings, Connection $connection): bool
+    {
+        $answered = $settings[self::REAUTH_ANSWERED] ?? null;
+
+        return is_string($answered) && $answered !== '' && $answered === self::reauthStamp($connection);
+    }
+
+    protected static function reauthStamp(Connection $connection): ?string
+    {
+        return $connection->statusChangedAt()?->format('U.u');
     }
 
     /**

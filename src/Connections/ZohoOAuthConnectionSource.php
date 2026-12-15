@@ -106,7 +106,9 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
     /**
      * Refuses a grant of another data centre than the chosen organization lives in, and one whose `api_domain` is
      * not a Zoho host. An accepted grant records its data centre and `api_domain` in the settings, which the check
-     * aFina runs next reads. Whether the new login reaches the organization {@see verifyGrant()} found out before.
+     * aFina runs next reads, and which needs_reauth it answers: stored under the same lock, that marker cannot tie
+     * with the status change as the grant's issue second can. Whether the new login reaches the organization
+     * {@see verifyGrant()} found out before.
      */
     public function acceptGrantFrom(Connection $connection, array $claims, ?string $tokenUrl): ?string
     {
@@ -118,11 +120,14 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
 
         [$dc, $apiDomain] = $target;
 
-        (new ZohoConnections($this->connections))->updateSettings($connection, static fn (array $s) => array_replace($s, [
+        $answered = $connection->status() === 'needs_reauth' ? self::reauthStamp($connection) : null;
+
+        (new ZohoConnections($this->connections))->updateSettings($connection, static fn (array $s) => array_filter(array_replace($s, [
             'data_centre' => $dc->value,
             'accounts_server' => $dc->accountsUrl(),
             'api_domain' => $apiDomain,
-        ]));
+            self::REAUTH_ANSWERED => $answered,
+        ]), static fn ($value, $key) => $key !== self::REAUTH_ANSWERED || $value !== null, ARRAY_FILTER_USE_BOTH));
 
         return null;
     }

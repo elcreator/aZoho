@@ -64,6 +64,9 @@ it('adopts a grant whose access token is still valid without calling Zoho', func
     expect($token)->toBe($this->legacy['access_token'])
         ->and($this->fake->calls())->toBe([])
         ->and($stored['expires_at'])->toBe((string) strtotime('2026-12-07T11:00:00Z'))
+        ->and(ZohoGrant::apiDomain($stored))->toBe($this->legacy['api_domain'])
+        ->and(ZohoGrant::scopes($stored))->toBe(Scopes::required())
+        ->and(azohoConnections()->get($this->connection->id())->config()['api_domain'])->toBe($this->legacy['api_domain'])
         ->and($stored)->not->toHaveKeys(ZohoGrant::LEGACY);
 });
 

@@ -59,7 +59,8 @@ token endpoint choice).
 
 **Upgrade note (from aZoho 0.1.7):** add aFina's callback URL as a redirect URI of your client in the Zoho API
 Console; keep the old `azoho/oauth/callback` URI for this release. A connection connected with 0.1.7 keeps working
-without a reconnect: its grant moves to aFina's OAuth keys on the first token refresh or check.
+without a reconnect: its grant moves to aFina's OAuth keys on the first token refresh or check. Until then aFina's
+card offers Connect for it; press Test on the card once after upgrading instead.
 
 ### 2a (deprecated). Server-based client through aZoho
 

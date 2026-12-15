@@ -7,7 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 **Upgrade note:** add aFina's OAuth callback URL (`https://your-site/afina/oauth/callback`, or the one aFina's
 connection card shows) as a redirect URI of your client in the Zoho API Console. Connections connected with 0.1.7
-keep working without a reconnect.
+keep working without a reconnect; press Test on their aFina card once, so it shows them as connected.
 
 ### Added
 

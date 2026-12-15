@@ -15,12 +15,38 @@ use Illuminate\Container\Container;
 
 const AZOHO_KERNEL_REDIRECT = 'https://shop.example.test/afina/oauth/callback';
 
+/** Loads hybridauth through aFina's own test loader, only where that loader finds it (it exits otherwise). */
+function azohoKernelHybridauth(): bool
+{
+    if (class_exists(\Hybridauth\Adapter\OAuth2::class)) {
+        return true;
+    }
+
+    $found = array_filter([(string) getenv('HYBRIDAUTH_PATH_TEST'), AZOHO_AFINA_PATH . '/vendor/elcreator/hybridauth'], static fn (string $d) => $d !== '' && is_dir($d));
+
+    for ($dir = AZOHO_AFINA_PATH, $depth = 0; $found === [] && $depth < 5 && dirname($dir) !== $dir; $depth++) {
+        $dir = dirname($dir);
+        $found = glob($dir . '/*/vendor/elcreator/hybridauth', GLOB_ONLYDIR) ?: [];
+    }
+
+    if ($found === [] || !is_file(AZOHO_AFINA_PATH . '/tests/Support/hybridauth.php')) {
+        return false;
+    }
+
+    require_once AZOHO_AFINA_PATH . '/tests/Support/hybridauth.php';
+
+    return class_exists(\Hybridauth\Adapter\OAuth2::class);
+}
+
 beforeEach(function () {
     if (!class_exists(OAuthEndpointChoice::class)) {
         $this->markTestSkipped('This aFina has no Connect that picks the token endpoint (K75).');
     }
 
-    require_once AZOHO_AFINA_PATH . '/tests/Support/hybridauth.php';
+    if (!azohoKernelHybridauth()) {
+        $this->markTestSkipped('No elcreator/hybridauth found for aFina\'s OAuth client (set HYBRIDAUTH_PATH_TEST).');
+    }
+
     azohoBoot();
     $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-07T10:00:00Z');
     // aFina times the grant it stores by Carbon, aZoho by the fake's clock.

@@ -333,16 +333,14 @@ final class InvoiceExporter
                 return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current + ['unproven' => true]);
             });
 
-        if ((bool) ($invoice['unproven'] ?? false)) {
-            $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
+        // Before the reference: its new hash says the change is done, and a crash in between is repeated from the stored result.
+        $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
 
+        if ((bool) ($invoice['unproven'] ?? false)) {
             return null;
         }
 
-        $reference = $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
-        $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
-
-        return $reference;
+        return $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
     }
 
     /** Finalizes, records and announces an invoice that has its reference. */
@@ -372,11 +370,31 @@ final class InvoiceExporter
             return;
         }
 
+        // The accountant may have edited, sent or deleted the draft since it was stored.
+        $current = $this->read($connection, $reference->externalId);
+
+        if ($current === null) {
+            $this->documents->status($row, InvoiceDocuments::DELETED);
+
+            return;
+        }
+
+        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
+        $open = $current['status'] === InvoiceDocuments::DRAFT;
+
+        if ($open && (bool) $row->drift_flag) {
+            return;
+        }
+
         $client = $this->clients->forConnection($connection);
         $path = '/invoices/' . rawurlencode($reference->externalId);
         $operation = $mail ? 'invoice.email' : 'invoice.mark_sent';
         $result = $this->operations->write($connection, $operation, $this->key($order, $connection, $operation), ['invoice_id' => $reference->externalId],
-            static function () use ($client, $path, $mail, $email): array {
+            static function () use ($client, $path, $mail, $email, $open, $current): array {
+                if (!$open) {
+                    return ['status' => $current['status']];
+                }
+
                 $mail ? $client->post($path . '/email', ['to_mail_ids' => [$email]]) : $client->post($path . '/status/sent');
 
                 return ['status' => 'sent'];

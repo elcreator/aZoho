@@ -413,3 +413,33 @@ function azohoOrganizationField(): bool
     return property_exists(\Elcreator\aFina\Connections\ConnectionField::class, 'choicesAfterConnect')
         && interface_exists(\Elcreator\aFina\Connections\ChoicesProvidingConnectionSource::class);
 }
+
+/** The mappings an order in EUR and CZK needs in the fake's seeded organization. */
+function azohoInvoiceMappings(Connection $connection): void
+{
+    foreach (['EUR' => '9000000000101', 'CZK' => '9000000000102'] as $currency => $id) {
+        azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::CURRENCY, $currency, $id, $connection->id());
+    }
+
+    azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000111'], $connection->id());
+}
+
+/** An order of one 100.00 line with 23.00 shipping, gross, that adds up. */
+function azohoSimpleOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
+{
+    return azohoOrder($o + ['lines' => [azohoLine()], 'total' => new \Elcreator\aFina\Events\Money(12300, 'EUR'), 'shipping' => ['cost' => '23.00']]);
+}
+
+/** The invoice builder on the suite's database, wired as the provider wires it. */
+function azohoInvoiceBuilder(array $services, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null): \Elcreator\aZoho\Invoices\InvoiceBuilder
+{
+    $resolvers = azohoResolvers($services, $package);
+    $package = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
+    $taxes = new \Elcreator\aZoho\Tax\OrderTaxes(
+        new \Elcreator\aZoho\Tax\MappedTaxResolver($services['connections'], $resolvers['mappings'], $package),
+        new \Elcreator\aZoho\Tax\TaxContextFactory($resolvers['mappings'], $package),
+        new \Elcreator\aZoho\Tax\TaxDecisionValidator($package, $services['clients']->clock()),
+    );
+
+    return new \Elcreator\aZoho\Invoices\InvoiceBuilder($taxes, $resolvers['contacts'], $resolvers['items'], $resolvers['mappings'], $package, static fn () => $events);
+}

@@ -53,7 +53,7 @@ final class MappingDomains
     ];
 
     /** Purposes of `azoho.account` (§14.4). */
-    public const ACCOUNT_PURPOSES = ['shipping', 'adhoc', 'rounding', 'refund_line', 'advance'];
+    public const ACCOUNT_PURPOSES = ['shipping', 'adhoc', 'adjustment', 'rounding', 'refund_line', 'advance'];
 
     /** Domain => regular expression its source keys must match; other domains take any key. */
     private const KEYS = [

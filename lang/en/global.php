@@ -67,6 +67,19 @@ return [
     'error_azoho_tax_incomplete_decision' => 'The tax mapping named in the details has neither a Zoho tax nor an exemption, or its 0% tax has no exemption reason. Complete the mapping; the export runs again after that.',
     'error_azoho_tax_unknown_tax_id' => 'The tax mapping named in the details uses a Zoho tax the organization does not have. Refresh the Zoho metadata and fix the mapping.',
     'error_azoho_tax_rate_mismatch' => 'The tax rate of the order line differs from the Zoho tax of the mapping named in the details. Fix the mapping or the shop rate; the export runs again after that.',
+    'error_azoho_invoice_cost_mismatch' => 'The order lines and shipping do not add up to the order total, so no invoice was created. Correct the order, or allow an adjustment line (cost_mismatch.policy).',
+    'error_azoho_invoice_price_mode' => 'The invoice needs prices with tax and the order line has only prices without it, or the other way round. Set whether prices include tax in the tax mapping or in the shop.',
+    'error_azoho_invoice_reference_missing' => 'The invoice reference or number template gives an empty text for this order. Check invoice.reference_template and invoice.number_template.',
+    'error_azoho_invoice_payload_hook' => 'Site code that adjusts the invoice before it is sent failed or changed a field it must not. Check the aZoho.InvoicePayload listener.',
+    'error_azoho_fx_rate_missing' => 'No fixed exchange rate is set for the order currency. Add it to fx.fixed_rates, or let Zoho choose the rate (fx.source).',
+    'error_azoho_zoho_duplicate_number' => 'Zoho already has an invoice with this number. Check that the shop numbers are unique, or let Zoho number the invoices.',
+    'error_azoho_operation_in_doubt_ambiguous' => 'Zoho holds several invoices with the reference of this order, and aZoho cannot tell which one it created. Remove or renumber the extra one in Zoho; the export continues after that.',
+
+    'link_organization' => 'Open the organization in Zoho Books',
+    'link_invoice' => 'Invoice in Zoho Books',
+    'link_contact' => 'Contact in Zoho Books',
+    'invoice_line_shipping' => 'Shipping',
+    'invoice_line_adjustment' => 'Adjustment',
 
     // Fields of the Zoho connection kind in the aFina connection screen.
     'connection_zoho' => 'Zoho Books',

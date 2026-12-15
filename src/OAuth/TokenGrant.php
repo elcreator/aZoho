@@ -20,20 +20,4 @@ final readonly class TokenGrant
         public ?array $scopes = null,
     ) {
     }
-
-    /**
-     * The credential keys this grant sets (§6.2). `granted_scopes` is stored as a comma list:
-     * the kernel keeps credentials as strings.
-     *
-     * @return array<string, string>
-     */
-    public function credentials(): array
-    {
-        return array_filter([
-            'access_token' => $this->accessToken,
-            'access_token_expires_at' => $this->expiresAt->setTimezone(new \DateTimeZone('UTC'))->format(DATE_ATOM),
-            'api_domain' => $this->apiDomain,
-            'refresh_token' => $this->refreshToken,
-        ], static fn ($v) => $v !== null);
-    }
 }

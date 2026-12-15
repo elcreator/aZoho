@@ -22,7 +22,8 @@ use Psr\Log\NullLogger;
  *   read per call: another process may have disabled, disconnected or reconnected it).
  * - Otherwise, under the kernel connection lock (KR-2): the credentials are read again, and a
  *   token another process stored meanwhile is used; only if there is none is the refresh token
- *   spent. The new token is written with the credentials revision read under the same lock.
+ *   spent. The new token is stored in aFina's OAuth layout ({@see ZohoGrant}), which adopts a grant of
+ *   aZoho 0.1.7 first.
  *   So many workers on an expired token cause one refresh (single flight), which keeps a busy
  *   site under Zoho's per-refresh-token mint limit.
  * - A forced refresh (Zoho answered 401) skips a stored token only if it is the one refused.
@@ -113,15 +114,16 @@ final class TokenManager implements AccessTokenProvider
                 "The Zoho connection is {$connection->status()}; reconnect it first.", ['status' => $connection->status()])];
         }
 
-        $credentials = $this->connections->credentials($this->connectionId);
-        $stored = (string) ($credentials['access_token'] ?? '');
-        $storedUntil = self::time($credentials['access_token_expires_at'] ?? null);
+        $credentials = ZohoGrant::adopt($this->connections, $connection, $this->connections->credentials($this->connectionId), $this->package);
+        $connection = $this->connections->get($this->connectionId);
+        $stored = (string) ($credentials[ZohoGrant::ACCESS_TOKEN] ?? '');
+        $storedUntil = ZohoGrant::expiresAt($credentials);
 
         if ($stored !== '' && $this->fresh($storedUntil) && $stored !== $refused) {
             return ['token', [$stored, $storedUntil, $connection->credentialsRevision()]];
         }
 
-        $refreshToken = (string) ($credentials['refresh_token'] ?? '');
+        $refreshToken = (string) ($credentials[ZohoGrant::REFRESH_TOKEN] ?? '');
 
         if ($refreshToken === '') {
             return ['reauth', new ZohoAuthException(ZohoAuthException::REAUTH, 'The connection holds no refresh token.')];
@@ -141,7 +143,7 @@ final class TokenManager implements AccessTokenProvider
         }
 
         // Nested in withLock this is a savepoint of the same transaction.
-        $updated = $this->connections->replaceCredentials($this->connectionId, $connection->credentialsRevision(), $grant->credentials());
+        $updated = ZohoGrant::store($this->connections, $this->connectionId, ZohoGrant::refreshed($grant, $this->clock->now()));
 
         return ['token', [$grant->accessToken, $grant->expiresAt, $updated->credentialsRevision()]];
     }
@@ -160,18 +162,5 @@ final class TokenManager implements AccessTokenProvider
     private function fresh(?\DateTimeImmutable $until): bool
     {
         return $until !== null && $until->getTimestamp() - $this->clock->now()->getTimestamp() > self::MARGIN_SECONDS;
-    }
-
-    private static function time(mixed $value): ?\DateTimeImmutable
-    {
-        if (!is_string($value) || $value === '') {
-            return null;
-        }
-
-        try {
-            return new \DateTimeImmutable($value);
-        } catch (\Exception) {
-            return null;
-        }
     }
 }

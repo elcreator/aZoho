@@ -17,6 +17,8 @@ use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\OAuth\DataCentre;
+use Elcreator\aZoho\OAuth\Scopes;
+use Elcreator\aZoho\OAuth\ZohoGrant;
 
 /**
  * Declares the Zoho connection kind to the aFina kernel (K36), so a Zoho connection can be
@@ -26,20 +28,31 @@ use Elcreator\aZoho\OAuth\DataCentre;
  * Declared fields are what an owner types: label, data centre and the optional OAuth client
  * (secret, encrypted). Everything OAuth and the organization choice record (tokens,
  * organization, snapshot, `api_domain`) stays undeclared, so the kernel keeps it on every save.
- * OAuth itself always runs in aZoho.
+ * OAuth runs in aZoho, and also through aFina's Connect where {@see ZohoOAuthConnectionSource} is used.
  *
  * `check()` never reports a connection active without a real read of its organization, and
  * never lifts `needs_reauth`: only a new grant in aZoho does.
  */
-final class ZohoConnectionSource implements ConnectionSource
+class ZohoConnectionSource implements ConnectionSource
 {
     /** @var \Closure(): ZohoClientFactory */
-    private \Closure $clients;
+    protected \Closure $clients;
 
     /** @param callable(): ZohoClientFactory $clients resolved when a check needs Zoho */
-    public function __construct(private readonly ConnectionRepository $connections, callable $clients)
+    public function __construct(protected readonly ConnectionRepository $connections, callable $clients)
     {
         $this->clients = \Closure::fromCallable($clients);
+    }
+
+    /**
+     * The source this aFina takes: with aFina's Connect where it picks Zoho's data centre from the redirect back
+     * (K75), else this one, with OAuth in aZoho only.
+     */
+    public static function make(ConnectionRepository $connections, callable $clients): self
+    {
+        return class_exists(\Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice::class)
+            ? new ZohoOAuthConnectionSource($connections, $clients)
+            : new self($connections, $clients);
     }
 
     public function schemas(): array
@@ -85,10 +98,18 @@ final class ZohoConnectionSource implements ConnectionSource
             return ConnectionCheck::failed($e->getMessage());
         }
 
-        $credentials = $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [];
+        $credentials = $connection->hasCredentials() ? $this->connections->withLock($connection->id(), fn (Connection $locked) => ZohoGrant::adopt(
+            $this->connections, $locked, $this->connections->credentials($locked->id()), ($this->clients)()->package(),
+        )) : [];
 
-        if (($credentials['refresh_token'] ?? '') === '') {
-            return new ConnectionCheck('pending_auth', 'Connect the Zoho account in aZoho (OAuth) to use this connection.', ['connected' => false]);
+        if (($credentials[ZohoGrant::REFRESH_TOKEN] ?? '') === '') {
+            return new ConnectionCheck('pending_auth', $this->connectHint(), ['connected' => false]);
+        }
+
+        $missing = Scopes::missing(ZohoGrant::scopes($credentials) ?? Scopes::required());
+
+        if ($missing !== []) {
+            return new ConnectionCheck('needs_reauth', 'Zoho granted fewer scopes than aZoho needs (' . implode(', ', $missing) . '). Connect again and approve all of them.', ['connected' => true]);
         }
 
         $recorded = $settings['accounts_server'] ?? null;
@@ -97,8 +118,8 @@ final class ZohoConnectionSource implements ConnectionSource
             return new ConnectionCheck('needs_reauth', 'The data centre differs from the one the Zoho account was connected in. Connect again in aZoho.', ['connected' => true]);
         }
 
-        if ($connection->status() === 'needs_reauth') {
-            return new ConnectionCheck('needs_reauth', 'Zoho needs a new authorization. Connect again in aZoho.', ['connected' => true]);
+        if ($connection->status() === 'needs_reauth' && !self::grantedSince($credentials, $connection->statusChangedAt())) {
+            return new ConnectionCheck('needs_reauth', 'Zoho needs a new authorization. Connect again.', ['connected' => true]);
         }
 
         if (in_array($connection->status(), ['paused', 'disabled'], true)) {
@@ -106,9 +127,10 @@ final class ZohoConnectionSource implements ConnectionSource
             return new ConnectionCheck('degraded', "The connection is {$connection->status()}; aZoho does not call Zoho for it. Resume it, then test.", ['connected' => true], false);
         }
 
-        if (in_array($connection->status(), ['error', 'pending_auth'], true)) {
-            // The token manager uses active or degraded connections only; a test retries one an earlier check failed.
-            $connection = $this->connections->transitionStatus($connection->id(), 'degraded', 'Testing the Zoho connection again.', ['error', 'pending_auth']);
+        if (in_array($connection->status(), ['error', 'pending_auth', 'needs_reauth'], true)) {
+            // The token manager uses active or degraded connections only; a test retries one an earlier check failed,
+            // or one aFina's Connect stored a new grant for.
+            $connection = $this->connections->transitionStatus($connection->id(), 'degraded', 'Testing the Zoho connection again.', ['error', 'pending_auth', 'needs_reauth']);
         }
 
         $selected = (string) ($settings['organization_id'] ?? '') !== '';
@@ -134,6 +156,25 @@ final class ZohoConnectionSource implements ConnectionSource
         $name = is_array($organization) ? (string) ($organization['name'] ?? '') : '';
 
         return new ConnectionCheck('active', $name !== '' ? "Connected to the Zoho organization {$name}." : 'Connected to Zoho.', ['connected' => true, 'organization' => true]);
+    }
+
+    /** What the owner does to connect; aFina's Connect button where this aFina has one for Zoho. */
+    protected function connectHint(): string
+    {
+        return 'Connect the Zoho account in aZoho (OAuth) to use this connection.';
+    }
+
+    /**
+     * Whether the stored grant came after the connection needed a new authorization: aFina's Connect stores it
+     * and then asks for this check, which alone moves the connection on.
+     *
+     * @param array<string, string> $credentials
+     */
+    private static function grantedSince(array $credentials, ?\DateTimeImmutable $since): bool
+    {
+        $issued = (string) ($credentials[ZohoGrant::ISSUED_AT] ?? '');
+
+        return $since !== null && $issued !== '' && ctype_digit($issued) && (int) $issued >= $since->getTimestamp();
     }
 
     public function deleteBlockers(Connection $connection): array

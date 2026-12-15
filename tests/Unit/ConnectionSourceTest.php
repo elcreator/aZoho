@@ -85,7 +85,7 @@ it('creates a Zoho connection through the kernel ConnectionManager that aZoho th
 
     expect([$saved->connection->environment(), $saved->connection->status(), $saved->connection->managedBy(), $saved->check->status])
         ->toBe(['live', 'pending_auth', 'ui', 'pending_auth'])
-        ->and($saved->check->message)->toContain('Connect the Zoho account in aZoho')
+        ->and($saved->check->message)->toContain('Connect the Zoho account')
         ->and((string) $row->config)->not->toContain(FakeZohoBooks::CLIENT_SECRET)
         ->and($this->services['connections']->findByKey('kernel-shop')->id())->toBe($id)
         ->and([$tested->check->status, $tested->connection->status()])->toBe(['active', 'active'])

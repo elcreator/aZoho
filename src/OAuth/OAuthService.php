@@ -42,7 +42,7 @@ final class OAuthService
     public const DISCONNECT_REASON = 'AZOHO_DISCONNECTED';
 
     /** Credential keys a disconnect wipes; the OAuth client stays unless forgotten too. */
-    public const GRANT_KEYS = ['refresh_token', 'access_token', 'access_token_expires_at', 'api_domain', 'granted_scopes', 'webhook_secret', 'webhook_path_token'];
+    public const GRANT_KEYS = [...ZohoGrant::KEYS, 'webhook_secret', 'webhook_path_token'];
 
     private readonly LoggerInterface $logger;
 
@@ -213,11 +213,10 @@ final class OAuthService
                 : null;
 
             // Tokens, settings, claim and status in one transaction: a half-stored grant never shows.
-            $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing, $reachable) {
+            $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing, $reachable, $client) {
                 $clear = !$this->keepsOrganization($c, $dc, $missing === [] ? $reachable ?? [] : null);
-                $repository->replaceCredentials($c->id(), $c->credentialsRevision(), $grant->credentials() + [
-                    'granted_scopes' => implode(',', $grant->scopes ?? Scopes::required()),
-                ]);
+                // The same layout aFina's Connect writes: either path refreshes and revokes the other's grant.
+                ZohoGrant::store($repository, $c->id(), ZohoGrant::connected($grant, $client->clientId, $grant->scopes ?? Scopes::required(), $this->clients->clock()->now()));
                 $this->connections->updateSettings($c, static function (array $settings) use ($dc, $grant, $clear) {
                     if ($clear) {
                         // Null, not removed: a config sync fills in only keys that are missing.

@@ -20,7 +20,7 @@ beforeEach(function () {
     $this->services = azohoServices($this->fake, $this->http);
     $pending = azohoPendingConnection();
     $connected = $this->services['oauth']->selfClient($pending->id(), 'eu', $this->fake->issueSelfClientCode(Scopes::required()));
-    $this->connection = $this->services['connections']->updateSettings($connected, fn (array $s) => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] + $s);
+    $this->connection = $this->services['connections']->updateSettings($connected, fn (array $s) => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'organization' => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'name' => 'Example']] + $s);
     $this->id = $this->connection->id();
     $this->fake->clearJournal();
     // A worker process of its own: no token held in memory yet.

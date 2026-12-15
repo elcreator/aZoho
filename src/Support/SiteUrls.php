@@ -32,6 +32,13 @@ final class SiteUrls
             . '/modules/' . md5(aZohoServiceProvider::NAME);
     }
 
+    /** aFina's manager module, whose connections screen is where a Zoho connection is made and its organization chosen. */
+    public function afinaModule(): string
+    {
+        return rtrim($this->managerUrl ?? self::constant(['EVO_MANAGER_URL', 'MODX_MANAGER_URL'], '/manager/'), '/')
+            . '/modules/' . md5('aFina') . '?tab=connections';
+    }
+
     /** Where the callback sends the browser: the module page with the outcome, never input. */
     public function afterCallback(?string $connectionId, ?string $errorCode): string
     {

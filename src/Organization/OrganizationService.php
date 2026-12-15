@@ -19,8 +19,8 @@ use Illuminate\Support\Facades\DB;
  * Organization selection and the metadata snapshot (§8, §6.3).
  *
  * - `organizations()` lists the organizations of the connected Zoho login.
- * - `select()` checks the choice against that list and claims (data centre, organization) for
- *   the connection (OrganizationClaims: unique over the Zoho connections), refuses another organization once the
+ * - `select()` (the deprecated JSON step) and `finishChoice()` (a choice aFina stored as the bare id) share `choose()`: they check the choice against that list and
+ *   claim (data centre, organization) for the connection (OrganizationClaims: unique over the Zoho connections), refuse another organization once the
  *   connection has Zoho documents, stores `organization_id` and `organization`, then refreshes
  *   the snapshot at once. The manager always chooses, also when the login has one organization:
  *   the spec has no automatic choice.
@@ -88,6 +88,117 @@ final class OrganizationService
      */
     public function select(string $connectionId, string $organizationId): array
     {
+        $connection = $this->choose($connectionId, $organizationId, null);
+
+        try {
+            return ['connection' => $this->refreshMetadata($connection->id()), 'metadata_error' => null];
+        } catch (AZohoException $e) {
+            return ['connection' => $this->connections->get($connection->id()), 'metadata_error' => $e->errorCode];
+        }
+    }
+
+    /**
+     * Completes a choice aFina stored as the bare `organization_id` (the connection form): the same claim and
+     * record as {@see select()}, with the organization recorded before as the one it changes from. The snapshot is
+     * left to the caller, which retries it.
+     *
+     * @throws AZohoException as select(), and CONFLICT when the choice changed while Zoho was asked
+     */
+    public function finishChoice(string $connectionId): Connection
+    {
+        $connection = $this->connections->get($connectionId);
+
+        return $this->choose($connectionId, (string) ($connection->config()['organization_id'] ?? ''), self::recordedId($connection));
+    }
+
+    /**
+     * Puts back the organization recorded before an unfinished choice, or clears the choice when there was none or
+     * another connection took it meanwhile (the settings did not name it, so its claim was free to take).
+     * Does nothing when the connection names another organization by now.
+     */
+    public function abandonChoice(string $connectionId, string $organizationId): Connection
+    {
+        return DB::connection()->transaction(function () use ($connectionId, $organizationId) {
+            $connection = $this->connections->get($connectionId);
+            $settings = $connection->config();
+
+            if ((string) ($settings['organization_id'] ?? '') !== $organizationId) {
+                return $connection;
+            }
+
+            $recorded = self::recordedId($connection);
+            // The record of a connection with documents stays, so no other organization can be chosen for them.
+            $forget = !$this->connections->hasDocuments($connectionId);
+
+            try {
+                if ($recorded !== '') {
+                    $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $recorded);
+                }
+            } catch (ConnectionStateException) {
+                $recorded = '';
+            }
+
+            if ($recorded === '') {
+                $this->claims->release($connectionId);
+            }
+
+            return $this->connections->updateSettings($connection, static function (array $s) use ($recorded, $forget) {
+                if ($recorded === '' && $forget) {
+                    unset($s['organization'], $s['org_snapshot'], $s[ZohoConnections::ORGANIZATION_DECLARED]);
+                }
+
+                return ['organization_id' => $recorded === '' ? null : $recorded] + $s;
+            });
+        });
+    }
+
+    /**
+     * Releases the claim and drops the record and snapshot of a choice that was cleared; nothing when one was made since.
+     *
+     * @throws ConnectionStateException ORG_CHANGE_FORBIDDEN when a document was made since the clear was allowed
+     */
+    public function releaseChoice(string $connectionId): Connection
+    {
+        return DB::connection()->transaction(function () use ($connectionId) {
+            $connection = $this->connections->get($connectionId);
+
+            if ((string) ($connection->config()['organization_id'] ?? '') !== '') {
+                return $connection;
+            }
+
+            if (($recorded = self::recordedId($connection)) !== '' && $this->connections->hasDocuments($connectionId)) {
+                throw self::changeForbidden($recorded);
+            }
+
+            $this->claims->release($connectionId);
+
+            return $this->connections->updateSettings($connection, static function (array $s) {
+                unset($s['organization'], $s['org_snapshot'], $s[ZohoConnections::ORGANIZATION_DECLARED]);
+
+                return $s;
+            });
+        });
+    }
+
+    private static function changeForbidden(string $organizationId): ConnectionStateException
+    {
+        return new ConnectionStateException(ConnectionStateException::ORG_CHANGE_FORBIDDEN, 'The connection has Zoho documents of its organization; create a new connection for another one.', ['organization_id' => $organizationId]);
+    }
+
+    /** The organization id in the `organization` record, which is what the claim and the snapshot belong to. */
+    public static function recordedId(Connection $connection): string
+    {
+        $record = $connection->config()['organization'] ?? null;
+
+        return is_array($record) && is_scalar($record['organization_id'] ?? null) ? (string) $record['organization_id'] : '';
+    }
+
+    /**
+     * @param ?string $previous the organization the connection changes from, for a choice already stored, which must
+     *        still stand when it is written; null stores the choice over the current `organization_id`
+     */
+    private function choose(string $connectionId, string $organizationId, ?string $previous): Connection
+    {
         $listed = null;
 
         foreach ($this->organizations($connectionId)['organizations'] as $organization) {
@@ -101,14 +212,20 @@ final class OrganizationService
         }
 
         // Claim, document check and the write in one transaction: a refusal releases the claim.
-        $connection = DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed) {
+        return DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed, $previous) {
             $connection = $this->connections->get($connectionId);
             $settings = $connection->config();
-            $current = (string) ($settings['organization_id'] ?? '');
+            $current = $previous ?? (string) ($settings['organization_id'] ?? '');
+
+            // Zoho was asked meanwhile: a newer save must not be overwritten by the choice it replaced.
+            if ($previous !== null && ((string) ($settings['organization_id'] ?? '') !== $organizationId || self::recordedId($connection) !== $previous)) {
+                throw new ConnectionStateException(ConnectionStateException::CONFLICT, 'The connection changed meanwhile.');
+            }
+
             $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $organizationId);
 
             if ($current !== '' && $current !== $organizationId && $this->connections->hasDocuments($connection->id())) {
-                throw new ConnectionStateException(ConnectionStateException::ORG_CHANGE_FORBIDDEN, 'The connection has Zoho documents of its organization; create a new connection for another one.', ['organization_id' => $current]);
+                throw self::changeForbidden($current);
             }
 
             $now = $this->clients->clock()->now()->format(DATE_ATOM);
@@ -121,12 +238,6 @@ final class OrganizationService
                 return array_replace($s, ['organization_id' => $organizationId, 'organization' => $listed + ['fetched_at' => $now]]);
             });
         });
-
-        try {
-            return ['connection' => $this->refreshMetadata($connection->id()), 'metadata_error' => null];
-        } catch (AZohoException $e) {
-            return ['connection' => $this->connections->get($connection->id()), 'metadata_error' => $e->errorCode];
-        }
     }
 
     /** @throws AZohoException ConfigurationException without an organization, rate limit or auth failures, or a required section */

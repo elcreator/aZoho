@@ -35,13 +35,7 @@ final class OrganizationClaims
      */
     public function claim(Connection $connection, string $dataCentre, string $organizationId): void
     {
-        foreach ($this->connections->all() as $other) {
-            if ($other->id() !== $connection->id() && self::holds($other, $dataCentre, $organizationId)) {
-                throw self::duplicate($organizationId);
-            }
-        }
-
-        if (!$this->secure($connection->id(), $dataCentre, $organizationId)) {
+        if ($this->heldByAnother($connection->id(), $dataCentre, $organizationId) || !$this->secure($connection->id(), $dataCentre, $organizationId)) {
             throw self::duplicate($organizationId);
         }
 
@@ -50,6 +44,21 @@ final class OrganizationClaims
         $this->db()->table(self::TABLE)->where('connection_id', $connection->id())
             ->where(fn ($q) => $q->where('data_centre', '!=', $dataCentre)->orWhere('organization_id', '!=', $organizationId))
             ->delete();
+    }
+
+    /**
+     * Whether a Zoho connection other than `$connectionId` that is not disabled holds the pair in its settings, also
+     * one declared in config. Writes nothing: the local check before a choice is stored.
+     */
+    public function heldByAnother(string $connectionId, string $dataCentre, string $organizationId): bool
+    {
+        foreach ($this->connections->all() as $other) {
+            if ($other->id() !== $connectionId && self::holds($other, $dataCentre, $organizationId)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function secure(string $connectionId, string $dataCentre, string $organizationId): bool

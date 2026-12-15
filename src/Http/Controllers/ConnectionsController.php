@@ -18,6 +18,7 @@ use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
+use Elcreator\aZoho\Support\SiteUrls;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -36,12 +37,14 @@ final class ConnectionsController
         private readonly OAuthService $oauth,
         private readonly OrganizationService $organizations,
         private readonly ManagerAccess $access,
+        private readonly ?SiteUrls $urls = null,
     ) {
     }
 
     /**
      * The module page (also where the OAuth callback lands): the connections and, after a
-     * callback, its outcome. Needs `azoho_view`. The manager screens replace it in Z10.
+     * callback, its outcome and where aFina's connections screen is (`connections_screen`), which is where a connection is
+     * made and its organization chosen. Needs `azoho_view`. The manager screens replace it in Z10.
      */
     public function index(Request $request): JsonResponse
     {
@@ -53,6 +56,7 @@ final class ConnectionsController
             'code' => $oauth === 'error' && is_string($code) && preg_match('~^azoho\.[a-z_.]{1,60}$~', $code) === 1 ? $code : null,
             'connections' => array_map(self::view(...), $this->connections->all()),
             'may_manage' => $this->access->allows($this->access->currentUserId(), Permissions::MANAGE),
+            'connections_screen' => ($this->urls ?? new SiteUrls())->afinaModule(),
             'data_centres' => array_map(static fn (DataCentre $dc) => $dc->value, DataCentre::cases()),
         ], Permissions::VIEW);
     }
@@ -82,11 +86,13 @@ final class ConnectionsController
         return $this->act(fn () => ['connection' => self::view($this->oauth->selfClient($id, $in['data_centre'] ?? '', $in['code'] ?? ''))]);
     }
 
+    /** @deprecated The organization is chosen on aFina's connection form; kept for one release over the same code. */
     public function organizations(string $id): JsonResponse
     {
         return $this->act(fn () => $this->organizations->organizations($id));
     }
 
+    /** @deprecated The organization is chosen on aFina's connection form; kept for one release over the same code. */
     public function selectOrganization(Request $request, string $id): JsonResponse
     {
         return $this->act(function () use ($request, $id) {

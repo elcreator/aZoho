@@ -80,13 +80,20 @@ function azohoConnections(): ConnectionRepository
  */
 function azohoConnection(string $key = 'shop-eu', array $settings = [], string $status = 'active', ?array $credentials = null, string $environment = 'live'): Connection
 {
-    $connection = azohoConnections()->upsert(new ConnectionChange('zoho', 'accounting', $environment, $key, $status, $settings + [
+    $settings += [
         'key' => $key,
         'label' => 'Test shop',
         'services' => ['books'],
         'data_centre' => 'eu',
         'organization_id' => FakeZohoBooks::ORGANIZATION_ID,
-    ]));
+    ];
+
+    // A chosen organization has its record, as a finished choice leaves it (see ZohoConnections::organizationPending()).
+    if (($settings['organization_id'] ?? null) !== null && !array_key_exists('organization', $settings)) {
+        $settings['organization'] = ['organization_id' => $settings['organization_id'], 'name' => 'Test organization'];
+    }
+
+    $connection = azohoConnections()->upsert(new ConnectionChange('zoho', 'accounting', $environment, $key, $status, $settings));
 
     if ($credentials !== null) {
         $connection = azohoConnections()->replaceCredentials($connection->id(), $connection->credentialsRevision(), $credentials);
@@ -398,4 +405,11 @@ function azohoResolvers(array $services, array $package = []): array
         'importer' => new \Elcreator\aZoho\Mappings\MappingImporter($mappings, $services['connections']),
         'exporter' => new \Elcreator\aZoho\Mappings\MappingExporter($mappings, $services['connections']),
     ];
+}
+
+/** Whether this aFina lists choices after connect, so aZoho's form carries the organization field. */
+function azohoOrganizationField(): bool
+{
+    return property_exists(\Elcreator\aFina\Connections\ConnectionField::class, 'choicesAfterConnect')
+        && interface_exists(\Elcreator\aFina\Connections\ChoicesProvidingConnectionSource::class);
 }

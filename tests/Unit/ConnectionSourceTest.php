@@ -50,6 +50,7 @@ it('declares the Zoho kind to the kernel from the service provider', function ()
         ->and(array_map(fn ($f) => [$f->key, $f->type, $f->required, $f->secret], $schema->fields))->toBe([
             ['label', 'string', false, false],
             ['data_centre', 'enum', true, false],
+            ...(azohoOrganizationField() ? [['organization_id', 'string', false, false]] : []),
             ['client_id', 'string', false, true],
             ['client_secret', 'string', false, true],
         ])
@@ -98,7 +99,7 @@ it('keeps what OAuth recorded when the kernel saves the form', function () {
     ($this->connect)($id);
     $before = azohoConnections()->get($id);
 
-    $this->manager->update($id, $before->configRevision(), ['label' => 'Renamed in aFina', 'data_centre' => 'eu']);
+    $this->manager->update($id, $before->configRevision(), ['label' => 'Renamed in aFina', 'data_centre' => 'eu'] + (azohoOrganizationField() ? ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] : []));
     $after = azohoConnections()->get($id);
 
     expect($after->config())->toMatchArray([
@@ -122,7 +123,7 @@ it('never reports a connection active without a read, and never lifts needs_reau
     $reauth = $this->manager->test($id);
 
     expect([$noOrganization->check->status, $noOrganization->connection->status(), $noOrganization->check->message])
-        ->toBe(['active', 'active', 'Connected. Choose the Zoho organization in aZoho.'])
+        ->toBe(['active', 'active', 'Connected. Choose the Zoho organization ' . (azohoOrganizationField() ? 'on this connection\'s form in aFina.' : 'in aZoho.')])
         ->and([$reauth->check->status, $reauth->connection->status()])->toBe(['needs_reauth', 'needs_reauth'])
         ->and($this->fake->calls())->toBe([]);
 });

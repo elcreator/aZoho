@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource;
 use Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice;
 use Elcreator\aFina\Connections\OAuth\OAuthGrant;
 use Elcreator\aFina\Connections\OAuth\OAuthProfile;
+use Elcreator\aFina\Connections\OAuth\TokenEndpointDeclaringConnectionSource;
 use Elcreator\aFina\Connections\OAuth\TokenEndpointVetoingConnectionSource;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Http\ZohoClientConfig;
@@ -26,7 +27,7 @@ use Elcreator\aZoho\OAuth\TokenGrant;
  * Made by {@see ZohoConnectionSource::make()} only on an aFina with the token endpoint choice and the grant check;
  * this file is never loaded on an older one, which lacks its interfaces.
  */
-final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements TokenEndpointVetoingConnectionSource, GrantVerifyingConnectionSource
+final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements TokenEndpointVetoingConnectionSource, TokenEndpointDeclaringConnectionSource, GrantVerifyingConnectionSource
 {
     public const TOKEN_PATH = '/oauth/v2/token';
     public const REVOKE_PATH = '/oauth/v2/token/revoke';
@@ -58,8 +59,14 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
             pkce: OAuthProfile::PKCE_NONE,
             clientAuth: OAuthProfile::CLIENT_POST,
             fields: ['api_domain'],
-            tokenEndpoint: new OAuthEndpointChoice('accounts-server', DataCentre::allowedAccountsHosts(), self::TOKEN_PATH, self::REVOKE_PATH),
+            tokenEndpoint: self::accountsServerChoice(),
         );
+    }
+
+    /** Zoho's `accounts-server`, declared so aFina's public callback bounce passes it on. */
+    public function tokenEndpointChoices(): array
+    {
+        return [self::accountsServerChoice()];
     }
 
     /**
@@ -135,6 +142,11 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
     protected function connectHint(): string
     {
         return 'Connect the Zoho account (Connect on this connection, or in aZoho) to use this connection.';
+    }
+
+    private static function accountsServerChoice(): OAuthEndpointChoice
+    {
+        return new OAuthEndpointChoice('accounts-server', DataCentre::allowedAccountsHosts(), self::TOKEN_PATH, self::REVOKE_PATH);
     }
 
     /**

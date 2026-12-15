@@ -210,3 +210,16 @@ it('lets a test bring a connection back from error or pending_auth after a read'
     expect([$tested->check->status, $tested->connection->status()])->toBe(['active', 'active'])
         ->and($this->fake->lastCall()->path)->toBe('/books/v3/organizations/' . FakeZohoBooks::ORGANIZATION_ID);
 })->with(['error', 'pending_auth']);
+
+it('declares accounts-server, so aFina\'s public callback bounce passes it on', function () {
+    if (!interface_exists(\Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource::class)) {
+        $this->markTestSkipped('This aFina has no Connect that picks the token endpoint (K75).');
+    }
+
+    $sources = new ConnectionSources();
+    $sources->add(\Elcreator\aZoho\Connections\ZohoConnectionSource::make(azohoConnections(), fn () => $this->services['clients']));
+    $profile = $sources->oauthProfile(azohoPendingConnection('declared-shop'));
+
+    expect($sources->redirectParams())->toBe(['accounts-server'])
+        ->and($profile->tokenEndpoint->param)->toBe('accounts-server');
+});

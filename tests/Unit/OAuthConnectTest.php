@@ -225,3 +225,15 @@ it('reconnects a connection that needs reauth', function () {
     expect($outcome['error'])->toBeNull()
         ->and([$connection->status(), $connection->statusReason()])->toBe(['active', null]);
 });
+
+it('checks the connection again after a new grant, so the card no longer shows the check from before it', function () {
+    $this->services['manager']->test($this->connection->id(), 'test');
+    expect($this->services['manager']->lastCheck($this->connection->id())['checks']['connected'] ?? null)->toBeFalse();
+
+    $this->oauth->callback(azohoConsent($this->http, $this->oauth->start($this->connection->id(), 7)), 7);
+    $check = $this->services['manager']->lastCheck($this->connection->id());
+
+    expect($check['status'])->toBe('active')
+        ->and($check['checks']['connected'] ?? null)->toBeTrue()
+        ->and(azohoConnections()->get($this->connection->id())->status())->toBe('active');
+});

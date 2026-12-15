@@ -31,6 +31,7 @@ use Psr\Log\NullLogger;
  *   has Zoho documents, the grant is refused and revoked and nothing is stored. A grant short of
  *   scopes, which may not list organizations, is checked for the data centre only: it leaves the
  *   connection in `needs_reauth`, so the full check runs on the reconnect that completes it.
+ * - After a stored grant the connection is checked through the kernel, so its card shows the new state.
  * - `disconnect()` disables the connection, revokes the refresh token at Zoho (a failure is
  *   logged and does not stop the disconnect) and wipes the tokens.
  */
@@ -251,7 +252,22 @@ final class OAuthService
             $this->logger->warning('azoho.oauth.scope_missing', ['connection_id' => $connection->id(), 'missing' => $missing]);
         }
 
-        return $connection;
+        return $this->recheck($connection);
+    }
+
+    /**
+     * Records a fresh check of a new grant, so the connection card stops showing the check from before it. Best
+     * effort: the grant is stored either way.
+     */
+    private function recheck(Connection $connection): Connection
+    {
+        try {
+            return $this->connections->manager()->test($connection->id(), 'azoho:oauth')->connection;
+        } catch (\Throwable $e) {
+            $this->logger->warning('azoho.oauth.recheck_failed', ['connection_id' => $connection->id(), 'exception' => $e::class]);
+
+            return $this->connections->get($connection->id());
+        }
     }
 
     /**

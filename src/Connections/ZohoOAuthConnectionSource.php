@@ -70,16 +70,25 @@ final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements To
     }
 
     /**
-     * Refuses a grant that cannot reach the organization the connection uses, so a reconnect with another login
-     * keeps the working grant (as aZoho's own connect does). Asks Zoho with the new access token only after the
-     * data centre and `api_domain` checks of {@see acceptGrantFrom()}; a grant short of scopes is left to the check,
-     * which asks for a reconnect with all of them.
+     * Refuses a grant without a refresh token, and one that cannot reach the organization the connection uses, so a
+     * reconnect with another login keeps the working grant (as aZoho's own connect does). Asks Zoho with the new
+     * access token only after the data centre and `api_domain` checks of {@see acceptGrantFrom()}; a grant short of
+     * scopes is left to the check, which asks for a reconnect with all of them.
      */
     public function verifyGrant(Connection $connection, OAuthGrant $grant, ?string $tokenUrl): ?string
     {
         $organizationId = (string) ($connection->config()['organization_id'] ?? '');
 
-        if ($connection->provider() !== ZohoConnections::PROVIDER || $organizationId === '') {
+        if ($connection->provider() !== ZohoConnections::PROVIDER) {
+            return null;
+        }
+
+        // aFina would store the grant without one, dropping the working refresh token (aZoho's own connect refuses it too).
+        if (($grant->refreshToken ?? '') === '') {
+            return 'aZoho::global.oauth_grant_refresh_token';
+        }
+
+        if ($organizationId === '') {
             return null;
         }
 

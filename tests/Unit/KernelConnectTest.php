@@ -52,7 +52,12 @@ beforeEach(function () {
     $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-07T10:00:00Z');
     // aFina times the grant it stores by Carbon, aZoho by the fake's clock.
     \Carbon\Carbon::setTestNow($this->fake->now());
-    $this->http = azohoHttp($this->fake);
+    // `$this->intercept` sees every request first; a response it returns wins, null leaves the request to the fake.
+    $this->intercept = null;
+    $this->http = new \Illuminate\Http\Client\Factory();
+    $this->http->fake(fn (\Illuminate\Http\Client\Request $request) => $this->intercept === null ? null : ($this->intercept)($request));
+    $this->fake->install($this->http);
+    $this->http->preventStrayRequests();
     $this->services = azohoServices($this->fake, $this->http);
     $this->manager = $this->services['manager'];
     $this->kernel = new OAuthConnect(azohoConnections(), $this->manager, new OAuthStates(Container::getInstance()->make(Crypt::class)), new HybridOAuthClient($this->http));
@@ -190,10 +195,25 @@ it('accepts a grant without asking Zoho when no organization is chosen or the gr
     $connected = azohoConnected($this->services, $this->fake, 'shop-connected');
     $claims = ['api_domain' => 'https://www.zohoapis.eu'];
 
-    expect($source->verifyGrant($this->connection, new OAuthGrant('token', claims: $claims), null))->toBeNull()
-        ->and($source->verifyGrant($connected, new OAuthGrant('token', scope: 'ZohoBooks.contacts.READ', claims: $claims), null))->toBeNull()
+    expect($source->verifyGrant($this->connection, new OAuthGrant('token', 'refresh', claims: $claims), null))->toBeNull()
+        ->and($source->verifyGrant($connected, new OAuthGrant('token', 'refresh', scope: 'ZohoBooks.contacts.READ', claims: $claims), null))->toBeNull()
         ->and($this->fake->calls('GET', '/books/v3/organizations'))->toBe([]);
 });
+
+it('refuses a grant without a refresh token before asking Zoho, keeping the stored grant', function (bool $organization) {
+    $connection = $organization ? azohoConnected($this->services, $this->fake, 'shop-connected') : $this->connection;
+    $before = azohoConnections()->credentials($connection->id());
+    // Zoho answering the code exchange with an access token only.
+    $this->intercept = fn ($request) => str_ends_with(parse_url($request->url(), PHP_URL_PATH), '/oauth/v2/token') && ($request->data()['grant_type'] ?? '') === 'authorization_code'
+        ? \Illuminate\Http\Client\Factory::response(['access_token' => 'fake-access-only', 'api_domain' => 'https://www.zohoapis.eu', 'expires_in' => 3600, 'token_type' => 'Bearer'])
+        : null;
+
+    $outcome = ($this->connect)($connection->id());
+
+    expect([$outcome->outcome, $outcome->detail])->toBe([OAuthConnect::GRANT_REFUSED, 'aZoho::global.oauth_grant_refresh_token'])
+        ->and(azohoConnections()->credentials($connection->id()))->toBe($before)
+        ->and($this->fake->calls('GET', '/books/v3/organizations'))->toBe([]);
+})->with(['organization chosen' => true, 'no organization yet' => false]);
 
 it('moves a connection out of needs_reauth on a new grant through aFina', function () {
     $connection = azohoConnected($this->services, $this->fake, 'shop-connected');

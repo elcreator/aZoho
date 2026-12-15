@@ -40,8 +40,8 @@ UI, unless you pass `--force`.
 
 ### 2a. Server-based client through aFina's Connect (normal case)
 
-Needs an aFina with Connect that picks the token endpoint from the redirect back (aFina's public OAuth callback and
-token endpoint choice).
+Needs an aFina with Connect that picks the token endpoint from the redirect back (aFina's public OAuth callback,
+token endpoint choice and grant check).
 
 1. In the Zoho API Console, add a **Server-based Applications** client. Set the redirect URI to aFina's callback
    that the connection card shows (`https://your-site/afina/oauth/callback` unless aFina's `oauth.callback_url`

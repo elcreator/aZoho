@@ -91,7 +91,11 @@ final class InvoiceExporter
         return $invoice === null ? null : self::state($invoice) + ['currency' => strtoupper((string) ($invoice['currency_code'] ?? '')), 'customer_id' => (string) ($invoice['customer_id'] ?? '')];
     }
 
-    /** Stores the status and balance after a payment; when Zoho does not answer now, the next read of the invoice does it. */
+    /**
+     * Stores the status and balance after a payment.
+     *
+     * @throws AZohoException when Zoho does not answer; the delivery runs again then, as nothing else would read it
+     */
     public function refresh(Connection $connection, string $invoiceId): void
     {
         $row = $this->documents->find($connection, $invoiceId);
@@ -100,12 +104,7 @@ final class InvoiceExporter
             return;
         }
 
-        try {
-            $current = $this->read($connection, $invoiceId);
-        } catch (AZohoException) {
-            return;
-        }
-
+        $current = $this->read($connection, $invoiceId);
         $current === null ? $this->documents->status($row, InvoiceDocuments::DELETED) : $this->documents->status($row, $current['status'], $current['balance']);
     }
 

@@ -155,7 +155,7 @@ final class InvoiceDelivery
     {
         $invoiced = array_filter($orders, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->reference($order, $connection) !== null);
 
-        // A cancelled order never gets an invoice, so its money has nothing to wait for.
+        // A cancelled order never gets an invoice, so its money has nothing to wait for and its share is left out.
         if ($invoiced === []) {
             return DeliveryOutcome::succeeded($done($receipts));
         }
@@ -165,7 +165,7 @@ final class InvoiceDelivery
                 throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment also covers orders this Zoho connection does not take.');
             }
 
-            $recorded = $this->payments->record($connection, $payment, $orders);
+            $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)));
         } catch (\Throwable $e) {
             $wakeOn = [Consumers::mappingSubject($connection->environment())];
 
@@ -178,7 +178,7 @@ final class InvoiceDelivery
         }
 
         // As the invoices are now, with the payment on them.
-        $receipts = array_map(fn (OrderSnapshot $order) => $this->exporter->describe($order, $connection), $orders);
+        $receipts = array_map(fn (OrderSnapshot $order, array $receipt) => $this->exporter->describe($order, $connection) ?? $receipt, $orders, $receipts);
 
         return DeliveryOutcome::succeeded($done($receipts) + ['payment' => $recorded]);
     }

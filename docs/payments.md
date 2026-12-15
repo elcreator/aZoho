@@ -22,10 +22,12 @@ mapping. `payments.export = false` keeps aZoho from recording payments at all.
 ## What is recorded
 
 - The amount, the day of the capture in the time zone of the organization, the provider's reference (or aFina's payment
-  id when it is longer than 50 characters), mode, account and a description.
+  id when it is longer than 50 characters), mode, account and a description. The description ends with a short mark such as
+  `#1a2b3c4d5e6f`: leave it there, aZoho recognizes its payment by it after a lost answer.
 - A deposit and the rest are two payments of the same invoice.
 - One payment for several orders of one customer is one Zoho payment applied to all their invoices. A payment of orders
   of several customers is not split: it is parked.
+- The share of an order cancelled before it got an invoice is not recorded.
 - Provider fees are not recorded.
 
 ## When a payment waits for you
@@ -40,10 +42,10 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
-| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, or their invoices have different exchange rates |
+| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, their invoices have different exchange rates, or the share of a cancelled order is unknown |
 
 A payment is never sent twice: after a timeout or a crash aZoho looks in Zoho for a payment with the same
-reference, customer, day and amount before it sends again, and waits when there are several.
+reference, customer, day, amount and mark before it sends again, and waits when it cannot tell.
 
 Orders paid before this was installed are not recorded by themselves. To record one, redeliver its `PaymentCaptured`
 delivery in aFina.

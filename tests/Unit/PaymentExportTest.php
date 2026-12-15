@@ -48,7 +48,7 @@ it('records a payment on the invoice, which is paid then', function () {
             'amount' => 123.0,
             'unused_amount' => 0.0,
             'reference_number' => 'ch_demo_1',
-            'description' => 'stripe ch_demo_1 / order DEMO-813',
+            'description' => 'stripe ch_demo_1 / order DEMO-813 #f82d3f030039',
             // Captured at 23:30 UTC on the 9th, which is the 10th in Bratislava.
             'date' => '2026-12-10',
         ])
@@ -89,6 +89,53 @@ it('does not send again while Zoho holds two payments that could be the lost one
 
     expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS'])
         ->and(($this->posts)())->toBe(1);
+});
+
+it('tells two captures apart that share reference, day and amount', function () {
+    $half = fn (string $fact) => azohoPart(6150, $fact, ['provider_ref' => 'ch_same']);
+    ($this->pay)($half('first'));
+    // Never reached Zoho, so what is there is the first one.
+    $this->fake->inject(Fault::timeout(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)($half('second'));
+    $outcome = ($this->pay)($half('second'));
+
+    expect($outcome->receipt['payment']['adopted'])->toBeFalse()
+        ->and(($this->payments)())->toHaveCount(2)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
+});
+
+it('asks before it sends again when a payment entered by hand may be the lost one', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+    $payments = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'];
+    $payments[array_key_first($payments)]['description'] = 'by hand';
+    $outcome = ($this->pay)(azohoCapture());
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS'])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('runs again when Zoho does not answer for the paid invoice', function () {
+    ($this->pay)(azohoCapture());
+    DB::table('azoho_documents')->update(['status' => 'sent', 'balance' => 123]);
+    $this->fake->inject(Fault::serverError(503), 'GET', '/books/v3/invoices/*', times: 10);
+    $outcome = ($this->pay)(azohoCapture());
+    $this->fake->clearFaults();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(($this->pay)(azohoCapture())->receipt['status'])->toBe('paid')
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('records the share of the other orders when one of them was cancelled before its invoice', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814', 'status' => 9]);
+    $outcome = ($this->pay)(azohoCapture(['813', '814']));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['orders'][1])->toBe(['skipped' => 'azoho.order.not_exportable', 'order' => '814'])
+        ->and($outcome->receipt['payment'])->toMatchArray(['amount' => '123.00', 'excess' => null])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
 });
 
 it('takes a payment of another amount, day or customer for no answer of its own', function (array $other) {

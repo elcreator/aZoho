@@ -74,11 +74,12 @@ final class PaymentExporter
     }
 
     /**
-     * @param list<OrderSnapshot> $orders every order the payment names
+     * @param list<OrderSnapshot> $orders the orders of the payment that have or get an invoice
+     * @param list<OrderSnapshot> $left the others, e.g. cancelled before they were invoiced; their share is not recorded
      * @return array<string, mixed> what was recorded, for the delivery receipt; no personal data
      * @throws AZohoException
      */
-    public function record(Connection $connection, IntegrationEvent $event, array $orders): array
+    public function record(Connection $connection, IntegrationEvent $event, array $orders, array $left = []): array
     {
         $fact = self::fact($event);
         $known = $this->references->find($this->query($fact, $connection));
@@ -90,7 +91,8 @@ final class PaymentExporter
             return self::receipt($known);
         }
 
-        $amount = self::amount($event);
+        $captured = self::amount($event);
+        $amount = self::without($captured, $left, self::shares($event));
         $invoices = $this->invoices($connection, $event, $fact, $orders, $amount);
         $client = $this->clients->forConnection($connection);
         $ambiguous = [];
@@ -98,7 +100,7 @@ final class PaymentExporter
         try {
             // The balances are read inside: once the payment is recorded they no longer show what it was applied to.
             $result = $this->operations->write($connection, 'payment.create', ZohoOperations::key($connection->id(), 'payment.create', 'capture-' . $fact),
-                ['fact' => $fact, 'amount_minor' => $amount->amount_minor, 'currency' => $amount->currency],
+                ['fact' => $fact, 'amount_minor' => $captured->amount_minor, 'currency' => $captured->currency],
                 fn (): array => $this->send($client, $connection, $event, $fact, $amount, $invoices),
                 function () use ($client, $connection, $fact, &$ambiguous): Recovery {
                     $sent = $this->attempt($fact, $connection);
@@ -107,14 +109,19 @@ final class PaymentExporter
                         return Recovery::absent();
                     }
 
-                    $found = $this->search($client, $sent);
-                    $ambiguous = count($found ?? []) > 1 ? array_column($found, 'zoho_id') : [];
+                    $found = $this->search($client, $connection, $fact, $sent);
+
+                    if ($found === null) {
+                        return Recovery::inconclusive('Zoho returned more payments than one page for the reference.');
+                    }
+
+                    [$found, $unknown] = $found;
+                    $ambiguous = count($found) > 1 || ($found === [] && $unknown !== []) ? array_column([...$found, ...$unknown], 'zoho_id') : [];
 
                     return match (true) {
-                        $found === null => Recovery::inconclusive('Zoho returned more payments than one page for the reference.'),
-                        $found === [] => Recovery::absent(),
-                        count($found) === 1 => Recovery::found($found[0] + ['adopted' => true]),
-                        default => Recovery::inconclusive('Zoho holds several payments with the reference.'),
+                        $ambiguous === [] && $found === [] => Recovery::absent(),
+                        $ambiguous === [] => Recovery::found($found[0] + ['adopted' => true]),
+                        default => Recovery::inconclusive('Zoho holds payments with the reference that may be this one.'),
                     };
                 }, OperationClass::FINANCIAL_WRITE);
         } catch (InDoubtException $e) {
@@ -122,7 +129,7 @@ final class PaymentExporter
                 throw $e;
             }
 
-            throw new ConflictException(ConflictException::AMBIGUOUS, 'Zoho holds several payments with the reference of this one.', ['fact_id' => $fact, 'candidates' => $ambiguous]);
+            throw new ConflictException(ConflictException::AMBIGUOUS, 'Zoho holds payments that may be this one.', ['fact_id' => $fact, 'candidates' => $ambiguous]);
         }
 
         $sent = $this->attempt($fact, $connection) ?? [];
@@ -257,7 +264,7 @@ final class PaymentExporter
             'amount' => (float) $sent['amount'],
             'date' => $sent['date'],
             'reference_number' => $sent['reference'],
-            'description' => $this->description($event, $connection, array_column($invoices, 'order')),
+            'description' => trim($this->description($event, $connection, array_column($invoices, 'order')) . ' ' . self::mark($fact)),
             'invoices' => array_map(static fn (array $row) => ['amount_applied' => (float) $row['amount_applied']] + $row, $applied),
         ] + array_filter([
             'account_id' => $sent['account_id'],
@@ -286,12 +293,14 @@ final class PaymentExporter
 
     /**
      * The payments that can be the one a lost answer left behind (§21.3). Zoho may ignore a filter it
-     * does not take, so everything is compared here too.
+     * does not take, so everything is compared here too. Two captures may share all of that, so the mark in the
+     * description decides; one without a mark is unknown, unless another payment is bound to it.
      *
      * @param array<string, mixed> $sent
-     * @return list<array<string, mixed>>|null null when the list is longer than one page
+     * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}|null this payment and the unknown
+     *         ones; null when the list is longer than one page
      */
-    private function search(ZohoHttpClient $client, array $sent): ?array
+    private function search(ZohoHttpClient $client, Connection $connection, string $fact, array $sent): ?array
     {
         $response = $client->get('/customerpayments', ['reference_number' => $sent['reference'], 'customer_id' => $sent['customer_id']]);
 
@@ -299,11 +308,31 @@ final class PaymentExporter
             return null;
         }
 
-        return array_values(array_map(self::state(...), array_filter((array) $response->json('customerpayments', []), static fn ($row) => is_array($row)
+        $same = array_values(array_map(self::state(...), array_filter((array) $response->json('customerpayments', []), static fn ($row) => is_array($row)
             && (string) ($row['reference_number'] ?? '') === $sent['reference']
             && (string) ($row['customer_id'] ?? '') === $sent['customer_id']
             && (string) ($row['date'] ?? '') === $sent['date']
             && Decimal::cmp(Decimal::of($row['amount'] ?? '0'), (string) $sent['amount']) === 0)));
+        $found = $unknown = [];
+
+        foreach ($same as $payment) {
+            $description = trim((string) $client->get('/customerpayments/' . $payment['zoho_id'])->json('payment.description', ''));
+
+            if (str_ends_with($description, self::mark($fact))) {
+                $found[] = $payment;
+            } elseif (preg_match('/#[0-9a-f]{12}\z/', $description) !== 1
+                && $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$payment['zoho_id']], $connection->id(), $connection->environment()) === []) {
+                $unknown[] = $payment;
+            }
+        }
+
+        return [$found, $unknown];
+    }
+
+    /** Ends the description of a Zoho payment, so it is told from another capture with the same reference, day and amount. */
+    private static function mark(string $fact): string
+    {
+        return '#' . substr(hash('sha256', $fact), 0, 12);
     }
 
     /** @return array{zoho_id: string, number: string} */
@@ -381,6 +410,27 @@ final class PaymentExporter
     private static function amount(IntegrationEvent $event): Money
     {
         return new Money((int) ($event->payload['amount_minor'] ?? 0), strtoupper((string) ($event->payload['currency'] ?? '')));
+    }
+
+    /**
+     * The payment less the shares of orders that get no invoice.
+     *
+     * @param list<OrderSnapshot> $left
+     * @param array<string, int> $shares
+     */
+    private static function without(Money $amount, array $left, array $shares): Money
+    {
+        foreach ($left as $order) {
+            $share = $shares[$order->source . "\n" . $order->localId] ?? null;
+
+            if ($share === null || $share >= $amount->amount_minor) {
+                throw new PolicyException(PolicyException::SPLIT_PAYMENT, "The payment does not say how much of it is for order {$order->localId}, which gets no invoice.");
+            }
+
+            $amount = new Money($amount->amount_minor - $share, $amount->currency);
+        }
+
+        return $amount;
     }
 
     /** @return array<string, int> minor units by order source and id */

@@ -10,10 +10,13 @@ use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
+use Illuminate\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
 
 const AZOHO_INVOICES = '/books/v3/invoices';
@@ -48,7 +51,7 @@ it('creates the invoice, marks it as sent, records it and announces it', functio
     $event = ($this->events)()[0];
     $payload = json_decode($event->payload, true);
 
-    expect($receipt)->toBe(['invoice_id' => $receipt['invoice_id'], 'number' => 'INV-000001', 'status' => 'sent', 'total' => '123.00', 'currency' => 'EUR', 'trigger' => 'on_payment', 'adopted' => false, 'drift' => null])
+    expect($receipt)->toBe(['invoice_id' => $receipt['invoice_id'], 'number' => 'INV-000001', 'status' => 'sent', 'total' => '123.00', 'currency' => 'EUR', 'trigger' => 'on_payment', 'adopted' => false, 'order_changed' => false, 'drift' => null])
         ->and($invoice)->toMatchArray(['status' => 'sent', 'reference_number' => 'DEMO-813', 'total' => 123.0])
         ->and($operations)->toEqualCanonicalizing(["{$prefix}/invoice.create/scommerce.order-813" => 'normal_write', "{$prefix}/invoice.mark_sent/scommerce.order-813" => 'financial_write'])
         ->and(($this->reference)()->metadata)->toMatchArray(['trigger' => 'on_payment', 'routed_connection_key' => 'shop-new', 'number' => 'INV-000001', 'reference' => 'DEMO-813', 'contact_id' => $invoice['customer_id']])
@@ -372,4 +375,48 @@ it('reports amounts with the decimals of the currency', function () {
 
     expect($receipt['total'])->toBe('123.00')
         ->and(($this->export)()['total'])->toBe('1.234');
+});
+
+it('flags an invoice finalized in Zoho before the lost answer to a draft update was known', function () {
+    ($this->export)([], InvoiceTrigger::MANUAL);
+    $hash = ($this->reference)()->metadata['order_hash'];
+    $id = ($this->row)()->zoho_id;
+    $order = ($this->change)(['total' => new Money(11300, 'EUR'), 'shipping' => ['cost' => '13.00']]);
+    $this->fake->inject(Fault::timeout(), 'PUT', '/books/v3/invoices/*');
+    azohoCatch(fn () => ($this->exporter)()->orderChanged($order, $this->connection));
+    // The accountant finalizes it after aZoho read a draft and before it recovers the update.
+    $events = new Dispatcher();
+    $events->listen(InvoiceBuilder::PAYLOAD_EVENT, fn () => $this->services['clients']->forConnection($this->connection)->post("/invoices/{$id}/status/sent"));
+    ['exporter' => $exporter] = azohoInvoices($this->services, $this->shop, [], $events);
+    $receipt = $exporter->orderChanged($order, $this->connection);
+
+    expect($this->fake->writes('/books/v3/invoices/*/status/sent'))->toHaveCount(1)
+        ->and($receipt)->toMatchArray(['status' => 'sent', 'order_changed' => true, 'drift' => '10.00'])
+        ->and(($this->reference)()->metadata['order_hash'])->toBe($hash);
+});
+
+it('A4: records the invoice of a lost answer although the order cannot be invoiced any more', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', AZOHO_INVOICES);
+    azohoCatch(fn () => ($this->export)());
+    ($this->change)(['total' => new Money(1, 'EUR')]);
+    $e = azohoCatch(fn () => ($this->export)());
+
+    expect($e->errorCode)->toBe(ValidationException::COST_MISMATCH)
+        ->and($this->fake->records('invoices'))->toHaveCount(1)
+        ->and(($this->reference)()->externalId)->toBe($this->fake->records('invoices')[0]['invoice_id'])
+        ->and(($this->row)())->toMatchObject(['status' => 'draft']);
+});
+
+it('sends nothing for an order that became wrong after a create that never arrived', function () {
+    $this->fake->inject(Fault::timeout(), 'POST', AZOHO_INVOICES);
+    azohoCatch(fn () => ($this->export)());
+    $order = $this->shop->orders['813'];
+    ($this->change)(['total' => new Money(1, 'EUR')]);
+    $e = azohoCatch(fn () => ($this->export)());
+    $none = $this->fake->records('invoices');
+    $this->shop->orders['813'] = $order;
+
+    expect($e->errorCode)->toBe(ValidationException::COST_MISMATCH)
+        ->and($none)->toBe([])
+        ->and(($this->export)())->toMatchArray(['number' => 'INV-000001', 'status' => 'sent']);
 });

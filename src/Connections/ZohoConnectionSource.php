@@ -174,7 +174,7 @@ class ZohoConnectionSource implements ConnectionSource
     {
         $issued = (string) ($credentials[ZohoGrant::ISSUED_AT] ?? '');
 
-        return $since !== null && $issued !== '' && ctype_digit($issued) && (int) $issued >= $since->getTimestamp();
+        return $since !== null && $issued !== '' && ctype_digit($issued) && (int) $issued > $since->getTimestamp();
     }
 
     public function deleteBlockers(Connection $connection): array

@@ -190,6 +190,28 @@ it('replaces the stored grant when the new login reaches the chosen organization
         ->and($listings[0]->host)->toBe('www.zohoapis.eu');
 });
 
+it('refuses a grant when the chosen organization changes while Zoho is asked about it', function () {
+    $connection = azohoConnected($this->services, $this->fake, 'shop-connected');
+    $before = azohoConnections()->credentials($connection->id());
+    // A manager picks another organization while verifyGrant() lists the new login's organizations.
+    $this->intercept = function ($request) use ($connection) {
+        if (str_ends_with((string) parse_url($request->url(), PHP_URL_PATH), '/organizations') && $this->intercept !== null) {
+            $this->intercept = null;
+            $this->services['connections']->updateSettings(azohoConnections()->get($connection->id()), fn (array $s) => array_replace($s, ['organization_id' => '20000000009']));
+        }
+
+        return null;
+    };
+
+    $outcome = ($this->connect)($connection->id());
+
+    expect($outcome->outcome)->toBe(OAuthConnect::CONNECTION_CHANGED)
+        ->and($this->fake->calls('GET', '/books/v3/organizations'))->not->toBe([])
+        ->and(azohoConnections()->credentials($connection->id()))->toBe($before)
+        ->and(azohoConnections()->get($connection->id())->config()['organization_id'])->toBe('20000000009')
+        ->and($this->fake->calls('POST', '/oauth/v2/token/revoke'))->toHaveCount(1);
+});
+
 it('accepts a grant without asking Zoho when no organization is chosen or the grant is short of scopes', function () {
     $source = ZohoOAuthConnectionSource::make(azohoConnections(), fn () => $this->services['clients']);
     $connected = azohoConnected($this->services, $this->fake, 'shop-connected');

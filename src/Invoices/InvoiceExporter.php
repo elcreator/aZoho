@@ -6,6 +6,7 @@ namespace Elcreator\aZoho\Invoices;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\Recovery;
@@ -409,7 +410,7 @@ final class InvoiceExporter
     }
 
     /**
-     * What of an order an invoice shows. Payment and fulfilment changes are not in it, so they
+     * What of an order an invoice shows, and whose it is. Payment and fulfilment changes are not in it, so they
      * never touch the invoice; the customer data is kept as a hash only.
      */
     private static function hash(OrderSnapshot $order): string
@@ -417,7 +418,7 @@ final class InvoiceExporter
         $data = $order->toArray();
 
         return hash('sha256', json_encode([
-            array_intersect_key($data, array_flip(['reference', 'currency', 'total', 'totals', 'lines', 'customer', 'billing_address', 'delivery_required', 'shipping_method'])),
+            array_intersect_key($data, array_flip(['reference', 'currency', 'total', 'totals', 'lines', 'customer_id', 'guest_identity', 'customer', 'billing_address', 'delivery_required', 'shipping_method'])),
             $order->shipping['cost'] ?? null,
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
@@ -450,15 +451,17 @@ final class InvoiceExporter
     /** @return array<string, mixed> */
     private function receipt(ExternalReference $reference, object $row): array
     {
+        $precision = CurrencyTable::exponent((string) $row->currency) ?? 2;
+
         return [
             'invoice_id' => (string) $row->zoho_id,
             'number' => (string) $row->zoho_number,
             'status' => (string) $row->status,
-            'total' => Decimal::round((string) $row->total, 2),
+            'total' => Decimal::round((string) $row->total, $precision),
             'currency' => (string) $row->currency,
             'trigger' => (string) ($reference->metadata['trigger'] ?? ''),
             'adopted' => (bool) ($reference->metadata['adopted'] ?? false),
-            'drift' => (bool) $row->drift_flag ? Decimal::round((string) $row->drift_amount, 2) : null,
+            'drift' => (bool) $row->drift_flag ? Decimal::round((string) $row->drift_amount, $precision) : null,
         ];
     }
 

@@ -4,12 +4,13 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * Kernel connection and reference ids are UUIDs: `azoho_documents.connection_id` and
- * `external_ref_id` become 36-character strings. No version wrote the table before this one,
- * so it is rebuilt instead of altered.
+ * `external_ref_id` become 36-character strings. No version wrote the table before this one, so it
+ * is rebuilt instead of altered; a table with rows is refused, as they say what was announced.
  */
 return new class extends Migration {
     public function up(): void
@@ -30,6 +31,10 @@ return new class extends Migration {
 
     private function rebuild(callable $ids): void
     {
+        if (Schema::hasTable('azoho_documents') && DB::table('azoho_documents')->exists()) {
+            throw new RuntimeException('azoho_documents holds exported documents; they are not dropped to change its id columns.');
+        }
+
         Schema::dropIfExists('azoho_documents');
         Schema::create('azoho_documents', function (Blueprint $table) use ($ids) {
             $table->bigIncrements('id');

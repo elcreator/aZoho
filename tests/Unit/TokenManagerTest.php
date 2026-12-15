@@ -36,7 +36,7 @@ it('hands out the stored token while it has more than 120 seconds left, without 
         ->and($this->fake->calls())->toBe([]);
 });
 
-it('refreshes inside the margin, keeps the refresh token and leaves config_revision alone', function () {
+it('refreshes inside the margin, keeps the refresh token and leaves both revisions alone', function () {
     $before = azohoConnections()->get($this->id);
     $old = azohoConnections()->credentials($this->id);
     $this->fake->advance(3600 - 119);
@@ -48,10 +48,12 @@ it('refreshes inside the margin, keeps the refresh token and leaves config_revis
     expect($token)->not->toBe($old['access_token'])
         ->and($stored['access_token'])->toBe($token)
         ->and($stored['refresh_token'])->toBe($old['refresh_token'])
-        ->and($stored['access_token_expires_at'])->toBe('2026-12-07T11:58:01+00:00')
+        ->and($stored['expires_at'])->toBe((string) strtotime('2026-12-07T11:58:01Z'))
+        ->and($stored['oauth_issued_at'])->toBe((string) strtotime('2026-12-07T10:58:01Z'))
         ->and(($this->refreshes)())->toBe(1)
         ->and($after->configRevision())->toBe($before->configRevision())
-        ->and($after->credentialsRevision())->toBe($before->credentialsRevision() + 1);
+        // A token refresh never makes a manager's open form conflict.
+        ->and($after->credentialsRevision())->toBe($before->credentialsRevision());
 });
 
 it('refreshes once for 50 concurrent callers on an expired token', function () {
@@ -136,6 +138,27 @@ it('drops a held token when another process replaced the credentials', function 
     expect($held)->not->toBe('new-grant-token')
         ->and($manager->accessToken())->toBe('new-grant-token')
         ->and($this->fake->calls())->toBe([]);
+});
+
+it('drops a held token once another worker refreshed it or aFina stored a new grant, though the revision stays', function () {
+    $first = ($this->manager)();
+    $second = ($this->manager)();
+    $held = $first->accessToken();
+    $revision = azohoConnections()->get($this->id)->credentialsRevision();
+
+    // Zoho refused the held token to the second worker, which refreshed it.
+    $second->accessToken();
+    $refreshed = $second->accessToken(true);
+    $afterRefresh = $first->accessToken();
+
+    // A reconnect through aFina's Connect, which writes the grant without raising the revision.
+    azohoConnections()->replaceOAuthCredentials($this->id, ['access_token' => 'reconnected-token']);
+
+    expect($refreshed)->not->toBe($held)
+        ->and($afterRefresh)->toBe($refreshed)
+        ->and($first->accessToken())->toBe('reconnected-token')
+        ->and(azohoConnections()->get($this->id)->credentialsRevision())->toBe($revision)
+        ->and(($this->refreshes)())->toBe(1);
 });
 
 it('treats the refresh rate limit, a server error and an unreadable answer as transient', function (callable $arrange, string $code) {

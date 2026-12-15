@@ -75,7 +75,7 @@ class aZohoServiceProvider extends ServiceProvider
         // The Zoho kind in aFina's connection screen, commands and agent tools (aFina K36).
         if (self::enabled($this->app)) {
             $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
-                new ZohoConnectionSource($app->make(ConnectionRepository::class), static fn () => $app->make(ZohoClientFactory::class)),
+                ZohoConnectionSource::make($app->make(ConnectionRepository::class), static fn () => $app->make(ZohoClientFactory::class)),
             ));
         }
         $this->app->singleton(OAuthStates::class, static fn () => new OAuthStates());

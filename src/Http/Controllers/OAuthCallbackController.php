@@ -4,9 +4,12 @@
 
 namespace Elcreator\aZoho\Http\Controllers;
 
+use Elcreator\aFina\Manager\OAuthBounceController;
+use Elcreator\aZoho\Exceptions\OAuthException;
 use Elcreator\aZoho\OAuth\OAuthService;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\SiteUrls;
+use Illuminate\Container\Container;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -15,6 +18,9 @@ use Illuminate\Http\Response;
  * `GET azoho/oauth/callback` (§7.2, §25.2): public, no manager session required, the one-time
  * state is the authorization. Always sends the browser on to the fixed module page carrying
  * `oauth=ok` or `oauth=error&code=…` (from Zoho through a page without a referrer, see below); nothing from Zoho is echoed.
+ *
+ * Deprecated with aZoho's own connect start: aFina's Connect uses aFina's callback. A state aZoho does not know goes
+ * on to aFina's callback where aFina has one (K74). Kept for one release.
  */
 final class OAuthCallbackController
 {
@@ -24,7 +30,14 @@ final class OAuthCallbackController
 
     public function __invoke(Request $request): RedirectResponse|Response
     {
-        $outcome = $this->oauth->callback($request->query->all(), $this->access->currentUserId());
+        $forwards = class_exists(OAuthBounceController::class);
+        $outcome = $this->oauth->callback($request->query->all(), $this->access->currentUserId(), $forwards);
+
+        if ($forwards && $outcome['error'] === OAuthException::STATE_INVALID) {
+            // Not an aZoho sign-in: perhaps aFina's, sent here by a client still set to this address. aFina's callback
+            // finishes it or names the outcome on its connection card.
+            return Container::getInstance()->make(OAuthBounceController::class)($request);
+        }
         $target = $this->urls->afterCallback($outcome['connection_id'], $outcome['error']);
 
         if (!self::crossSite($request)) {

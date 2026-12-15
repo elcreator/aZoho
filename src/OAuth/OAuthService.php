@@ -31,6 +31,7 @@ use Psr\Log\NullLogger;
  *   has Zoho documents, the grant is refused and revoked and nothing is stored. A grant short of
  *   scopes, which may not list organizations, is checked for the data centre only: it leaves the
  *   connection in `needs_reauth`, so the full check runs on the reconnect that completes it.
+ * - After a stored grant the connection is checked through the kernel, so its card shows the new state.
  * - `disconnect()` disables the connection, revokes the refresh token at Zoho (a failure is
  *   logged and does not stop the disconnect) and wipes the tokens.
  */
@@ -41,7 +42,7 @@ final class OAuthService
     public const DISCONNECT_REASON = 'AZOHO_DISCONNECTED';
 
     /** Credential keys a disconnect wipes; the OAuth client stays unless forgotten too. */
-    public const GRANT_KEYS = ['refresh_token', 'access_token', 'access_token_expires_at', 'api_domain', 'granted_scopes', 'webhook_secret', 'webhook_path_token'];
+    public const GRANT_KEYS = [...ZohoGrant::KEYS, 'webhook_secret', 'webhook_path_token'];
 
     private readonly LoggerInterface $logger;
 
@@ -84,16 +85,18 @@ final class OAuthService
 
     /**
      * Handles `GET azoho/oauth/callback`. Never throws: the outcome becomes a redirect to the
-     * module page. A refused state, manager or accounts host also fires `azoho.WebhookRejected`.
+     * module page. A refused state, manager or accounts host also fires `azoho.WebhookRejected`,
+     * except a state aZoho does not know when the caller passes it on.
      *
      * @param array<string, mixed> $query the callback's query parameters
      * @param int $sessionUser the manager of the browser session, 0 for none
+     * @param bool $forwardsUnknown the caller hands a STATE_INVALID outcome to aFina's callback, so it is no rejection
      * @return array{connection_id: ?string, error: ?string} error is an aZoho error code
      */
-    public function callback(array $query, int $sessionUser = 0): array
+    public function callback(array $query, int $sessionUser = 0, bool $forwardsUnknown = false): array
     {
         try {
-            return $this->handleCallback($query, $sessionUser);
+            return $this->handleCallback($query, $sessionUser, $forwardsUnknown);
         } catch (\Throwable $e) {
             // A database or kernel failure: the public route answers with a redirect, never a 500.
             $this->logger->error('azoho.oauth.callback', ['exception' => $e::class]);
@@ -103,11 +106,15 @@ final class OAuthService
     }
 
     /** @return array{connection_id: ?string, error: ?string} */
-    private function handleCallback(array $query, int $sessionUser): array
+    private function handleCallback(array $query, int $sessionUser, bool $forwardsUnknown): array
     {
         try {
             $bound = $this->states->consume(self::param($query, 'state'));
         } catch (OAuthException $e) {
+            if ($forwardsUnknown && $e->errorCode === OAuthException::STATE_INVALID) {
+                return ['connection_id' => null, 'error' => $e->errorCode];
+            }
+
             return $this->rejected(null, $e->errorCode);
         }
 
@@ -212,11 +219,10 @@ final class OAuthService
                 : null;
 
             // Tokens, settings, claim and status in one transaction: a half-stored grant never shows.
-            $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing, $reachable) {
+            $connection = $repository->withLock($connection->id(), function (Connection $c) use ($repository, $grant, $dc, $missing, $reachable, $client) {
                 $clear = !$this->keepsOrganization($c, $dc, $missing === [] ? $reachable ?? [] : null);
-                $repository->replaceCredentials($c->id(), $c->credentialsRevision(), $grant->credentials() + [
-                    'granted_scopes' => implode(',', $grant->scopes ?? Scopes::required()),
-                ]);
+                // The same layout aFina's Connect writes: either path refreshes and revokes the other's grant.
+                ZohoGrant::store($repository, $c->id(), ZohoGrant::connected($grant, $client->clientId, $grant->scopes ?? Scopes::required(), $this->clients->clock()->now()));
                 $this->connections->updateSettings($c, static function (array $settings) use ($dc, $grant, $clear) {
                     if ($clear) {
                         // Null, not removed: a config sync fills in only keys that are missing.
@@ -251,7 +257,22 @@ final class OAuthService
             $this->logger->warning('azoho.oauth.scope_missing', ['connection_id' => $connection->id(), 'missing' => $missing]);
         }
 
-        return $connection;
+        return $this->recheck($connection);
+    }
+
+    /**
+     * Records a fresh check of a new grant, so the connection card stops showing the check from before it. Best
+     * effort: the grant is stored either way.
+     */
+    private function recheck(Connection $connection): Connection
+    {
+        try {
+            return $this->connections->manager()->test($connection->id(), 'azoho:oauth')->connection;
+        } catch (\Throwable $e) {
+            $this->logger->warning('azoho.oauth.recheck_failed', ['connection_id' => $connection->id(), 'exception' => $e::class]);
+
+            return $this->connections->get($connection->id());
+        }
     }
 
     /**

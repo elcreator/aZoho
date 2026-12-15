@@ -249,3 +249,57 @@ it('answers the callback with a redirect even when the database fails', function
     expect($outcome)->toBe(['connection_id' => null, 'error' => TransientException::OAUTH])
         ->and(array_column($this->services['logger']->records, 'message'))->toContain('azoho.oauth.callback');
 });
+
+it('sends a sign-in aZoho does not know on to aFina\'s callback, which names the outcome on its connection card', function () {
+    if (!class_exists(\Elcreator\aFina\Manager\OAuthBounceController::class)) {
+        $this->markTestSkipped('This aFina has no public OAuth callback (K74).');
+    }
+
+    Container::getInstance()->instance(\Elcreator\aFina\Manager\OAuthBounceController::class, new \Elcreator\aFina\Manager\OAuthBounceController('https://shop.example.test/manager/'));
+    $controller = new OAuthCallbackController($this->services['oauth'], new ManagerAccess(fn () => 0), Container::getInstance()->make(Elcreator\aZoho\Support\SiteUrls::class));
+    $connection = azohoPendingConnection();
+
+    $unknown = $controller(Request::create('/azoho/oauth/callback', 'GET', ['state' => str_repeat('A', 43), 'code' => 'c', 'accounts-server' => 'https://accounts.zoho.eu']));
+    $own = $controller(Request::create('/azoho/oauth/callback', 'GET', azohoConsent($this->http, $this->services['oauth']->start($connection->id(), 7))));
+
+    expect($unknown->getStatusCode())->toBe(200)
+        ->and($unknown->getContent())->toContain('https://shop.example.test/manager/modules/' . md5('aFina'))
+        ->and($unknown->getContent())->toContain('accounts-server=')
+        ->and($unknown->getContent())->not->toContain('azoho.oauth')
+        ->and($own->getTargetUrl())->toContain('modules/' . md5('aZoho') . '?oauth=ok');
+});
+
+it('reports an unknown state as rejected only when aFina\'s callback does not take it over', function () {
+    $fired = &azohoEvents(SoftEvents::WEBHOOK_REJECTED);
+    $forwards = class_exists(\Elcreator\aFina\Manager\OAuthBounceController::class);
+
+    if ($forwards) {
+        Container::getInstance()->instance(\Elcreator\aFina\Manager\OAuthBounceController::class, new \Elcreator\aFina\Manager\OAuthBounceController('https://shop.example.test/manager/'));
+    }
+
+    $controller = new OAuthCallbackController($this->services['oauth'], new ManagerAccess(fn () => 0), Container::getInstance()->make(Elcreator\aZoho\Support\SiteUrls::class));
+    $response = $controller(Request::create('/azoho/oauth/callback', 'GET', ['state' => str_repeat('A', 43), 'code' => 'c']));
+
+    expect($response->getStatusCode())->toBe($forwards ? 200 : 302)
+        ->and(array_column($fired, 'reason'))->toBe($forwards ? [] : ['state_invalid']);
+});
+
+it('still reports an aZoho state that is used, expired or another manager\'s, and does not forward it', function () {
+    $fired = &azohoEvents(SoftEvents::WEBHOOK_REJECTED);
+    $connection = azohoPendingConnection();
+    $callback = function (array $query, int $user) {
+        $controller = new OAuthCallbackController($this->services['oauth'], new ManagerAccess(fn () => $user), Container::getInstance()->make(Elcreator\aZoho\Support\SiteUrls::class));
+
+        return $controller(Request::create('/azoho/oauth/callback', 'GET', $query))->getTargetUrl();
+    };
+    $consent = fn () => azohoConsent($this->http, $this->services['oauth']->start($connection->id(), 7));
+
+    $used = $consent();
+    $callback($used, 7);
+    $late = $consent();
+    DB::table('azoho_oauth_states')->where('state_hash', hash('sha256', $late['state']))->update(['expires_at' => '2020-01-01 00:00:00']);
+    $targets = [$callback($used, 7), $callback($late, 7), $callback($consent(), 8)];
+
+    expect(array_column($fired, 'reason'))->toBe(['state_consumed', 'state_expired', 'user_mismatch'])
+        ->and($targets)->each->toContain('modules/' . md5('aZoho') . '?oauth=error&code=azoho.oauth.');
+});

@@ -251,7 +251,7 @@ function azohoServices(FakeZohoBooks $fake, Factory $http, array $package = []):
     $throttle = new \Elcreator\aZoho\Http\KernelThrottleStore(azohoConnections(), $clock);
     $clients = new \Elcreator\aZoho\Http\ZohoClientFactory(azohoConnections(), $http, $throttle, azohoPackage($package), $clock, $logger);
     $sources = new \Elcreator\aFina\Connections\ConnectionSources();
-    $sources->add(new \Elcreator\aZoho\Connections\ZohoConnectionSource(azohoConnections(), fn () => $clients));
+    $sources->add(\Elcreator\aZoho\Connections\ZohoConnectionSource::make(azohoConnections(), fn () => $clients));
     $manager = new \Elcreator\aFina\Connections\ConnectionManager(azohoConnections(), $sources);
     $connections = new \Elcreator\aZoho\Connections\ZohoConnections(azohoConnections(), $manager);
     $app->instance(\Elcreator\aFina\Connections\ConnectionSources::class, $sources);

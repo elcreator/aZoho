@@ -22,7 +22,8 @@ use Illuminate\Contracts\Config\Repository;
 final class Consumers
 {
     public const ORDERS_ALLOW = ['/environment', '/backfill'];
-    public const PAYMENTS_ALLOW = ['/allocations', '/environment', '/method_code', '/captured_at', '/backfill'];
+    public const PAYMENTS_ALLOW = ['/allocations', '/environment', '/method_code', '/captured_at', '/backfill',
+        '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */
     public function __construct(private readonly \Closure $delivery)
@@ -56,6 +57,12 @@ final class Consumers
     public static function mappingSubject(string $environment): array
     {
         return ['source' => 'azoho', 'entity_type' => 'azoho_mapping', 'entity_id' => $environment];
+    }
+
+    /** The subject a payment waits for that came before the invoice of its order. */
+    public static function invoiceSubject(string $source, string $orderId): array
+    {
+        return ['source' => 'azoho', 'entity_type' => 'azoho_order_invoice', 'entity_id' => $source . '-' . $orderId];
     }
 
     /** A saved aZoho mapping makes the deliveries parked on one run again at once. */

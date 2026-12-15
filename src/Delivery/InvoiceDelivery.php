@@ -12,15 +12,17 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\OutcomeMapper;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 
 /**
- * What an event does to the invoices of one connection (§9.2, §14.1). The event only says which
+ * What an event does to the invoices and payments of one connection (§9.2, §14.1, §16). The event only says which
  * order; the order is always read from the shop. An order another connection takes is skipped.
  */
 final class InvoiceDelivery
@@ -31,6 +33,7 @@ final class InvoiceDelivery
         private readonly ConnectionRouter $router,
         private readonly InvoiceTrigger $trigger,
         private readonly InvoiceExporter $exporter,
+        private readonly PaymentExporter $payments,
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
     ) {
     }
@@ -56,11 +59,16 @@ final class InvoiceDelivery
         });
     }
 
-    /** `PaymentCaptured` invoices the `on_payment` orders its money belongs to. */
+    /** `PaymentCaptured` invoices the `on_payment` orders its money belongs to, then records the money on their invoices. */
     public function payment(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === InvoiceDocuments::SOURCE) {
             return self::skipped('own_event');
+        }
+
+        // Money Zoho collected is in Zoho already.
+        if (($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER) {
+            return self::skipped('own_payment');
         }
 
         // A capture a provider imports later is history, as are the orders aFina imports.
@@ -84,7 +92,8 @@ final class InvoiceDelivery
         return $orders === [] ? self::skipped('no_order') : $this->run($connectionId, array_values($orders),
             fn (OrderSnapshot $order, Connection $connection): array => $this->trigger->for($order, $connection, $method) !== InvoiceTrigger::ON_PAYMENT
                 ? ['skipped' => 'trigger', 'order' => $order->localId]
-                : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event));
+                : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event),
+            $event);
     }
 
     /**
@@ -93,8 +102,9 @@ final class InvoiceDelivery
      *
      * @param list<array{0: string, 1: string}> $orders source and local id
      * @param \Closure(OrderSnapshot, Connection): array<string, mixed> $export
+     * @param IntegrationEvent|null $payment the capture to record once every order is done
      */
-    private function run(string $connectionId, array $orders, \Closure $export): DeliveryOutcome
+    private function run(string $connectionId, array $orders, \Closure $export, ?IntegrationEvent $payment = null): DeliveryOutcome
     {
         $connection = $this->connections->get($connectionId);
 
@@ -104,17 +114,23 @@ final class InvoiceDelivery
 
         $receipts = [];
         $failures = [];
+        $mine = [];
 
         foreach ($orders as [$source, $id]) {
             try {
                 $order = $this->orders->get($id);
 
-                $receipts[] = match (true) {
+                $skipped = match (true) {
                     $order->source !== $source => ['skipped' => 'other_source', 'order' => $id],
                     $order->environment !== $connection->environment() => ['skipped' => 'other_environment', 'order' => $id],
                     $this->router->forOrder($order)->id() !== $connection->id() => ['skipped' => 'routed_elsewhere', 'order' => $id],
-                    default => $export($order, $connection),
+                    default => null,
                 };
+                $receipts[] = $skipped ?? $export($order, $connection);
+
+                if ($skipped === null) {
+                    $mine[] = $order;
+                }
             } catch (NotFoundException) {
                 $receipts[] = ['skipped' => 'order_not_found', 'order' => $id];
             } catch (\Throwable $e) {
@@ -122,7 +138,53 @@ final class InvoiceDelivery
             }
         }
 
-        return self::combine($failures) ?? DeliveryOutcome::succeeded(count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts]);
+        $failed = self::combine($failures);
+
+        if ($failed !== null) {
+            return $failed;
+        }
+
+        $done = static fn (array $receipts): array => count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts];
+
+        return $payment === null || $mine === [] || !$this->payments->enabled($connection) ? DeliveryOutcome::succeeded($done($receipts))
+            : $this->recordPayment($connection, $payment, $mine, $receipts, $done);
+    }
+
+    /**
+     * @param list<OrderSnapshot> $orders the orders of the payment this connection takes
+     * @param list<array<string, mixed>> $receipts one per order of the payment
+     * @param \Closure(list<array<string, mixed>>): array<string, mixed> $done
+     */
+    private function recordPayment(Connection $connection, IntegrationEvent $payment, array $orders, array $receipts, \Closure $done): DeliveryOutcome
+    {
+        $invoiced = array_filter($orders, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->reference($order, $connection) !== null);
+
+        // A cancelled order never gets an invoice, so its money has nothing to wait for.
+        if ($invoiced === []) {
+            return DeliveryOutcome::succeeded($done($receipts));
+        }
+
+        try {
+            if (count($orders) !== count($receipts)) {
+                throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment also covers orders this Zoho connection does not take.');
+            }
+
+            $recorded = $this->payments->record($connection, $payment, $orders);
+        } catch (\Throwable $e) {
+            $wakeOn = [Consumers::mappingSubject($connection->environment())];
+
+            foreach ($orders as $order) {
+                $wakeOn[] = ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId];
+                $wakeOn[] = Consumers::invoiceSubject($order->source, $order->localId);
+            }
+
+            return $this->outcomes->map($e, null, $wakeOn, $this->payments->deadline($connection));
+        }
+
+        // As the invoices are now, with the payment on them.
+        $receipts = array_map(fn (OrderSnapshot $order) => $this->exporter->describe($order, $connection), $orders);
+
+        return DeliveryOutcome::succeeded($done($receipts) + ['payment' => $recorded]);
     }
 
     /**

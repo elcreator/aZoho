@@ -552,6 +552,10 @@ final class FakeBooksApi
             throw self::invalid('payment_mode');
         }
 
+        if (isset($body['account_id']) && !isset($org['accounts'][(string) $body['account_id']])) {
+            throw self::invalid('account_id');
+        }
+
         $applications = $this->applications($body['invoices'] ?? [], $customer['contact_id'], 'Payments');
         $applied = round(array_sum(array_column($applications, 'amount_applied')), 2);
 

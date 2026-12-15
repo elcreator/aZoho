@@ -45,7 +45,10 @@ final class InvoiceExporter
     /** A reference kept before the create: what was sent, so a lost answer is looked up by that and not by the order as it is later. */
     private const ATTEMPT = 'azoho.invoice_attempt';
 
-    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    /**
+     * @param array<string, mixed> $package `cms.settings.aZoho`
+     * @param (\Closure(OrderSnapshot): void)|null $onCreated runs once the invoice of an order is there
+     */
     public function __construct(
         private readonly InvoiceBuilder $builder,
         private readonly InvoiceDocuments $documents,
@@ -54,6 +57,7 @@ final class InvoiceExporter
         private readonly ZohoOperations $operations,
         private readonly OrderSource $orders,
         private readonly array $package,
+        private readonly ?\Closure $onCreated = null,
     ) {
     }
 
@@ -65,6 +69,60 @@ final class InvoiceExporter
     public function reference(OrderSnapshot $order, Connection $connection): ?ExternalReference
     {
         return $this->references->find($this->query($order, $connection));
+    }
+
+    /** @return array<string, mixed>|null the receipt of the order's invoice as last stored; null when it has none */
+    public function describe(OrderSnapshot $order, Connection $connection): ?array
+    {
+        $reference = $this->reference($order, $connection);
+
+        return $reference === null ? null : $this->receipt($reference, $this->row($order, $connection, $reference));
+    }
+
+    /**
+     * The invoice as Zoho has it now; null when it was deleted.
+     *
+     * @return array{zoho_id: string, number: string, status: string, total: string, balance: string, date: string, exchange_rate: ?string, currency: string, customer_id: string}|null
+     */
+    public function current(Connection $connection, string $invoiceId): ?array
+    {
+        $invoice = $this->raw($connection, $invoiceId);
+
+        return $invoice === null ? null : self::state($invoice) + ['currency' => strtoupper((string) ($invoice['currency_code'] ?? '')), 'customer_id' => (string) ($invoice['customer_id'] ?? '')];
+    }
+
+    /** Stores the status and balance after a payment; when Zoho does not answer now, the next read of the invoice does it. */
+    public function refresh(Connection $connection, string $invoiceId): void
+    {
+        $row = $this->documents->find($connection, $invoiceId);
+
+        if ($row === null) {
+            return;
+        }
+
+        try {
+            $current = $this->read($connection, $invoiceId);
+        } catch (AZohoException) {
+            return;
+        }
+
+        $current === null ? $this->documents->status($row, InvoiceDocuments::DELETED) : $this->documents->status($row, $current['status'], $current['balance']);
+    }
+
+    /**
+     * Marks the draft of a paid order as sent, because Zoho takes no payment for a draft. One that differs
+     * from its order stays a draft for the accountant.
+     */
+    public function openForPayment(OrderSnapshot $order, Connection $connection, ExternalReference $reference): void
+    {
+        $row = $this->row($order, $connection, $reference);
+
+        if ($row->status !== InvoiceDocuments::DRAFT || (bool) $row->drift_flag || !self::exportable($order)) {
+            return;
+        }
+
+        $this->finalize($order, $connection, $reference, $row, true);
+        $this->documents->register($connection, $order, $reference, $this->documents->find($connection, $reference->externalId));
     }
 
     /**
@@ -358,18 +416,21 @@ final class InvoiceExporter
         }
 
         $this->documents->register($connection, $order, $reference, $row);
-        $this->documents->announce($connection, $order, $reference, $row, $cause);
+
+        if ($this->documents->announce($connection, $order, $reference, $row, $cause) && $this->onCreated !== null) {
+            ($this->onCreated)($order);
+        }
 
         return $this->receipt($reference, $row);
     }
 
     /** Sends the invoice by email, or marks it as sent (§14.9); either finalizes it. */
-    private function finalize(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row): void
+    private function finalize(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, bool $always = false): void
     {
         $email = trim((string) $order->customer?->email);
         $mail = (bool) $this->setting($connection, 'invoice.send_email', false) && $email !== '';
 
-        if (!$mail && !(bool) $this->setting($connection, 'invoice.mark_sent', true)) {
+        if (!$mail && !$always && !(bool) $this->setting($connection, 'invoice.mark_sent', true)) {
             return;
         }
 
@@ -430,8 +491,16 @@ final class InvoiceExporter
     /** @return array<string, mixed>|null null when Zoho no longer has the invoice */
     private function read(Connection $connection, string $invoiceId): ?array
     {
+        $invoice = $this->raw($connection, $invoiceId);
+
+        return $invoice === null ? null : self::state($invoice);
+    }
+
+    /** @return array<string, mixed>|null Zoho's own answer; null when it no longer has the invoice */
+    private function raw(Connection $connection, string $invoiceId): ?array
+    {
         try {
-            return self::state($this->clients->forConnection($connection)->get('/invoices/' . rawurlencode($invoiceId))->json('invoice', []));
+            return (array) $this->clients->forConnection($connection)->get('/invoices/' . rawurlencode($invoiceId))->json('invoice', []);
         } catch (AZohoException $e) {
             if (($e->context['http_status'] ?? null) === 404) {
                 return null;

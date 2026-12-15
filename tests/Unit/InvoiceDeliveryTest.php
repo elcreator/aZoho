@@ -62,7 +62,9 @@ it('invoices on the configured trigger only', function () {
     $created = azohoOrderEvent('OrderCreated');
 
     expect(($this->order)($created)->receipt['skipped'])->toBe('trigger')
-        ->and(($this->payment)(azohoCapture(), $this->onOrder)->receipt['skipped'])->toBe('trigger')
+        ->and(($this->payment)(azohoCapture(), ['payments' => ['export' => false]] + $this->onOrder)->receipt['skipped'])->toBe('trigger')
+        // The payment of an order that is invoiced by another event waits for that invoice.
+        ->and(($this->payment)(azohoCapture(), $this->onOrder)->code)->toBe('AZOHO_PAYMENT_INVOICE_MISSING')
         ->and($this->fake->calls())->toBe([])
         ->and(($this->order)($created, $this->onOrder)->receipt['trigger'])->toBe('on_order');
 });
@@ -74,7 +76,7 @@ it('takes the trigger of the payment method before the default one', function ()
     $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
 
     expect(($this->order)(azohoOrderEvent('OrderCreated'))->receipt['skipped'])->toBe('trigger')
-        ->and(($this->payment)(azohoCapture(['813'], ['method_code' => 'cod']))->receipt['skipped'])->toBe('trigger')
+        ->and(($this->payment)(azohoCapture(['813'], ['method_code' => 'cod']))->code)->toBe('AZOHO_PAYMENT_INVOICE_MISSING')
         ->and(($this->order)(azohoOrderEvent('OrderCreated', '814'))->receipt['trigger'])->toBe('on_order');
 });
 

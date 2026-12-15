@@ -144,11 +144,13 @@ return [
     ],
 
     'payments' => [
+        // Records captured payments on the invoices; false when the accountant enters them, e.g. from bank feeds.
+        'export' => true,
         'description_template' => '{provider} {provider_ref} / order {reference}',
         'allow_default_account' => false,
         'default_account_id' => null,
+        // record_excess | park
         'on_overpayment' => 'record_excess',
-        'defer_interval_minutes' => 15,
         'defer_max_days' => 60,
         'finalize_draft_on_payment' => true,
     ],

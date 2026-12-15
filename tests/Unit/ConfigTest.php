@@ -82,7 +82,6 @@ it('ships the documented default for :dataset', function (string $key, mixed $ex
     ['payments.allow_default_account', false],
     ['payments.default_account_id', null],
     ['payments.on_overpayment', 'record_excess'],
-    ['payments.defer_interval_minutes', 15],
     ['payments.defer_max_days', 60],
     ['payments.finalize_draft_on_payment', true],
     ['fees.mode', 'none'],

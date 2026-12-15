@@ -1,0 +1,276 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aZoho\Delivery\Consumers;
+use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    azohoBoot();
+    $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
+    $this->services = azohoServices($this->fake, azohoHttp($this->fake));
+    $this->connection = azohoConnected($this->services, $this->fake);
+    azohoInvoiceMappings($this->connection);
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    $this->pay = fn ($event, array $package = []) => azohoDelivery($this->services, $this->shop, $package)->payment($this->connection->id(), $event);
+    $this->map = fn (string $domain, string $key, string $value) => azohoMapping($domain, $key, $value, $this->connection->id());
+    $this->invoices = fn () => array_values($this->fake->records('invoices'));
+    $this->payments = fn () => array_values($this->fake->records('customerpayments'));
+    $this->posts = fn () => count(array_filter($this->fake->writes('/books/v3/customerpayments'), fn ($call) => $call->method === 'POST'));
+});
+
+/** A capture of order 813 with another identity and amount. */
+function azohoPart(int $minor, string $fact, array $payload = []): Elcreator\aFina\Events\IntegrationEvent
+{
+    return azohoCapture(['813'], $payload + ['fact_id' => $fact, 'provider_ref' => 'ch_' . $fact, 'amount_minor' => $minor,
+        'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => $minor]]]);
+}
+
+it('records a payment on the invoice, which is paid then', function () {
+    ($this->map)(MappingDomains::PAYMENT_MODE, 'stripe', 'creditcard');
+    ($this->map)(MappingDomains::DEPOSIT_ACCOUNT, 'stripe', '9000000000902');
+    $outcome = ($this->pay)(azohoCapture());
+    [$invoice] = ($this->invoices)();
+    [$payment] = ($this->payments)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$invoice['status'], $invoice['balance']])->toEqual(['paid', 0.0])
+        ->and($payment)->toMatchArray([
+            'customer_id' => $invoice['customer_id'],
+            'payment_mode' => 'creditcard',
+            'account_id' => '9000000000902',
+            'amount' => 123.0,
+            'unused_amount' => 0.0,
+            'reference_number' => 'ch_demo_1',
+            'description' => 'stripe ch_demo_1 / order DEMO-813',
+            // Captured at 23:30 UTC on the 9th, which is the 10th in Bratislava.
+            'date' => '2026-12-10',
+        ])
+        ->and($payment['invoices'][0])->toMatchArray(['invoice_id' => $invoice['invoice_id'], 'amount_applied' => 123.0])
+        ->and($payment)->not->toHaveKey('exchange_rate')
+        ->and($outcome->receipt)->toMatchArray(['invoice_id' => $invoice['invoice_id'], 'status' => 'paid'])
+        ->and($outcome->receipt['payment'])->toMatchArray(['payment_id' => $payment['payment_id'], 'amount' => '123.00', 'mode' => 'creditcard', 'excess' => null])
+        ->and((float) DB::table('azoho_documents')->value('balance'))->toBe(0.0);
+});
+
+it('A4: records one payment however often and however interrupted it is delivered', function (Closure $interrupt) {
+    $interrupt($this);
+    $event = azohoCapture();
+
+    foreach (range(1, 4) as $_) {
+        $last = ($this->pay)($event);
+    }
+
+    expect($last->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->payments)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
+})->with([
+    'repeated' => [fn () => null],
+    'answer lost' => [fn ($t) => $t->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments')],
+    'the binding lost' => [function ($t) {
+        ($t->pay)(azohoCapture());
+        DB::table('afina_external_refs')->where('entity_type', PaymentExporter::ENTITY)->delete();
+    }],
+]);
+
+it('does not send again while Zoho holds two payments that could be the lost one', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+    $org = FakeZohoBooks::ORGANIZATION_ID;
+    $twin = ($this->payments)()[0];
+    $this->fake->state()->organizations[$org]['customerpayments']['777'] = ['payment_id' => '777'] + $twin;
+    $outcome = ($this->pay)(azohoCapture());
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS'])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('takes a payment of another amount, day or customer for no answer of its own', function (array $other) {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+    $payments = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'];
+    $mine = array_key_first($payments);
+    $payments['777'] = $other + ['payment_id' => '777'] + $payments[$mine];
+    $outcome = ($this->pay)(azohoCapture());
+
+    expect($outcome->receipt['payment'])->toMatchArray(['payment_id' => (string) $mine, 'adopted' => true])
+        ->and(($this->posts)())->toBe(1);
+})->with(['amount' => [['amount' => 5.0]], 'day' => [['date' => '2026-12-01']], 'customer' => [['customer_id' => '42']]]);
+
+it('records a deposit and the rest as two payments of one invoice', function () {
+    ($this->pay)(azohoPart(4000, 'deposit-1', ['ledger_kind' => 'deposit']));
+    $half = ($this->invoices)()[0];
+    ($this->pay)(azohoPart(8300, 'final-1'));
+
+    expect([$half['status'], $half['balance']])->toEqual(['partially_paid', 83.0])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid')
+        ->and(array_column(($this->payments)(), 'amount'))->toEqual([40.0, 83.0]);
+});
+
+it('keeps what was paid too much as credit of the customer, or parks it', function (string $policy, string $kind, int $payments) {
+    $outcome = ($this->pay)(azohoPart(13000, 'much'), ['payments' => ['on_overpayment' => $policy]]);
+
+    expect($outcome->kind)->toBe($kind)
+        ->and(($this->payments)())->toHaveCount($payments);
+
+    if ($payments === 1) {
+        expect(($this->payments)()[0]['unused_amount'])->toEqual(7.0)
+            ->and($outcome->receipt['payment']['excess'])->toBe('7.00');
+    } else {
+        expect($outcome->code)->toBe('AZOHO_POLICY_OVERPAYMENT');
+    }
+})->with([['record_excess', DeliveryOutcome::SUCCEEDED, 1], ['park', DeliveryOutcome::PARKED, 0]]);
+
+it('parks a payment for an invoice that is paid already, e.g. by hand', function () {
+    ($this->pay)(azohoCapture());
+    $outcome = ($this->pay)(azohoPart(12300, 'again'));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_OVERPAYMENT'])
+        ->and(($this->payments)())->toHaveCount(1);
+});
+
+it('replays a recorded payment even when excess is to be parked', function () {
+    $package = ['payments' => ['on_overpayment' => 'park']];
+    ($this->pay)(azohoCapture(), $package);
+    DB::table('afina_external_refs')->where('entity_type', PaymentExporter::ENTITY)->delete();
+
+    expect(($this->pay)(azohoCapture(), $package)->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+});
+
+it('keeps the invoice and parks the payment until the mode and the account are mapped', function (string $domain, string $code) {
+    $row = DB::table('afina_mappings')->where('domain', $domain);
+    $row->delete();
+    $outcome = ($this->pay)(azohoCapture());
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $code])
+        ->and(array_map(fn ($s) => $s->toArray(), $outcome->wakeOn))->toContain(Consumers::mappingSubject('live'))
+        ->and(($this->invoices)()[0]['status'])->toBe('sent');
+
+    ($this->map)($domain, 'stripe', $domain === MappingDomains::PAYMENT_MODE ? 'creditcard' : '9000000000901');
+    expect(($this->pay)(azohoCapture())->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
+})->with([
+    [MappingDomains::PAYMENT_MODE, 'AZOHO_PAYMENT_MODE_UNMAPPED'],
+    [MappingDomains::DEPOSIT_ACCOUNT, 'AZOHO_DEPOSIT_ACCOUNT_UNMAPPED'],
+]);
+
+it('lets Zoho or the configured account take the money when the owner allows it', function (?string $default) {
+    DB::table('afina_mappings')->where('domain', MappingDomains::DEPOSIT_ACCOUNT)->delete();
+    ($this->pay)(azohoCapture(), ['payments' => ['allow_default_account' => true, 'default_account_id' => $default]]);
+
+    expect(($this->payments)()[0]['account_id'] ?? null)->toBe($default);
+})->with([null, '9000000000902']);
+
+it('waits for the invoice of an order that is invoiced later', function () {
+    $manual = ['invoice' => ['trigger' => 'manual'], 'payments' => ['defer_max_days' => 10]];
+    $outcome = ($this->pay)(azohoCapture(), $manual);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_PAYMENT_INVOICE_MISSING'])
+        ->and($outcome->until?->format('Y-m-d'))->toBe('2026-12-20')
+        ->and(array_map(fn ($s) => $s->toArray(), $outcome->wakeOn))->toContain(Consumers::invoiceSubject('scommerce', '813'));
+
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    expect(($this->invoices)()[0]['status'])->toBe('draft')
+        ->and(($this->pay)(azohoCapture(), $manual)->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
+});
+
+it('tells once that an order has its invoice, so a waiting payment goes on', function () {
+    $orders = [];
+    $exporter = azohoInvoices($this->services, $this->shop, onCreated: function ($order) use (&$orders) { $orders[] = $order->localId; })['exporter'];
+    $exporter->export(azohoSimpleOrder(), $this->connection, 'on_order');
+    $exporter->export(azohoSimpleOrder(), $this->connection, 'on_order');
+
+    expect($orders)->toBe(['813']);
+});
+
+it('leaves a draft to the accountant', function (array $package, ?Closure $change) {
+    $exporter = azohoInvoices($this->services, $this->shop)['exporter'];
+    $exporter->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $change === null ?: $change();
+    $outcome = ($this->pay)(azohoCapture(), $package + ['invoice' => ['trigger' => 'manual']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_PAYMENT_ON_DRAFT'])
+        ->and(($this->invoices)()[0]['status'])->toBe('draft')
+        ->and(($this->payments)())->toBe([]);
+})->with([
+    'not allowed' => [['payments' => ['finalize_draft_on_payment' => false]], null],
+    'differs from the order' => [[], fn () => DB::table('azoho_documents')->update(['drift_flag' => true])],
+]);
+
+it('records nothing on an invoice voided or deleted in Zoho', function (Closure $gone) {
+    $exporter = azohoInvoices($this->services, $this->shop)['exporter'];
+    $exporter->export(azohoSimpleOrder(), $this->connection, 'on_order');
+    $gone($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices']);
+    $outcome = ($this->pay)(azohoCapture(), ['invoice' => ['trigger' => 'on_order']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_PAYMENT_ON_VOID'])
+        ->and(($this->payments)())->toBe([]);
+})->with([
+    'void' => [function (array &$invoices) { $invoices[array_key_first($invoices)]['status'] = 'void'; }],
+    'deleted' => [function (array &$invoices) { $invoices = []; }],
+]);
+
+it('parks money in another currency than the invoice', function () {
+    $outcome = ($this->pay)(azohoCapture(['813'], ['currency' => 'CZK']));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_PAYMENT_CURRENCY_MISMATCH'])
+        ->and(($this->payments)())->toBe([]);
+});
+
+it('pays in a foreign currency at the rate of the invoice', function (string $source, bool $sent) {
+    $this->shop->orders['813'] = azohoSimpleOrder(['currency' => 'CZK', 'total' => new Money(12300, 'CZK'), 'lines' => [azohoLine(['unitPrice' => new Money(10000, 'CZK'), 'lineTotal' => new Money(10000, 'CZK')])]]);
+    ($this->pay)(azohoCapture(['813'], ['currency' => 'CZK']), ['fx' => ['source' => 'fixed', 'fixed_rates' => ['CZK' => 0.04], 'payment_rate_source' => $source]]);
+
+    expect(array_key_exists('exchange_rate', ($this->payments)()[0]))->toBe($sent);
+
+    if ($sent) {
+        expect(($this->payments)()[0]['exchange_rate'])->toEqual(0.04);
+    }
+})->with([['invoice', true], ['zoho', false]]);
+
+it('records one payment for several orders of one customer', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
+    $outcome = ($this->pay)(azohoCapture(['813', '814']));
+
+    expect(($this->payments)())->toHaveCount(1)
+        ->and(($this->payments)()[0]['amount'])->toEqual(246.0)
+        ->and(($this->payments)()[0]['invoices'])->toHaveCount(2)
+        ->and(array_column(($this->invoices)(), 'status'))->toBe(['paid', 'paid'])
+        ->and($outcome->receipt['orders'])->toHaveCount(2);
+});
+
+it('parks a payment it would have to split', function (array $other) {
+    $this->shop->orders['814'] = azohoSimpleOrder($other + ['localId' => '814', 'reference' => 'DEMO-814']);
+    $outcome = ($this->pay)(azohoCapture(['813', '814']));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_SPLIT_PAYMENT'])
+        ->and(($this->payments)())->toBe([]);
+})->with(['of another system' => [['source' => 'other']], 'of another customer' => [['customerId' => '99', 'customer' => ['type' => 'person', 'name' => 'Other Buyer', 'email' => 'other.buyer@example.test']]]]);
+
+it('records no payment when that is off, and none Zoho collected or of a cancelled order', function () {
+    expect(($this->pay)(azohoCapture(['813'], ['provider' => 'zoho']))->receipt)->toBe(['skipped' => 'own_payment']);
+
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9]);
+    expect(($this->pay)(azohoCapture())->receipt)->toBe(['skipped' => 'azoho.order.not_exportable', 'order' => '813']);
+
+    $this->shop->orders['813'] = azohoSimpleOrder();
+    $outcome = ($this->pay)(azohoCapture(), ['payments' => ['export' => false]]);
+    expect($outcome->receipt['status'])->toBe('sent')
+        ->and($outcome->receipt)->not->toHaveKey('payment')
+        ->and(($this->payments)())->toBe([]);
+});
+
+it('uses the identity of the payment when the reference of the provider is too long or missing', function (string $reference) {
+    ($this->pay)(azohoCapture(['813'], ['provider_ref' => $reference]));
+
+    expect(($this->payments)()[0]['reference_number'])->toBe('f0c1d2e3-0000-4000-8000-000000000001');
+})->with([str_repeat('x', 51), '']);

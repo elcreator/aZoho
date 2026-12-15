@@ -137,26 +137,33 @@ Details: [Taxes](taxes.md), [Mappings](mappings.md).
 
 Details: [Invoices](invoices.md).
 
+### Payments
+
+| Key | Type, default | Per connection | Meaning |
+| --- | --- | --- | --- |
+| `payments.export` | bool, `true` | yes | Records captured payments on the invoices. Switch it off when payments get into Zoho another way, such as bank feeds. |
+| `payments.description_template` | string, `{provider} {provider_ref} / order {reference}` | yes | Description of the Zoho payment; also knows `{order_id}` and `{payment_method}`. |
+| `payments.allow_default_account` | bool, `false` | yes | Allows a payment whose method has no `azoho.deposit_account` mapping. |
+| `payments.default_account_id` | string or null, `null` | yes | The account such a payment goes to; null lets Zoho choose. |
+| `payments.on_overpayment` | string, `record_excess` | yes | `record_excess` keeps the excess as credit of the customer in Zoho, `park` waits for you. |
+| `payments.defer_max_days` | int, `60` | yes | Days a payment waits for the invoice of its order. aFina's `delivery.park.max_days` ends it sooner when it is less. |
+| `payments.finalize_draft_on_payment` | bool, `true` | yes | Marks the draft of a paid order as sent, because Zoho takes no payment for a draft. |
+| `fx.payment_rate_source` | string, `invoice` | yes | `invoice` sends the exchange rate of the invoice with a foreign payment, `zoho` lets Zoho choose. |
+
+Details: [Payments](payments.md).
+
 ### Not read yet
 
-These options belong to features that are not built: shipment triggers, payments, refunds, polling and webhooks. They have
+These options belong to features that are not built: shipment triggers, retainers, fees, refunds, polling and webhooks. They have
 defaults in `config/aZoho.php` and no effect today.
 
 | Key | Default |
 | --- | --- |
 | `invoice.shipment_statuses` | `[6]` |
 | `invoice.completion_statuses` | `[8]` |
-| `fx.payment_rate_source` | `invoice` |
 | `deposit.mode` | `partial_payment` |
 | `deposit.line_name` | `[]` |
 | `deposit.retainer_on_order` | `false` |
-| `payments.description_template` | `{provider} {provider_ref} / order {reference}` |
-| `payments.allow_default_account` | `false` |
-| `payments.default_account_id` | `null` |
-| `payments.on_overpayment` | `record_excess` |
-| `payments.defer_interval_minutes` | `15` |
-| `payments.defer_max_days` | `60` |
-| `payments.finalize_draft_on_payment` | `true` |
 | `fees.mode` | `none` |
 | `refund.partial_mode` | `manual` |
 | `cancel.draft` | `void` |

@@ -6,6 +6,7 @@ namespace Elcreator\aZoho;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\EventPublisher;
@@ -41,6 +42,7 @@ use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
+use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
@@ -171,6 +173,16 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoOperations::class),
             $app->make(OrderSource::class),
             self::package($app),
+            // A payment that came before the invoice goes on at once.
+            static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(Consumers::invoiceSubject($order->source, $order->localId)),
+        ));
+        $this->app->singleton(PaymentExporter::class, static fn ($app) => new PaymentExporter(
+            $app->make(InvoiceExporter::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(ZohoOperations::class),
+            $app->make(Mappings::class),
+            self::package($app),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
@@ -178,6 +190,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ConnectionRouter::class),
             $app->make(InvoiceTrigger::class),
             $app->make(InvoiceExporter::class),
+            $app->make(PaymentExporter::class),
         ));
 
         if (!self::enabled($this->app)) {

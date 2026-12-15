@@ -1,0 +1,49 @@
+# Payments
+
+Back to the [README](../README.md). See also [Invoices](invoices.md), [Mappings](mappings.md) and
+[Configuration](configuration.md#payments).
+
+Every payment aFina records as captured becomes one customer payment in Zoho Books, applied to the invoice of its
+order, so the invoice of a paid order closes by itself. That includes money aFina did not take: an sCommerce order marked
+as paid and a receipt recorded on it reach aZoho the same way (aFina 0.1.74 and later).
+
+## Set it up first
+
+Two mappings are needed. They are looked up by the payment method code of the shop, then by `*`:
+
+| Domain | Target |
+| --- | --- |
+| `payment_mode` | the Zoho payment mode: `cash`, `check`, `banktransfer`, `creditcard`, `bankremittance`, `autotransaction`, `others` |
+| `azoho.deposit_account` | the id of the Zoho account the money came to, from the `accounts` of the organization snapshot |
+
+Until a method is mapped, its invoice is created as before and the payment is parked; it goes on when you save the
+mapping. `payments.export = false` keeps aZoho from recording payments at all.
+
+## What is recorded
+
+- The amount, the day of the capture in the time zone of the organization, the provider's reference (or aFina's payment
+  id when it is longer than 50 characters), mode, account and a description.
+- A deposit and the rest are two payments of the same invoice.
+- One payment for several orders of one customer is one Zoho payment applied to all their invoices. A payment of orders
+  of several customers is not split: it is parked.
+- Provider fees are not recorded.
+
+## When a payment waits for you
+
+It is parked in aFina's Deliveries with the reason:
+
+| Code | What happened |
+| --- | --- |
+| `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED` | a mapping is missing |
+| `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |
+| `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft that differs from the order, or drafts are left to you (`payments.finalize_draft_on_payment`) |
+| `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
+| `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
+| `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
+| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections |
+
+A payment is never sent twice: after a timeout or a crash aZoho looks in Zoho for a payment with the same
+reference, customer, day and amount before it sends again, and waits when there are several.
+
+Orders paid before this was installed are not recorded by themselves. To record one, redeliver its `PaymentCaptured`
+delivery in aFina.

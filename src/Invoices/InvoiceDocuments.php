@@ -107,10 +107,11 @@ final class InvoiceDocuments
         return $this->find($connection, $invoice['zoho_id']);
     }
 
-    public function status(object $row, string $status): void
+    public function status(object $row, string $status, ?string $balance = null): void
     {
         $now = Carbon::instance($this->clock->now());
-        DB::table(self::TABLE)->where('id', $row->id)->update(['status' => $status, 'finalized' => $status !== self::DRAFT, 'last_seen_at' => $now, 'updated_at' => $now]);
+        DB::table(self::TABLE)->where('id', $row->id)->update(['status' => $status, 'finalized' => $status !== self::DRAFT, 'last_seen_at' => $now, 'updated_at' => $now]
+            + ($balance === null ? [] : ['balance' => $balance]));
     }
 
     /** Flags an invoice the order no longer matches; nothing is corrected in Zoho (§9.2). */
@@ -191,14 +192,16 @@ final class InvoiceDocuments
      * Publishes `InvoiceCreated` unless it was: the bit and the event commit together. The payload has
      * no `invoice_id` (§21 lists one): aFina refuses payload digits that pass for a card number, as one
      * Zoho id in ten does. The id is the event's `source_entity_id`, which is not scanned.
+     *
+     * @return bool whether it was published now
      */
-    public function announce(Connection $connection, OrderSnapshot $order, ExternalReference $reference, object $row, ?IntegrationEvent $cause): void
+    public function announce(Connection $connection, OrderSnapshot $order, ExternalReference $reference, object $row, ?IntegrationEvent $cause): bool
     {
-        DB::connection()->transaction(function () use ($connection, $order, $reference, $row, $cause): void {
+        return DB::connection()->transaction(function () use ($connection, $order, $reference, $row, $cause): bool {
             $current = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first();
 
             if ($current === null || ((int) $current->emitted & self::EMITTED_CREATED) !== 0) {
-                return;
+                return false;
             }
 
             $now = Timestamp::format($this->clock->now());
@@ -224,6 +227,8 @@ final class InvoiceDocuments
                     'drift_amount_minor' => self::money((string) $current->drift_amount, (string) $current->currency)?->amount_minor,
                 ],
             ));
+
+            return true;
         });
     }
 

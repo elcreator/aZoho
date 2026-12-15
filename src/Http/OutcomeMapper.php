@@ -9,8 +9,10 @@ use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ConflictException;
+use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\MappingException;
+use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\RateLimitException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Exceptions\ValidationException;
@@ -26,6 +28,7 @@ use Elcreator\aZoho\Exceptions\ZohoAuthException;
  * - in doubt: a retry, timed like a transient one; the next attempt runs through OperationRunner,
  *   which looks the document up before any re-send (§21.3);
  * - no connection takes the order (§10): a deferred wait of 15 minutes, never a drop;
+ * - what comes by itself later, such as the invoice of a payment: parked until it does;
  * - what the owner corrects in the mappings, the settings, the order or Zoho (CORRECTABLE), when
  *   the caller names what wakes it: parked under its code, so the export runs again by itself;
  * - everything else (validation, policy, configuration): permanent.
@@ -41,6 +44,11 @@ final class OutcomeMapper
         ValidationException::PRICE_MODE,
         ValidationException::REFERENCE_MISSING,
         ValidationException::TAX_RATE_MISMATCH,
+        ValidationException::PAYMENT_CURRENCY,
+        PolicyException::PAYMENT_ON_DRAFT,
+        PolicyException::PAYMENT_ON_VOID,
+        PolicyException::OVERPAYMENT,
+        PolicyException::SPLIT_PAYMENT,
         ConfigurationException::FX_RATE,
         ConflictException::AMBIGUOUS,
     ];
@@ -52,8 +60,9 @@ final class OutcomeMapper
     /**
      * @param int|null $attempt the delivery's attempt number, when the caller knows it
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn subjects that wake a parked delivery; none: it is not parked
+     * @param \DateTimeImmutable|null $until when a DeferredException stops waiting; null: the kernel's own limit
      */
-    public function map(\Throwable $error, ?int $attempt = null, array $wakeOn = []): DeliveryOutcome
+    public function map(\Throwable $error, ?int $attempt = null, array $wakeOn = [], ?\DateTimeImmutable $until = null): DeliveryOutcome
     {
         if (!$error instanceof AZohoException) {
             return DeliveryOutcome::retry(SecretMask::redact($error->getMessage()), $attempt !== null ? $this->times->transientDelay($attempt) : null);
@@ -68,6 +77,8 @@ final class OutcomeMapper
             $error instanceof TransientException, $error instanceof InDoubtException => DeliveryOutcome::retry($reason, $error->retryAt !== null
                 ? $this->secondsUntil($error->retryAt)
                 : ($attempt !== null ? $this->times->transientDelay($attempt) : null)),
+            $wakeOn !== [] && $error instanceof DeferredException => DeliveryOutcome::park(strtoupper(str_replace('.', '_', $error->errorCode)), $error->getMessage(), $wakeOn,
+                $until, $error->messageKey()),
             $wakeOn !== [] && ($error instanceof MappingException || in_array($error->errorCode, self::CORRECTABLE, true)) => DeliveryOutcome::park(
                 strtoupper(str_replace('.', '_', $error->errorCode)), $error->getMessage(), $wakeOn, remedy: $error->messageKey()),
             default => DeliveryOutcome::permanent($reason, $error->userMessage(), $error->errorCode),

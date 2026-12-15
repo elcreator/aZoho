@@ -126,10 +126,16 @@ final class InvoiceExporter
             $status = $this->read($connection, $reference->externalId)['status'] ?? InvoiceDocuments::DELETED;
 
             if ($status === InvoiceDocuments::DRAFT) {
-                return $this->finish($order, $connection, $this->revise($order, $connection, $reference), $cause);
-            }
+                $revised = $this->revise($order, $connection, $reference);
 
-            $this->documents->status($row, $status);
+                if ($revised !== null) {
+                    return $this->finish($order, $connection, $revised, $cause);
+                }
+
+                $row = $this->documents->find($connection, $reference->externalId);
+            } else {
+                $this->documents->status($row, $status);
+            }
         }
 
         $this->documents->outdated($row, $total);
@@ -141,20 +147,33 @@ final class InvoiceExporter
     private function create(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt): ExternalReference
     {
         $key = $this->key($order, $connection, 'invoice.create');
-        $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
+        $draft = null;
+        $refused = null;
+
+        try {
+            $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
+        } catch (AZohoException $e) {
+            // An invoice sent before is still looked up; only a new one needs the order to be right.
+            $refused = $this->attempt($order, $connection) === null ? throw $e : $e;
+        }
+
         $client = $this->clients->forConnection($connection);
         $ambiguous = [];
 
         try {
             // One create per order: an order corrected after a refusal is not another request.
             $invoice = $this->operations->write($connection, 'invoice.create', $key, ['order' => ConnectionRouter::orderType($order) . '-' . $order->localId],
-                function () use ($order, $client, $draft, $connection): array {
+                function () use ($order, $client, $draft, $refused, $connection): array {
+                    if ($draft === null) {
+                        throw $refused;
+                    }
+
                     $this->references->attach(new ReferenceBinding($this->query($order, $connection, self::ATTEMPT), self::attemptId($order, $connection), self::sent($order, $draft)));
 
                     return $this->send($client, $draft, $connection);
                 },
                 function () use ($order, $client, $draft, $connection, $key, &$ambiguous): Recovery {
-                    $found = $this->search($client, $this->attempt($order, $connection, $draft), $connection, $key);
+                    $found = $this->search($client, $this->attempt($order, $connection) ?? self::sent($order, $draft), $connection, $key);
 
                     if ($found === null) {
                         return Recovery::inconclusive('Zoho returned more invoices than one page for the reference.');
@@ -173,13 +192,13 @@ final class InvoiceExporter
                 throw $e;
             }
 
-            throw new ConflictException(ConflictException::AMBIGUOUS, "Zoho holds several invoices with the reference {$draft->reference()}.", [
+            throw new ConflictException(ConflictException::AMBIGUOUS, "Zoho holds several invoices with the reference of the order.", [
                 'order' => $order->localId,
                 'candidates' => $ambiguous,
             ]);
         }
 
-        $sent = $this->attempt($order, $connection, $draft);
+        $sent = $this->attempt($order, $connection) ?? self::sent($order, $draft);
         $reference = $this->attach($order, $connection, (string) $invoice['zoho_id'], [
             'trigger' => $trigger,
             'routed_connection_key' => $connection->accountKey(),
@@ -191,25 +210,27 @@ final class InvoiceExporter
             'adopted' => (bool) ($invoice['adopted'] ?? false),
             'revision' => 0,
         ]);
-        $this->documents->store($connection, $order, $reference, $invoice, $draft->orderTotal, $draft->tolerance);
+        // Against what was sent: the caller compares it with the order as it is now.
+        $this->documents->store($connection, $order, $reference, $invoice, $sent['order_total'], $sent['tolerance']);
 
         return $reference;
     }
 
-    /** @return array{order_hash: string, contact_id: string, reference: string, date: string} */
+    /** @return array{order_hash: string, contact_id: string, reference: string, date: string, order_total: string, tolerance: string} */
     private static function sent(OrderSnapshot $order, InvoiceDraft $draft): array
     {
-        return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'date' => $draft->date()];
+        return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'date' => $draft->date(),
+            'order_total' => $draft->orderTotal, 'tolerance' => $draft->tolerance];
     }
 
     /**
-     * What the last create sent; the draft at hand when none was recorded.
+     * What the last create sent, as {@see sent()}; null when nothing was sent yet.
      *
-     * @return array{order_hash: string, contact_id: string, reference: string, date: string}
+     * @return array{order_hash: string, contact_id: string, reference: string, date: string, order_total: string, tolerance: string}|null
      */
-    private function attempt(OrderSnapshot $order, Connection $connection, InvoiceDraft $draft): array
+    private function attempt(OrderSnapshot $order, Connection $connection): ?array
     {
-        return ($this->references->find($this->query($order, $connection, self::ATTEMPT))?->metadata ?? []) + self::sent($order, $draft);
+        return $this->references->find($this->query($order, $connection, self::ATTEMPT))?->metadata;
     }
 
     private static function attemptId(OrderSnapshot $order, Connection $connection): string
@@ -288,8 +309,11 @@ final class InvoiceExporter
         return false;
     }
 
-    /** Rewrites a draft from the order as it is now; the date and number stay. */
-    private function revise(OrderSnapshot $order, Connection $connection, ExternalReference $reference): ExternalReference
+    /**
+     * Rewrites a draft from the order as it is now; the date and number stay. Null when the answer was
+     * lost and the invoice is no draft any more: whether it got the change cannot be known.
+     */
+    private function revise(OrderSnapshot $order, Connection $connection, ExternalReference $reference): ?ExternalReference
     {
         $metadata = $reference->metadata ?? [];
         $hash = self::hash($order);
@@ -306,8 +330,15 @@ final class InvoiceExporter
                 $current = $this->read($connection, $reference->externalId);
 
                 // The same full update is safe to send again while the invoice is a draft.
-                return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current);
+                return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current + ['unproven' => true]);
             });
+
+        if ((bool) ($invoice['unproven'] ?? false)) {
+            $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
+
+            return null;
+        }
+
         $reference = $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
         $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
 
@@ -461,6 +492,7 @@ final class InvoiceExporter
             'currency' => (string) $row->currency,
             'trigger' => (string) ($reference->metadata['trigger'] ?? ''),
             'adopted' => (bool) ($reference->metadata['adopted'] ?? false),
+            'order_changed' => $row->drift_note === InvoiceDocuments::ORDER_CHANGED,
             'drift' => (bool) $row->drift_flag ? Decimal::round((string) $row->drift_amount, $precision) : null,
         ];
     }

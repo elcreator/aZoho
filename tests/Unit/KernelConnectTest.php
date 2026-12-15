@@ -109,6 +109,13 @@ it('connects through aFina to active, with Zoho\'s authorize form and the grant 
         ->and(azohoConnections()->credentials($id)['refresh_token'])->toBe($stored['refresh_token']);
 });
 
+it('starts a connect: aFina finds accounts-server declared for the token endpoint choice', function () {
+    $started = $this->kernel->start($this->connection->id(), 7, AZOHO_KERNEL_REDIRECT);
+
+    expect($this->manager->declaresTokenEndpoint($this->connection, 'accounts-server'))->toBeTrue()
+        ->and($started->outcome)->toBe(OAuthConnect::REDIRECT);
+});
+
 it('takes the data centre from accounts-server: a login in the US connects a connection set to the EU', function () {
     $outcome = ($this->connect)($this->connection->id(), fn (array $q) => [
         'code' => $this->fake->issueSelfClientCode(Scopes::required(), 'us'),

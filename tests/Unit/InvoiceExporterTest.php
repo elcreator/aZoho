@@ -297,6 +297,32 @@ it('does not rewrite a draft the accountant sent or deleted in Zoho meanwhile', 
         ->and(array_filter($this->fake->writes('/books/v3/invoices/*'), fn ($call) => $call->method === 'PUT'))->toBe([]);
 })->with([['send', 'sent'], ['delete', 'deleted_remote']]);
 
+it('follows an order whose language, site, contact or delivery country changed', function (array $o) {
+    ($this->export)();
+    $receipt = ($this->exporter)()->orderChanged(($this->change)($o), $this->connection);
+
+    expect($receipt)->toMatchArray(['status' => 'sent', 'order_changed' => true])
+        ->and(($this->row)()->drift_note)->toBe('order_changed');
+})->with([
+    'language' => [['lang' => 'cs']],
+    'site' => [['domain' => 'other.example.test']],
+    'contact' => [['contact' => ['name' => 'Someone Else']]],
+    'delivery country' => [['shipping' => ['cost' => '23.00', 'country' => 'CZ']]],
+]);
+
+it('shows in the aFina documents what the accountant did with the draft in Zoho', function (string $action, string $lifecycle) {
+    $id = ($this->export)([], InvoiceTrigger::MANUAL)['invoice_id'];
+    $status = fn () => (new DocumentQueries())->forOrder('813', 'live', 'scommerce', 'order')[0]->status();
+    $before = $status();
+    $this->services['clients']->forConnection($this->connection)->post("/invoices/{$id}/status/{$action}");
+    $order = ($this->change)(['reference' => 'DEMO-813-B']);
+    ($this->exporter)()->orderChanged($order, $this->connection);
+    ($this->exporter)()->orderChanged($order, $this->connection);
+    ($this->export)();
+
+    expect([$before, $status()])->toBe([DocumentStatus::DRAFT, $lifecycle]);
+})->with([['sent', DocumentStatus::ISSUED], ['void', DocumentStatus::CANCELLED]]);
+
 it('ignores payment and status changes of the order', function () {
     ($this->export)();
     $this->fake->clearJournal();

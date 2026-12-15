@@ -13,6 +13,12 @@ final class ConflictException extends AZohoException
     /** The kernel refused the external reference: another Zoho record is bound, or the subject was erased. */
     public const REFERENCE = 'azoho.reference.conflict';
 
+    /** Zoho already has a document with the number the shop gave (`invoice.numbering=evo`). */
+    public const DUPLICATE_NUMBER = 'azoho.zoho.duplicate_number';
+
+    /** After a lost answer Zoho holds several documents that could be the one sent (§21.3). */
+    public const AMBIGUOUS = 'azoho.operation.in_doubt_ambiguous';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

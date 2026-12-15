@@ -14,6 +14,9 @@ final class ConfigurationException extends AZohoException
     /** No aFina order source is bound, so there are no orders to read. */
     public const ORDER_SOURCE = 'azoho.config.order_source';
 
+    /** `fx.source=fixed` without a usable `fx.fixed_rates` entry of the currency (§14.7). */
+    public const FX_RATE = 'azoho.fx.rate_missing';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

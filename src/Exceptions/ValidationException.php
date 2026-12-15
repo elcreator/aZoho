@@ -19,6 +19,18 @@ final class ValidationException extends AZohoException
     /** `tax.line_data_mode=verify`: the shop's line rate differs from the mapped Zoho tax (§13.4). */
     public const TAX_RATE_MISMATCH = 'azoho.tax.rate_mismatch';
 
+    /** The lines and shipping do not add up to the order total (§14.3); the context holds both. */
+    public const COST_MISMATCH = 'azoho.invoice.cost_mismatch';
+
+    /** The document is net and the line price gross, or the other way round, and the shop gave only one. */
+    public const PRICE_MODE = 'azoho.invoice.price_mode';
+
+    /** `invoice.reference_template` or `invoice.number_template` gives an empty text for the order. */
+    public const REFERENCE_MISSING = 'azoho.invoice.reference_missing';
+
+    /** A listener of `aZoho.InvoicePayload` failed or changed a field it must not. */
+    public const PAYLOAD_HOOK = 'azoho.invoice.payload_hook';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

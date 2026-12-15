@@ -49,4 +49,17 @@ final class OrderTaxes
 
         return new OrderTaxResult($document, $contexts['document'], $lines, $contexts['lines'], $shipping, $contexts['shipping']);
     }
+
+    /**
+     * The tax of an adjustment line (§14.3), asked with the order's document facts.
+     *
+     * @param string $amount the line's amount, net or gross as the document
+     * @throws AZohoException TaxMappingException, ConfigurationException
+     */
+    public function adjustment(OrderTaxResult $taxes, string $amount, Connection $connection): TaxDecision
+    {
+        $context = new TaxContext(...array_replace(get_object_vars($taxes->documentContext), ['lineKind' => LineKind::ADJUSTMENT, 'amount' => $amount, 'lineTaxData' => null]));
+
+        return $this->validator->check($this->resolver->resolveLine($context), $connection, ['line' => 'adjustment']);
+    }
 }

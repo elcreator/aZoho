@@ -27,7 +27,7 @@ use Elcreator\aZoho\OAuth\TokenGrant;
  * Made by {@see ZohoConnectionSource::make()} only on an aFina with the token endpoint choice and the grant check;
  * this file is never loaded on an older one, which lacks its interfaces.
  */
-final class ZohoOAuthConnectionSource extends ZohoConnectionSource implements TokenEndpointVetoingConnectionSource, TokenEndpointDeclaringConnectionSource, GrantVerifyingConnectionSource
+class ZohoOAuthConnectionSource extends ZohoConnectionSource implements TokenEndpointVetoingConnectionSource, TokenEndpointDeclaringConnectionSource, GrantVerifyingConnectionSource
 {
     public const TOKEN_PATH = '/oauth/v2/token';
     public const REVOKE_PATH = '/oauth/v2/token/revoke';

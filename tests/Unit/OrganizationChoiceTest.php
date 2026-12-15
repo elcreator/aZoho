@@ -1,0 +1,255 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Connections\ConnectionRefused;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\ConfigurationException;
+use Elcreator\aZoho\OAuth\Scopes;
+use Elcreator\aZoho\Organization\OrganizationClaims;
+use Elcreator\aZoho\Support\SiteUrls;
+use Elcreator\aZoho\Testing\Fault;
+use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    if (!azohoOrganizationField()) {
+        $this->markTestSkipped('This aFina lists no choices after connect, so aZoho has no organization field on its form.');
+    }
+
+    azohoBoot();
+    $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-07T10:00:00Z');
+    $this->http = azohoHttp($this->fake);
+    $this->services = azohoServices($this->fake, $this->http);
+    $this->manager = $this->services['manager'];
+    azohoConnections()->transitionStatus($GLOBALS['azohoConnectionId'], 'disabled');
+    // A connected connection that has not chosen its organization.
+    $this->connectedWithoutOrganization = function (string $key = 'kernel-shop'): string {
+        $id = $this->manager->create('zoho', '', 'live', $key, ['label' => 'Made in aFina', 'data_centre' => 'eu'],
+            ['client_id' => FakeZohoBooks::CLIENT_ID, 'client_secret' => FakeZohoBooks::CLIENT_SECRET], '1')->connection->id();
+        $this->services['oauth']->selfClient($id, 'eu', $this->fake->issueSelfClientCode(Scopes::required()));
+        $this->manager->test($id);
+
+        return $id;
+    };
+    // What aFina's form posts: the settings it shows, with the organization.
+    $this->save = fn (string $id, ?string $organization) => $this->manager->update($id, azohoConnections()->get($id)->configRevision(),
+        ['label' => 'Made in aFina', 'data_centre' => 'eu'] + ($organization === null ? [] : ['organization_id' => $organization]));
+    $this->settings = fn (string $id) => azohoConnections()->get($id)->config();
+    $this->claimed = fn (string $id) => DB::table(OrganizationClaims::TABLE)->where('connection_id', $id)->pluck('organization_id')->all();
+});
+
+it('lists the organizations of the login as choices of the form field', function () {
+    $id = ($this->connectedWithoutOrganization)();
+
+    $choices = $this->manager->fieldChoices($id, 'organization_id');
+
+    expect(array_column($choices, 'value'))->toBe([FakeZohoBooks::ORGANIZATION_ID, FakeZohoBooks::SECOND_ORGANIZATION_ID])
+        ->and($choices[0]['label'])->toBe('Example Shop SK (SK, EUR)');
+});
+
+it('finishes an organization saved through aFina: claim, record, snapshot and an active connection', function () {
+    $id = ($this->connectedWithoutOrganization)();
+
+    $saved = ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $settings = ($this->settings)($id);
+
+    expect($saved->connection->status())->toBe('active')
+        ->and($saved->check->message)->toBe('Connected to the Zoho organization Example Shop SK.')
+        ->and($settings['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and($settings['organization'])->toMatchArray(['organization_id' => FakeZohoBooks::ORGANIZATION_ID, 'name' => 'Example Shop SK', 'time_zone' => 'Europe/Bratislava'])
+        ->and($settings['org_snapshot']['fetched_at'])->toBe('2026-12-07T10:00:00+00:00')
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID])
+        ->and(ZohoConnections::organizationPending(azohoConnections()->get($id)))->toBeFalse();
+});
+
+it('refuses a value the login does not list, storing nothing', function () {
+    $id = ($this->connectedWithoutOrganization)();
+
+    $e = azohoCatch(fn () => ($this->save)($id, '999'));
+
+    expect($e)->toBeInstanceOf(ConnectionRefused::class)
+        ->and(($this->settings)($id)['organization_id'] ?? null)->toBeNull()
+        ->and(($this->claimed)($id))->toBe([]);
+});
+
+it('refuses an organization another connection holds, from the local check, without asking Zoho', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    azohoConnection('other-shop');
+    $this->fake->clearJournal();
+
+    $e = azohoCatch(fn () => ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID));
+
+    expect($e)->toBeInstanceOf(ConnectionRefused::class)
+        ->and($e->getMessage())->toContain('organization_id: Another Zoho connection uses this organization already.')
+        ->and($this->fake->calls())->toBe([])
+        ->and(($this->settings)($id)['organization_id'] ?? null)->toBeNull();
+});
+
+it('does not count a disabled connection or another data centre as a duplicate', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    azohoConnection('old-shop', [], 'disabled');
+
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+
+    expect(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+});
+
+it('puts back the recorded organization when a concurrent choice won the claim', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    azohoConnection('rival', ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]);
+    // aFina's write after a local check that passed a moment before the rival's choice.
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID] + $s);
+
+    $tested = $this->manager->test($id);
+
+    expect($tested->check->status)->toBe('degraded')
+        ->and($tested->check->message)->toContain('Another Zoho connection uses this organization already.')
+        ->and($tested->check->message)->toContain('previous organization stays')
+        ->and(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+});
+
+it('clears the choice when a concurrent choice won the claim and there was no organization before', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    azohoConnection('rival', ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]);
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID] + $s);
+
+    $tested = $this->manager->test($id);
+
+    expect($tested->check->message)->toContain('choice was cleared')
+        ->and(($this->settings)($id)['organization_id'])->toBeNull()
+        ->and(($this->settings)($id))->not->toHaveKey('organization')
+        ->and(($this->claimed)($id))->toBe([]);
+});
+
+it('stores nothing when Zoho is down while the form chooses', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    $this->fake->inject(Fault::serverError(503), 'GET', 'organizations', 8);
+
+    $e = azohoCatch(fn () => ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID));
+
+    expect($e)->toBeInstanceOf(ConnectionRefused::class)
+        ->and(($this->settings)($id)['organization_id'] ?? null)->toBeNull()
+        ->and(($this->claimed)($id))->toBe([]);
+});
+
+it('leaves a choice to the next check when Zoho goes down while it is finished, and exports nothing meanwhile', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => FakeZohoBooks::ORGANIZATION_ID] + $s);
+    $this->fake->inject(Fault::serverError(503), 'GET', 'organizations', 8);
+
+    $down = $this->manager->test($id);
+    $this->fake->clearJournal();
+    $e = azohoCatch(fn () => $this->services['clients']->forConnection(azohoConnections()->get($id)));
+
+    expect($down->check->status)->toBe('degraded')
+        ->and(($this->claimed)($id))->toBe([])
+        ->and($e)->toBeInstanceOf(ConfigurationException::class)
+        ->and($this->fake->calls())->toBe([]);
+
+    $this->fake->clearFaults();
+    $up = $this->manager->test($id);
+
+    expect($up->check->status)->toBe('active')
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID])
+        ->and(($this->settings)($id)['organization']['name'])->toBe('Example Shop SK');
+});
+
+it('refuses to change, clear or drop the organization of a connection with documents', function (?string $organization) {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'zoho.books.invoice', 'scommerce.order', '813', $id), '460000000000001'));
+
+    $e = azohoCatch(fn () => ($this->save)($id, $organization));
+
+    expect($e)->toBeInstanceOf(ConnectionRefused::class)
+        ->and($e->getMessage())->toContain('organization_id: The connection has Zoho documents of its organization')
+        ->and(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+})->with([[FakeZohoBooks::SECOND_ORGANIZATION_ID], [''], [null]]);
+
+it('keeps the organization of a connection with documents when the form saves it unchanged', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'zoho.books.invoice', 'scommerce.order', '813', $id), '460000000000001'));
+
+    $saved = ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+
+    expect($saved->connection->status())->toBe('active')
+        ->and(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID);
+});
+
+it('releases the claim and drops the record and snapshot when the organization is cleared without documents', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+
+    $saved = ($this->save)($id, null);
+    $settings = ($this->settings)($id);
+
+    expect($settings)->not->toHaveKeys(['organization_id', 'organization', 'org_snapshot'])
+        ->and(($this->claimed)($id))->toBe([])
+        ->and($saved->check->message)->toContain('Choose the Zoho organization on this connection')
+        ->and($saved->connection->status())->toBe('active');
+
+    // Free again for another connection.
+    $other = ($this->connectedWithoutOrganization)('second-shop');
+    ($this->save)($other, FakeZohoBooks::ORGANIZATION_ID);
+
+    expect(($this->claimed)($other))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+});
+
+it('makes no extra request or write when a finished choice is checked again', function () {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $before = azohoConnections()->get($id);
+    $this->fake->clearJournal();
+    $this->manager->test($id);
+
+    $after = azohoConnections()->get($id);
+
+    expect(array_map(fn ($c) => $c->path, $this->fake->calls()))->toBe(['/books/v3/organizations/' . FakeZohoBooks::ORGANIZATION_ID])
+        ->and($after->configRevision())->toBe($before->configRevision())
+        ->and($after->config())->toBe($before->config());
+});
+
+it('does not hold back a connection whose organization comes from config', function () {
+    $declared = ['config-shop' => ['data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]];
+    $this->services['connections']->syncFromConfig($declared);
+    $connection = $this->services['connections']->findByKey('config-shop');
+
+    expect(ZohoConnections::organizationPending($connection))->toBeFalse()
+        ->and($this->services['clients']->forConnection($connection))->not->toBeNull()
+        ->and(($this->claimed)($connection->id()))->toBe([]);
+});
+
+it('holds back a connection whose stored organization is not the recorded one', function () {
+    $connection = azohoConnection('half', ['organization' => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID]]);
+    $bare = azohoConnection('bare', ['organization' => null, 'organization_id' => '2', 'data_centre' => 'us']);
+
+    expect(ZohoConnections::organizationPending($connection))->toBeTrue()
+        ->and(ZohoConnections::organizationPending($bare))->toBeTrue()
+        ->and(azohoCatch(fn () => $this->services['clients']->forConnection($connection)))->toBeInstanceOf(ConfigurationException::class);
+});
+
+it('keeps the JSON steps working over the shared code', function () {
+    $id = ($this->connectedWithoutOrganization)();
+
+    $list = $this->services['organizations']->organizations($id);
+    $result = $this->services['organizations']->select($id, FakeZohoBooks::ORGANIZATION_ID);
+
+    expect($list['organizations'])->toHaveCount(2)
+        ->and($result['metadata_error'])->toBeNull()
+        ->and(($this->settings)($id)['organization']['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID])
+        ->and(ZohoConnections::organizationPending(azohoConnections()->get($id)))->toBeFalse();
+});
+
+it('points the module page to aFina\'s connections screen', function () {
+    expect((new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/'))->afinaModule())
+        ->toBe('https://shop.example.test/manager/modules/' . md5('aFina'));
+});

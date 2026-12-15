@@ -6,6 +6,8 @@ namespace Elcreator\aZoho\Http;
 
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\OAuth\TokenGrant;
 use Elcreator\aZoho\OAuth\TokenManager;
@@ -68,9 +70,13 @@ final class ZohoClientFactory
         return $this->tokens[$connectionId] ??= new TokenManager($this->connections, $this->accounts, $connectionId, $this->package, $this->clock, $this->logger);
     }
 
-    /** The client of a connection with its organization selected. */
+    /** The client of a connection with its organization selected and its choice finished. */
     public function forConnection(Connection $connection): ZohoHttpClient
     {
+        if (ZohoConnections::organizationPending($connection)) {
+            throw new ConfigurationException(ConfigurationException::ORGANIZATION, 'The Zoho organization chosen for the connection is not finished yet; test the connection.', ['connection_id' => $connection->id()]);
+        }
+
         return $this->client(ZohoClientConfig::fromConnection($connection, $this->package));
     }
 

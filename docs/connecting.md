@@ -21,7 +21,7 @@ Add `environment` (`live`, the default, or `test`) for a connection that takes t
 aZoho also declares the Zoho kind to the aFina kernel, so a Zoho connection can be created and edited from aFina's
 connection screen, CLI and MCP tools as well: account (the connection key, in the same form as `key` above; aFina
 refuses any other), label, data centre and the OAuth client. With an aFina that has its own Connect (step 2a),
-the account is connected from aFina's connection card; choosing the organization (step 3) happens in aZoho.
+the account is connected from aFina's connection card; the organization (step 3) is chosen on the same form, where this aFina offers it.
 aFina's "test" button reports `pending_auth` until the account is connected, and `active` only after a successful
 read from Zoho (before step 3 it adds "Choose the Zoho organization"). It lifts `needs_reauth` only for a grant
 stored after it, and it leaves a paused or disabled connection alone. Every new grant, from either path, is
@@ -98,14 +98,31 @@ Use this when your browser cannot reach the site's callback URL.
 
 ### 3. Choose the organization
 
-1. `GET connections/{id}/organizations` lists the organizations of the Zoho login (id, name, country, currency,
-   time zone, edition). You always choose, also when there is only one.
-2. `POST connections/{id}/organization` with `organization_id`. aZoho refuses an organization that another active
-   Zoho connection already uses, and refuses to switch to another organization once the connection holds Zoho
-   documents (create a new connection instead).
-3. aZoho then stores a snapshot of the organization's taxes, currencies, chart of accounts (bank, cash, income,
+With an aFina that lists choices after connect, you choose on the connection's form in aFina (the connections
+screen; aZoho's module page names its address as `connections_screen`):
+
+1. Connect the account first (step 2). The **Organization** field then lists the organizations of the Zoho login
+   (name, country, currency). You always choose, also when there is only one.
+2. Save the form. aFina refuses a value the login does not list, and aZoho refuses an organization another Zoho
+   connection that is not disabled already uses. Once the connection has Zoho documents, the organization can be
+   neither changed nor cleared (create a new connection instead); saving the form without the field counts as
+   clearing it.
+3. aFina stores the id and tests the connection; that check finishes the choice: aZoho claims the organization,
+   stores its details and takes the snapshot of its taxes, currencies, chart of accounts (bank, cash, income,
    customer advances), invoice templates, tax exemptions (US edition only) and the standard payment modes, with
-   the time it was taken. The organization's time zone sets when the daily request budget resets.
+   the time it was taken. The organization's time zone sets when the daily request budget resets. If the claim is
+   lost to a concurrent choice, the previous organization is put back (or the choice cleared) and the check says
+   why. If Zoho cannot be reached meanwhile, the next check finishes it; until then nothing is sent to that
+   organization. Clearing the field without documents releases the claim and drops the record and snapshot.
+   Organizations declared in config (`azoho:connections:sync`) keep working as before.
+
+An aFina without choices after connect has no such field; use the deprecated JSON steps below.
+
+**Deprecated JSON steps** (kept for one release, same code underneath):
+
+1. `GET connections/{id}/organizations` lists the organizations of the Zoho login (id, name, country, currency,
+   time zone, edition).
+2. `POST connections/{id}/organization` with `organization_id` makes the same choice, with the same refusals.
 
 Refresh the snapshot with `POST connections/{id}/metadata/refresh` or `php artisan azoho:metadata [key]`
 (every connection with an organization when no key is given). A part Zoho refuses is listed as unavailable; the

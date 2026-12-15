@@ -11,6 +11,12 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Added
 
+- The Zoho organization is chosen on aFina's connection form (aFina with choices after connect): the **Organization**
+  field lists the organizations of the connected login. aZoho refuses one another Zoho connection holds, and a change
+  or clearing once the connection has Zoho documents; the check after the save claims it, records it and takes the
+  snapshot, undoes it if the claim is lost, and until it is finished nothing is sent to that organization. aZoho's
+  module page names aFina's connections screen. `GET connections/{id}/organizations` and
+  `POST connections/{id}/organization` are deprecated and work as before.
 - Connect a Zoho account from aFina's connection card (aFina with its public OAuth callback, token endpoint
   choice and grant check): aFina runs the sign-in, takes the token endpoint of the login's data centre from Zoho's
   `accounts-server` (Zoho's accounts hosts only) and keeps it for refresh and revoke. aZoho refuses a grant of

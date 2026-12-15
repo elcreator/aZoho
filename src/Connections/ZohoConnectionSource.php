@@ -49,13 +49,19 @@ class ZohoConnectionSource implements ConnectionSource
 
     /**
      * The source this aFina takes: with aFina's Connect where it picks Zoho's data centre from the redirect back and
-     * lets a package check the new grant with the service (K75), else this one, with OAuth in aZoho only.
+     * lets a package check the new grant with the service (K75), and where it lists choices after connect also takes the
+     * organization from the connection form, else this one, with OAuth in aZoho only.
      */
     public static function make(ConnectionRepository $connections, callable $clients): self
     {
-        return interface_exists(\Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource::class)
-            ? new ZohoOAuthConnectionSource($connections, $clients)
-            : new self($connections, $clients);
+        if (!interface_exists(\Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource::class)) {
+            return new self($connections, $clients);
+        }
+
+        // The organization field needs both its flag and the interface that lists its choices.
+        return property_exists(ConnectionField::class, 'choicesAfterConnect') && interface_exists(\Elcreator\aFina\Connections\ChoicesProvidingConnectionSource::class)
+            ? new ZohoOrganizationConnectionSource($connections, $clients)
+            : new ZohoOAuthConnectionSource($connections, $clients);
     }
 
     public function schemas(): array
@@ -64,6 +70,7 @@ class ZohoConnectionSource implements ConnectionSource
             new ConnectionField('label', label: 'aZoho::global.field_label', help: 'aZoho::global.field_label_help'),
             new ConnectionField('data_centre', 'enum', true, options: array_map(static fn (DataCentre $dc) => $dc->value, DataCentre::cases()),
                 label: 'aZoho::global.field_data_centre', help: 'aZoho::global.field_data_centre_help'),
+            ...$this->organizationFields(),
             new ConnectionField('client_id', secret: true, label: 'aZoho::global.field_client_id', help: 'aZoho::global.field_client_help'),
             new ConnectionField('client_secret', secret: true, label: 'aZoho::global.field_client_secret', help: 'aZoho::global.field_client_help'),
         ], 'aZoho::global.connection_zoho', ...self::accountForm())];
@@ -80,6 +87,33 @@ class ZohoConnectionSource implements ConnectionSource
         return property_exists(ConnectionSchema::class, 'accountPattern')
             ? ['accountPattern' => ZohoConnections::ACCOUNT_PATTERN, 'accountHelp' => 'aZoho::global.field_account_help']
             : [];
+    }
+
+    /**
+     * The organization field of aFina's form; none here, as this aFina cannot list choices after connect.
+     *
+     * @return list<ConnectionField>
+     */
+    protected function organizationFields(): array
+    {
+        return [];
+    }
+
+    /** Where the owner chooses the organization. */
+    protected function organizationHint(): string
+    {
+        return 'Choose the Zoho organization in aZoho.';
+    }
+
+    /**
+     * Finishes the organization choice aFina stored, or reports why it cannot stand. The base source never meets one:
+     * only a form with the organization field stores it.
+     *
+     * @return Connection|ConnectionCheck the connection to go on with, or the check that ends here
+     */
+    protected function finishOrganization(Connection $connection): Connection|ConnectionCheck
+    {
+        return $connection;
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
@@ -146,14 +180,24 @@ class ZohoConnectionSource implements ConnectionSource
             });
         }
 
-        $selected = (string) ($settings['organization_id'] ?? '') !== '';
+        $selected = (string) ($connection->config()['organization_id'] ?? '') !== '' && !ZohoConnections::organizationPending($connection);
 
         try {
+            // Completing a choice aFina stored may ask Zoho, so a Zoho failure is mapped below like the health read.
+            $finished = $this->finishOrganization($connection);
+
+            if ($finished instanceof ConnectionCheck) {
+                return $finished;
+            }
+
+            $connection = $finished;
+            $selected = (string) ($connection->config()['organization_id'] ?? '') !== '';
+
             if (!$selected) {
                 // Connected, organization not chosen yet: the grant works if Zoho lists the login's organizations.
                 ($this->clients)()->forAccount($connection)->get('/organizations');
 
-                return new ConnectionCheck('active', 'Connected. Choose the Zoho organization in aZoho.', ['connected' => true, 'organization' => false]);
+                return new ConnectionCheck('active', 'Connected. ' . $this->organizationHint(), ['connected' => true, 'organization' => false]);
             }
 
             $organization = ($this->clients)()->forConnection($connection)->health()->json('organization', []);

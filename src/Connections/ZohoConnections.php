@@ -13,6 +13,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\OAuth\DataCentre;
+use Elcreator\aZoho\Organization\OrganizationService;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
@@ -157,6 +158,20 @@ final class ZohoConnections
         }
 
         return $environment;
+    }
+
+    /**
+     * Whether the connection names an organization no choice finished for: aFina stores the bare `organization_id` of its
+     * form, and aZoho records the claim and the `organization` of it in the check that follows. Until then nothing may
+     * use the organization. An organization declared in config never passes a claim and has no record: not pending.
+     */
+    public static function organizationPending(Connection $connection): bool
+    {
+        $settings = $connection->config();
+        $id = (string) ($settings['organization_id'] ?? '');
+        $recorded = OrganizationService::recordedId($connection);
+
+        return $id !== '' && $recorded !== $id && !(($settings['config_declared'] ?? false) === true && $recorded === '');
     }
 
     /** Whether the connection holds kernel references to Zoho documents (read-only). */

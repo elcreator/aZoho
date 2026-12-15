@@ -19,8 +19,8 @@ use Illuminate\Support\Facades\DB;
  * Organization selection and the metadata snapshot (§8, §6.3).
  *
  * - `organizations()` lists the organizations of the connected Zoho login.
- * - `select()` checks the choice against that list and claims (data centre, organization) for
- *   the connection (OrganizationClaims: unique over the Zoho connections), refuses another organization once the
+ * - `select()` (the deprecated JSON step) and `finishChoice()` (a choice aFina stored as the bare id) share `choose()`: they check the choice against that list and
+ *   claim (data centre, organization) for the connection (OrganizationClaims: unique over the Zoho connections), refuse another organization once the
  *   connection has Zoho documents, stores `organization_id` and `organization`, then refreshes
  *   the snapshot at once. The manager always chooses, also when the login has one organization:
  *   the spec has no automatic choice.
@@ -88,6 +88,72 @@ final class OrganizationService
      */
     public function select(string $connectionId, string $organizationId): array
     {
+        return $this->choose($connectionId, $organizationId, null);
+    }
+
+    /**
+     * Completes a choice aFina stored as the bare `organization_id` (the connection form): the same claim, record and
+     * snapshot as {@see select()}. The organization the connection recorded before counts as the one it changes from.
+     *
+     * @return array{connection: Connection, metadata_error: ?string}
+     * @throws AZohoException as select()
+     */
+    public function finishChoice(string $connectionId): array
+    {
+        $connection = $this->connections->get($connectionId);
+
+        return $this->choose($connectionId, (string) ($connection->config()['organization_id'] ?? ''), self::recordedId($connection));
+    }
+
+    /**
+     * Puts back the organization recorded before an unfinished choice, or clears the choice when there was none.
+     * Does nothing when the connection names another organization by now.
+     */
+    public function abandonChoice(string $connectionId, string $organizationId): Connection
+    {
+        $connection = $this->connections->get($connectionId);
+
+        if ((string) ($connection->config()['organization_id'] ?? '') !== $organizationId) {
+            return $connection;
+        }
+
+        $recorded = self::recordedId($connection);
+
+        return $this->connections->updateSettings($connection, static function (array $s) use ($recorded) {
+            $s['organization_id'] = $recorded === '' ? null : $recorded;
+
+            return $s;
+        });
+    }
+
+    /** Releases the claim and drops the record and snapshot of a choice that was cleared. */
+    public function releaseChoice(string $connectionId): Connection
+    {
+        return DB::connection()->transaction(function () use ($connectionId) {
+            $this->claims->release($connectionId);
+
+            return $this->connections->updateSettings($this->connections->get($connectionId), static function (array $s) {
+                unset($s['organization'], $s['org_snapshot']);
+
+                return $s;
+            });
+        });
+    }
+
+    /** The organization id in the `organization` record, which is what the claim and the snapshot belong to. */
+    public static function recordedId(Connection $connection): string
+    {
+        $record = $connection->config()['organization'] ?? null;
+
+        return is_array($record) && is_scalar($record['organization_id'] ?? null) ? (string) $record['organization_id'] : '';
+    }
+
+    /**
+     * @param ?string $previous the organization the connection changes from; null reads `organization_id`
+     * @return array{connection: Connection, metadata_error: ?string}
+     */
+    private function choose(string $connectionId, string $organizationId, ?string $previous): array
+    {
         $listed = null;
 
         foreach ($this->organizations($connectionId)['organizations'] as $organization) {
@@ -101,10 +167,10 @@ final class OrganizationService
         }
 
         // Claim, document check and the write in one transaction: a refusal releases the claim.
-        $connection = DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed) {
+        $connection = DB::connection()->transaction(function () use ($connectionId, $organizationId, $listed, $previous) {
             $connection = $this->connections->get($connectionId);
             $settings = $connection->config();
-            $current = (string) ($settings['organization_id'] ?? '');
+            $current = $previous ?? (string) ($settings['organization_id'] ?? '');
             $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $organizationId);
 
             if ($current !== '' && $current !== $organizationId && $this->connections->hasDocuments($connection->id())) {

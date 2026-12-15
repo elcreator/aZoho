@@ -84,6 +84,9 @@ final class PaymentExporter
         $known = $this->references->find($this->query($fact, $connection));
 
         if ($known !== null) {
+            // The run that recorded it may have ended before it read the invoices again.
+            $this->refresh($connection, array_map(fn (OrderSnapshot $order) => $this->invoices->reference($order, $connection), $orders));
+
             return self::receipt($known);
         }
 
@@ -126,11 +129,17 @@ final class PaymentExporter
         $reference = $this->attach($this->query($fact, $connection), (string) $result['zoho_id'],
             array_diff_key($sent, ['customer_id' => true]) + ['number' => (string) ($result['number'] ?? ''), 'adopted' => (bool) ($result['adopted'] ?? false)]);
 
-        foreach ($invoices as $row) {
-            $this->invoices->refresh($connection, $row['reference']->externalId);
-        }
+        $this->refresh($connection, array_column($invoices, 'reference'));
 
         return self::receipt($reference);
+    }
+
+    /** @param list<ExternalReference|null> $invoices */
+    private function refresh(Connection $connection, array $invoices): void
+    {
+        foreach (array_filter($invoices) as $invoice) {
+            $this->invoices->refresh($connection, $invoice->externalId);
+        }
     }
 
     /**

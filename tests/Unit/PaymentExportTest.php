@@ -183,13 +183,13 @@ it('waits for the invoice of an order that is invoiced later', function () {
         ->and(($this->invoices)()[0]['status'])->toBe('paid');
 });
 
-it('tells once that an order has its invoice, so a waiting payment goes on', function () {
+it('tells on every export that the order has its invoice, so a waiting payment goes on even after a crash', function () {
     $orders = [];
     $exporter = azohoInvoices($this->services, $this->shop, onCreated: function ($order) use (&$orders) { $orders[] = $order->localId; })['exporter'];
     $exporter->export(azohoSimpleOrder(), $this->connection, 'on_order');
     $exporter->export(azohoSimpleOrder(), $this->connection, 'on_order');
 
-    expect($orders)->toBe(['813']);
+    expect($orders)->toBe(['813', '813']);
 });
 
 it('leaves a draft to the accountant', function (array $package, ?Closure $change) {
@@ -256,9 +256,24 @@ it('parks a payment it would have to split', function (array $other) {
         ->and(($this->payments)())->toBe([]);
 })->with(['of another system' => [['source' => 'other']], 'of another customer' => [['customerId' => '99', 'customer' => ['type' => 'person', 'name' => 'Other Buyer', 'email' => 'other.buyer@example.test']]]]);
 
-it('records no payment when that is off, and none Zoho collected or of a cancelled order', function () {
-    expect(($this->pay)(azohoCapture(['813'], ['provider' => 'zoho']))->receipt)->toBe(['skipped' => 'own_payment']);
+it('invoices an order Zoho collected the money of, without recording that money again', function () {
+    $outcome = ($this->pay)(azohoCapture(['813'], ['provider' => 'zoho']));
 
+    expect($outcome->receipt)->toMatchArray(['trigger' => 'on_payment', 'status' => 'sent'])->not->toHaveKey('payment')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->payments)())->toBe([]);
+});
+
+it('reads the invoice again on a repeat, when the run that recorded the payment ended before it', function () {
+    ($this->pay)(azohoCapture());
+    DB::table('azoho_documents')->update(['status' => 'sent', 'balance' => 123]);
+
+    expect(($this->pay)(azohoCapture())->receipt['status'])->toBe('paid')
+        ->and((float) DB::table('azoho_documents')->value('balance'))->toBe(0.0)
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('records no payment when that is off, and none of a cancelled order', function () {
     $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9]);
     expect(($this->pay)(azohoCapture())->receipt)->toBe(['skipped' => 'azoho.order.not_exportable', 'order' => '813']);
 

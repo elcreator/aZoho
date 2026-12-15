@@ -66,11 +66,6 @@ final class InvoiceDelivery
             return self::skipped('own_event');
         }
 
-        // Money Zoho collected is in Zoho already.
-        if (($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER) {
-            return self::skipped('own_payment');
-        }
-
         // A capture a provider imports later is history, as are the orders aFina imports.
         if (($event->payload['backfill'] ?? false) === true) {
             return self::skipped('backfill');
@@ -93,7 +88,8 @@ final class InvoiceDelivery
             fn (OrderSnapshot $order, Connection $connection): array => $this->trigger->for($order, $connection, $method) !== InvoiceTrigger::ON_PAYMENT
                 ? ['skipped' => 'trigger', 'order' => $order->localId]
                 : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event),
-            $event);
+            // Money Zoho collected is in Zoho already; only its order needs an invoice.
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER ? null : $event);
     }
 
     /**

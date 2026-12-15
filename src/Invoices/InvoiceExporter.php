@@ -47,7 +47,7 @@ final class InvoiceExporter
 
     /**
      * @param array<string, mixed> $package `cms.settings.aZoho`
-     * @param (\Closure(OrderSnapshot): void)|null $onCreated runs once the invoice of an order is there
+     * @param (\Closure(OrderSnapshot): void)|null $onCreated runs whenever an export left the order with its invoice
      */
     public function __construct(
         private readonly InvoiceBuilder $builder,
@@ -416,8 +416,10 @@ final class InvoiceExporter
         }
 
         $this->documents->register($connection, $order, $reference, $row);
+        $this->documents->announce($connection, $order, $reference, $row, $cause);
 
-        if ($this->documents->announce($connection, $order, $reference, $row, $cause) && $this->onCreated !== null) {
+        // On every run, so one that ended right before this is made up for.
+        if ($this->onCreated !== null) {
             ($this->onCreated)($order);
         }
 

@@ -192,16 +192,14 @@ final class InvoiceDocuments
      * Publishes `InvoiceCreated` unless it was: the bit and the event commit together. The payload has
      * no `invoice_id` (§21 lists one): aFina refuses payload digits that pass for a card number, as one
      * Zoho id in ten does. The id is the event's `source_entity_id`, which is not scanned.
-     *
-     * @return bool whether it was published now
      */
-    public function announce(Connection $connection, OrderSnapshot $order, ExternalReference $reference, object $row, ?IntegrationEvent $cause): bool
+    public function announce(Connection $connection, OrderSnapshot $order, ExternalReference $reference, object $row, ?IntegrationEvent $cause): void
     {
-        return DB::connection()->transaction(function () use ($connection, $order, $reference, $row, $cause): bool {
+        DB::connection()->transaction(function () use ($connection, $order, $reference, $row, $cause): void {
             $current = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first();
 
             if ($current === null || ((int) $current->emitted & self::EMITTED_CREATED) !== 0) {
-                return false;
+                return;
             }
 
             $now = Timestamp::format($this->clock->now());
@@ -227,8 +225,6 @@ final class InvoiceDocuments
                     'drift_amount_minor' => self::money((string) $current->drift_amount, (string) $current->currency)?->amount_minor,
                 ],
             ));
-
-            return true;
         });
     }
 

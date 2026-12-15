@@ -8,6 +8,7 @@ use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
+use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Support\SiteUrls;
@@ -204,6 +205,32 @@ it('refuses to change, clear or drop the organization of a connection with docum
         ->and(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
         ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
 })->with([[FakeZohoBooks::SECOND_ORGANIZATION_ID], [''], [null]]);
+
+it('puts the organization back when a document was made after the form allowed to clear or change it', function (?string $organization, bool $taken) {
+    $id = ($this->connectedWithoutOrganization)();
+    ($this->save)($id, FakeZohoBooks::ORGANIZATION_ID);
+    $this->services['connections']->updateSettings(azohoConnections()->get($id), fn (array $s) => ['organization_id' => $organization] + $s);
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'zoho.books.invoice', 'scommerce.order', '813', $id), '460000000000001'));
+    $rival = $taken ? azohoConnection('rival') : null;
+
+    $tested = $this->manager->test($id);
+
+    expect($tested->check->status)->toBe('degraded')
+        ->and($tested->check->message)->toContain('has Zoho documents of its organization');
+
+    if ($rival !== null) {
+        // Another connection took it meanwhile: none is used, and no other can be chosen.
+        expect(($this->settings)($id)['organization_id'])->toBeNull()
+            ->and(azohoCatch(fn () => $this->services['organizations']->finishChoice($this->services['connections']->updateSettings(azohoConnections()->get($id),
+                fn (array $s) => ['organization_id' => FakeZohoBooks::SECOND_ORGANIZATION_ID] + $s)->id()))->errorCode)->toBe(ConnectionStateException::ORG_CHANGE_FORBIDDEN);
+        azohoConnections()->transitionStatus($rival->id(), 'disabled');
+        $this->manager->test($id);
+    }
+
+    expect(($this->settings)($id)['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and(($this->settings)($id)['organization']['organization_id'])->toBe(FakeZohoBooks::ORGANIZATION_ID)
+        ->and(($this->claimed)($id))->toBe([FakeZohoBooks::ORGANIZATION_ID]);
+})->with(['cleared' => [null, false], 'changed' => [FakeZohoBooks::SECOND_ORGANIZATION_ID, false], 'cleared and taken' => [null, true]]);
 
 it('keeps the organization of a connection with documents when the form saves it unchanged', function () {
     $id = ($this->connectedWithoutOrganization)();

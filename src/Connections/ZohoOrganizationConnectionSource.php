@@ -129,17 +129,23 @@ final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource i
         if ($id === '') {
             $settings = $connection->config();
 
-            // The id was cleared (only without documents): let the claim, record and snapshot go.
-            return isset($settings['organization']) || isset($settings['org_snapshot']) || isset($settings[ZohoConnections::ORGANIZATION_DECLARED]) ? $service->releaseChoice($connection->id()) : $connection;
+            if (!isset($settings['organization']) && !isset($settings['org_snapshot']) && !isset($settings[ZohoConnections::ORGANIZATION_DECLARED])) {
+                return $connection;
+            }
         }
 
         $declared = ZohoConnections::declaredUnrecorded($connection);
 
-        if (!$declared && !ZohoConnections::organizationPending($connection)) {
+        if ($id !== '' && !$declared && !ZohoConnections::organizationPending($connection)) {
             return $this->withSnapshot($service, $connection);
         }
 
         try {
+            if ($id === '') {
+                // Cleared, which the form allows only without documents: let the claim, record and snapshot go.
+                return $service->releaseChoice($connection->id());
+            }
+
             $finished = $service->finishChoice($connection->id());
         } catch (ConnectionStateException $e) {
             if (!in_array($e->errorCode, [ConnectionStateException::DUPLICATE_ORG, ConnectionStateException::ORG_UNKNOWN, ConnectionStateException::ORG_CHANGE_FORBIDDEN], true)) {

@@ -127,6 +127,8 @@ final class OrganizationService
             }
 
             $recorded = self::recordedId($connection);
+            // The record of a connection with documents stays, so no other organization can be chosen for them.
+            $forget = !$this->connections->hasDocuments($connectionId);
 
             try {
                 if ($recorded !== '') {
@@ -140,8 +142,8 @@ final class OrganizationService
                 $this->claims->release($connectionId);
             }
 
-            return $this->connections->updateSettings($connection, static function (array $s) use ($recorded) {
-                if ($recorded === '') {
+            return $this->connections->updateSettings($connection, static function (array $s) use ($recorded, $forget) {
+                if ($recorded === '' && $forget) {
                     unset($s['organization'], $s['org_snapshot'], $s[ZohoConnections::ORGANIZATION_DECLARED]);
                 }
 
@@ -150,7 +152,11 @@ final class OrganizationService
         });
     }
 
-    /** Releases the claim and drops the record and snapshot of a choice that was cleared; nothing when one was made since. */
+    /**
+     * Releases the claim and drops the record and snapshot of a choice that was cleared; nothing when one was made since.
+     *
+     * @throws ConnectionStateException ORG_CHANGE_FORBIDDEN when a document was made since the clear was allowed
+     */
     public function releaseChoice(string $connectionId): Connection
     {
         return DB::connection()->transaction(function () use ($connectionId) {
@@ -158,6 +164,10 @@ final class OrganizationService
 
             if ((string) ($connection->config()['organization_id'] ?? '') !== '') {
                 return $connection;
+            }
+
+            if (($recorded = self::recordedId($connection)) !== '' && $this->connections->hasDocuments($connectionId)) {
+                throw self::changeForbidden($recorded);
             }
 
             $this->claims->release($connectionId);
@@ -168,6 +178,11 @@ final class OrganizationService
                 return $s;
             });
         });
+    }
+
+    private static function changeForbidden(string $organizationId): ConnectionStateException
+    {
+        return new ConnectionStateException(ConnectionStateException::ORG_CHANGE_FORBIDDEN, 'The connection has Zoho documents of its organization; create a new connection for another one.', ['organization_id' => $organizationId]);
     }
 
     /** The organization id in the `organization` record, which is what the claim and the snapshot belong to. */
@@ -210,7 +225,7 @@ final class OrganizationService
             $this->claims->claim($connection, (string) ($settings['data_centre'] ?? ''), $organizationId);
 
             if ($current !== '' && $current !== $organizationId && $this->connections->hasDocuments($connection->id())) {
-                throw new ConnectionStateException(ConnectionStateException::ORG_CHANGE_FORBIDDEN, 'The connection has Zoho documents of its organization; create a new connection for another one.', ['organization_id' => $current]);
+                throw self::changeForbidden($current);
             }
 
             $now = $this->clients->clock()->now()->format(DATE_ATOM);

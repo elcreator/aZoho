@@ -206,6 +206,41 @@ it('leaves a draft to the accountant', function (array $package, ?Closure $chang
     'differs from the order' => [[], fn () => DB::table('azoho_documents')->update(['drift_flag' => true])],
 ]);
 
+it('brings a draft up to its order before it is sent and paid', function () {
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    // The payment overtakes the OrderUpdated of this change.
+    $this->shop->orders['813'] = azohoSimpleOrder(['total' => new Money(22300, 'EUR'), 'lines' => [azohoLine(['quantity' => '2', 'lineTotal' => new Money(20000, 'EUR')])]]);
+    $outcome = ($this->pay)(azohoPart(22300, 'all'), ['invoice' => ['trigger' => 'manual']]);
+    [$invoice] = ($this->invoices)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$invoice['total'], $invoice['status']])->toEqual([223.0, 'paid']);
+});
+
+it('keeps a draft that differs from its order when drafts are not updated', function () {
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $this->shop->orders['813'] = azohoSimpleOrder(['total' => new Money(22300, 'EUR'), 'lines' => [azohoLine(['quantity' => '2', 'lineTotal' => new Money(20000, 'EUR')])]]);
+    $outcome = ($this->pay)(azohoPart(22300, 'all'), ['invoice' => ['trigger' => 'manual'], 'policy' => ['update_draft' => false]]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_PAYMENT_ON_DRAFT'])
+        ->and(($this->invoices)()[0]['status'])->toBe('draft');
+});
+
+it('leaves the draft alone when its payment cannot be recorded', function (array $payment, array $package, ?string $unmapped, string $code) {
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $unmapped === null ?: DB::table('afina_mappings')->where('domain', $unmapped)->delete();
+    $outcome = ($this->pay)(azohoCapture(['813'], $payment), $package + ['invoice' => ['trigger' => 'manual']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $code])
+        ->and(($this->invoices)()[0]['status'])->toBe('draft')
+        ->and(($this->payments)())->toBe([]);
+})->with([
+    'mode' => [[], [], MappingDomains::PAYMENT_MODE, 'AZOHO_PAYMENT_MODE_UNMAPPED'],
+    'account' => [[], [], MappingDomains::DEPOSIT_ACCOUNT, 'AZOHO_DEPOSIT_ACCOUNT_UNMAPPED'],
+    'currency' => [['currency' => 'CZK'], [], null, 'AZOHO_PAYMENT_CURRENCY_MISMATCH'],
+    'too much' => [['amount_minor' => 13000], ['payments' => ['on_overpayment' => 'park']], null, 'AZOHO_POLICY_OVERPAYMENT'],
+]);
+
 it('records nothing on an invoice voided or deleted in Zoho', function (Closure $gone) {
     $exporter = azohoInvoices($this->services, $this->shop)['exporter'];
     $exporter->export(azohoSimpleOrder(), $this->connection, 'on_order');

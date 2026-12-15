@@ -91,7 +91,7 @@ final class PaymentExporter
         }
 
         $amount = self::amount($event);
-        $invoices = $this->invoices($connection, $event, $orders, $amount);
+        $invoices = $this->invoices($connection, $event, $fact, $orders, $amount);
         $client = $this->clients->forConnection($connection);
         $ambiguous = [];
 
@@ -148,7 +148,7 @@ final class PaymentExporter
      * @param list<OrderSnapshot> $orders
      * @return list<array{order: OrderSnapshot, reference: ExternalReference, share: string}>
      */
-    private function invoices(Connection $connection, IntegrationEvent $event, array $orders, Money $amount): array
+    private function invoices(Connection $connection, IntegrationEvent $event, string $fact, array $orders, Money $amount): array
     {
         $shares = self::shares($event);
         $rows = [];
@@ -160,9 +160,15 @@ final class PaymentExporter
             $rows[] = ['order' => $order, 'reference' => $reference, 'share' => (new Money($share, $amount->currency))->toDecimalString()];
         }
 
-        foreach ($rows as $row) {
-            if ((bool) Settings::get($connection, $this->package, 'payments.finalize_draft_on_payment', true)) {
-                $this->invoices->openForPayment($row['order'], $connection, $row['reference']);
+        $drafts = !(bool) Settings::get($connection, $this->package, 'payments.finalize_draft_on_payment', true) ? []
+            : array_values(array_filter($rows, fn (array $row) => $this->invoices->opensForPayment($row['order'], $connection, $event)));
+
+        if ($drafts !== []) {
+            // A sent invoice cannot become a draft again, so a payment Zoho would not get must fail before.
+            $this->plan($connection, $event, $fact, $amount, $rows, array_map(static fn (array $row) => $row['reference']->externalId, $drafts));
+
+            foreach ($drafts as $row) {
+                $this->invoices->openForPayment($row['order'], $connection);
             }
         }
 
@@ -170,10 +176,14 @@ final class PaymentExporter
     }
 
     /**
+     * The payment as it goes to Zoho, from the invoices as they are there now.
+     *
      * @param list<array{order: OrderSnapshot, reference: ExternalReference, share: string}> $invoices
-     * @return array<string, mixed>
+     * @param list<string> $drafts ids of drafts about to be marked as sent
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>} what is kept to find it again, and the request
+     * @throws AZohoException when the payment cannot be recorded
      */
-    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices): array
+    private function plan(Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices, array $drafts = []): array
     {
         $total = $amount->toDecimalString();
         $left = $total;
@@ -190,7 +200,9 @@ final class PaymentExporter
                 throw new PolicyException(PolicyException::PAYMENT_ON_VOID, "{$label} is void or deleted.", ['invoice_id' => $id]);
             }
 
-            if ($invoice['status'] === InvoiceDocuments::DRAFT) {
+            $draft = $invoice['status'] === InvoiceDocuments::DRAFT;
+
+            if ($draft && !in_array($id, $drafts, true)) {
                 throw new PolicyException(PolicyException::PAYMENT_ON_DRAFT, "{$label} is a draft.", ['invoice_id' => $id]);
             }
 
@@ -199,7 +211,7 @@ final class PaymentExporter
             }
 
             $customers[$invoice['customer_id']] = true;
-            $part = self::least($row['share'], $invoice['balance'], $left);
+            $part = self::least($row['share'], $draft ? $invoice['total'] : $invoice['balance'], $left);
 
             if (Decimal::cmp($part, '0') > 0) {
                 $applied[] = ['invoice_id' => $id, 'amount_applied' => self::plain($part, $amount->currency)];
@@ -252,6 +264,16 @@ final class PaymentExporter
             'exchange_rate' => $rate === null ? null : (float) $rate,
         ], static fn ($value) => $value !== null);
 
+        return [$sent, $payload];
+    }
+
+    /**
+     * @param list<array{order: OrderSnapshot, reference: ExternalReference, share: string}> $invoices
+     * @return array<string, mixed>
+     */
+    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices): array
+    {
+        [$sent, $payload] = $this->plan($connection, $event, $fact, $amount, $invoices);
         $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);
         $payment = self::state($client->post('/customerpayments', $payload)->json('payment', []));
 

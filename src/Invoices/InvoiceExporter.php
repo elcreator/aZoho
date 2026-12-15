@@ -110,14 +110,35 @@ final class InvoiceExporter
     }
 
     /**
-     * Marks the draft of a paid order as sent, because Zoho takes no payment for a draft. One that differs
+     * Whether the invoice of a paid order is a draft that may be marked as sent, because Zoho takes no payment for
+     * a draft. It follows the order first: the change may not have been delivered yet. One that still differs
      * from its order stays a draft for the accountant.
      */
-    public function openForPayment(OrderSnapshot $order, Connection $connection, ExternalReference $reference): void
+    public function opensForPayment(OrderSnapshot $order, Connection $connection, ?IntegrationEvent $cause = null): bool
     {
+        $reference = $this->reference($order, $connection);
+
+        if ($reference === null || !self::exportable($order) || $this->row($order, $connection, $reference)->status !== InvoiceDocuments::DRAFT) {
+            return false;
+        }
+
+        if (($reference->metadata['order_hash'] ?? null) !== self::hash($order)) {
+            $this->orderChanged($order, $connection, $cause);
+            $reference = $this->reference($order, $connection) ?? $reference;
+        }
+
         $row = $this->row($order, $connection, $reference);
 
-        if ($row->status !== InvoiceDocuments::DRAFT || (bool) $row->drift_flag || !self::exportable($order)) {
+        return $row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag;
+    }
+
+    /** Marks a draft {@see opensForPayment()} agreed to as sent. */
+    public function openForPayment(OrderSnapshot $order, Connection $connection): void
+    {
+        $reference = $this->reference($order, $connection);
+        $row = $reference === null ? null : $this->row($order, $connection, $reference);
+
+        if ($row === null || $row->status !== InvoiceDocuments::DRAFT || (bool) $row->drift_flag) {
             return;
         }
 

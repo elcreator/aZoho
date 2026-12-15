@@ -508,3 +508,20 @@ function azohoEvent(string $type, string $source, string $entity, string $id, ar
     return new \Elcreator\aFina\Events\IntegrationEvent(\Elcreator\aFina\Events\IntegrationEvent::newId(), $type, 1, $source, $entity, $id, null,
         '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z', \Elcreator\aFina\Events\IntegrationEvent::newId(), null, $payload);
 }
+
+/** An order event as aFina's sCommerce adapter publishes it. */
+function azohoOrderEvent(string $type = 'OrderUpdated', string $orderId = '813', array $payload = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return azohoEvent($type, 'scommerce', 'order', $orderId, $payload + ['environment' => 'live']);
+}
+
+/** What an event does to the invoices of a connection, over {@see azohoInvoices()}. */
+function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Delivery\InvoiceDelivery
+{
+    $resolvers = azohoResolvers($services, $package);
+    $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
+    ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($services, $shop, $package);
+
+    return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
+        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter);
+}

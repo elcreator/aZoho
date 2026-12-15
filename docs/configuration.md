@@ -83,7 +83,6 @@ Details: [Zoho API limits](rate-limits.md).
 | `items.product_type_default` | string, `goods` | yes | Type of a created Zoho item. |
 | `items.product_type_by_tax_class` | map, `[]` | yes | Item type per tax class. |
 | `items.income_account_id` | string or null, `null` | yes | Income account of a created item. |
-| `dedupe.custom_field_api_name` | string or null, `null` | no | Not read yet. |
 
 Details: [Contacts and items](contacts-and-items.md).
 
@@ -107,37 +106,46 @@ Details: [Contacts and items](contacts-and-items.md).
 
 Details: [Taxes](taxes.md), [Mappings](mappings.md).
 
+### Invoices
+
+| Key | Type, default | Override | Meaning |
+| --- | --- | --- | --- |
+| `invoice.trigger` | string, `on_payment` | yes | `on_order`, `on_payment` or `manual`, when `azoho.trigger` has no row. |
+| `invoice.mark_sent` | bool, `true` | yes | Mark the created invoice as sent. |
+| `invoice.send_email` | bool, `false` | yes | Let Zoho email the invoice to the customer instead. |
+| `invoice.create_as_draft_only` | bool, `false` | yes | Leave every invoice a draft. |
+| `invoice.numbering` | string, `zoho_auto` | yes | `zoho_auto`, or `evo` for numbers from the shop. |
+| `invoice.number_template` | string, `{reference}` | yes | The number with `evo`. |
+| `invoice.reference_template` | string, `{reference}` | yes | The reference; unique per order. |
+| `invoice.date_source` | string, `order_date` | yes | `order_date`, `payment_date` or `trigger_date`, in the time zone of the organization. |
+| `invoice.payment_terms_days` | int, `14` | yes | Days until the invoice is due. |
+| `invoice.notes` | map, `[]` | yes | Notes by language. |
+| `invoice.terms` | map, `[]` | yes | Terms by language. |
+| `invoice.default_lang` | string, `en` | yes | Language used when the order's has no text. |
+| `invoice.line_description_template` | string, empty | yes | Line description, with `{sku}` and `{title}`. |
+| `invoice.custom_fields` | map, `[]` | yes | Zoho custom field API name to a template. |
+| `shipping.mode` | string, `line` | yes | `line` or `shipping_charge`. |
+| `shipping.line_name` | map, `[]` | yes | Name of the shipping line by language; the delivery method without it. |
+| `rounding.tolerance_per_line` | decimal, `0.01` | yes | Accepted gap per line between the lines and the order total. |
+| `rounding.tolerance_max` | decimal, `0.05` | yes | Accepted gap of the whole invoice. |
+| `rounding.label` | map, `[]` | yes | Name of the rounding adjustment by language. |
+| `cost_mismatch.policy` | string, `fail` | yes | A larger gap: `fail` or `adjustment_line`. |
+| `fx.source` | string, `zoho` | yes | `zoho` or `fixed`. |
+| `fx.fixed_rates` | map, `[]` | yes | Rate by currency with `fixed`. |
+| `policy.update_draft` | bool, `true` | yes | Rewrite a draft when its order changes. |
+| `dedupe.custom_field_api_name` | string or null, `null` | yes | Zoho custom field that receives aZoho's own key of the invoice. |
+
+Details: [Invoices](invoices.md).
+
 ### Not read yet
 
-These options belong to features that are not built: invoices, payments, refunds, polling and webhooks. They have
+These options belong to features that are not built: shipment triggers, payments, refunds, polling and webhooks. They have
 defaults in `config/aZoho.php` and no effect today.
 
 | Key | Default |
 | --- | --- |
-| `invoice.trigger` | `on_payment` |
 | `invoice.shipment_statuses` | `[6]` |
 | `invoice.completion_statuses` | `[8]` |
-| `invoice.mark_sent` | `true` |
-| `invoice.send_email` | `false` |
-| `invoice.create_as_draft_only` | `false` |
-| `invoice.numbering` | `zoho_auto` |
-| `invoice.number_template` | `{reference}` |
-| `invoice.reference_template` | `{reference}` |
-| `invoice.date_source` | `order_date` |
-| `invoice.payment_terms_days` | `14` |
-| `invoice.notes` | `[]` |
-| `invoice.terms` | `[]` |
-| `invoice.default_lang` | `en` |
-| `invoice.line_description_template` | empty |
-| `invoice.custom_fields` | `[]` |
-| `shipping.mode` | `line` |
-| `shipping.line_name` | `[]` |
-| `rounding.tolerance_per_line` | `0.01` |
-| `rounding.tolerance_max` | `0.05` |
-| `rounding.label` | `[]` |
-| `cost_mismatch.policy` | `fail` |
-| `fx.source` | `zoho` |
-| `fx.fixed_rates` | `[]` |
 | `fx.payment_rate_source` | `invoice` |
 | `deposit.mode` | `partial_payment` |
 | `deposit.line_name` | `[]` |
@@ -154,7 +162,6 @@ defaults in `config/aZoho.php` and no effect today.
 | `cancel.draft` | `void` |
 | `cancel.unpaid` | `void` |
 | `cancel.fallback_credit_note` | `false` |
-| `policy.update_draft` | `true` |
 | `poll.interval_minutes` | `15` |
 | `poll.overlap_seconds` | `300` |
 | `poll.max_pages` | `25` |

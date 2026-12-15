@@ -98,7 +98,7 @@ final class ConnectionRouter
             return $this->usable($active[0], $order, 'only');
         }
 
-        throw self::none($order, $exporting === [] ? 'no active Zoho connection with export enabled' : 'several active Zoho connections with export enabled and no azoho.route mapping',
+        throw self::none($order, $exporting === [] ? "no active Zoho connection with export enabled in the {$order->environment} environment" : 'several active Zoho connections with export enabled and no azoho.route mapping',
             ['connections' => array_map(static fn (Connection $c) => $c->accountKey(), $exporting === [] ? $active : $exporting)]);
     }
 

@@ -50,7 +50,8 @@ class ZohoConnectionSource implements ConnectionSource
     /**
      * The source this aFina takes: with aFina's Connect where it picks Zoho's data centre from the redirect back and
      * lets a package check the new grant with the service (K75), and where it lists choices after connect also takes the
-     * organization from the connection form, else this one, with OAuth in aZoho only.
+     * organization from the connection form, and where it shows links also gives those into Zoho Books; else this
+     * one, with OAuth in aZoho only.
      */
     public static function make(ConnectionRepository $connections, callable $clients): self
     {
@@ -58,9 +59,11 @@ class ZohoConnectionSource implements ConnectionSource
             return new self($connections, $clients);
         }
 
-        return self::offersOrganization()
-            ? new ZohoOrganizationConnectionSource($connections, $clients)
-            : new ZohoOAuthConnectionSource($connections, $clients);
+        return match (true) {
+            !self::offersOrganization() => new ZohoOAuthConnectionSource($connections, $clients),
+            interface_exists(\Elcreator\aFina\Connections\LinkingConnectionSource::class) => new ZohoLinkingConnectionSource($connections, $clients),
+            default => new ZohoOrganizationConnectionSource($connections, $clients),
+        };
     }
 
     /** Whether this aFina's form takes the organization: it needs both the field's flag and the interface that lists its choices. */

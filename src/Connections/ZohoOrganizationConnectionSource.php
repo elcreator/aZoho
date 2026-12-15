@@ -29,7 +29,7 @@ use Elcreator\aZoho\Organization\OrganizationService;
  * Made by {@see ZohoConnectionSource::make()} only on an aFina with choices after connect; this file is never loaded
  * on an older one, which lacks its interfaces.
  */
-final class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource implements ChoicesProvidingConnectionSource, ValidatingConnectionSource
+class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource implements ChoicesProvidingConnectionSource, ValidatingConnectionSource
 {
     public const FIELD = 'organization_id';
 

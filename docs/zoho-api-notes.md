@@ -148,7 +148,8 @@ Choices made without a trial organization; check them with one real draft before
 - How soon a new invoice appears in `GET /invoices?reference_number=…`. aZoho looks only after a lost answer, not
   before the retry pause of the delivery.
 - Web app addresses `https://books.zoho.{dc}/app/{organization}#/invoices/{id}` and `#/contacts/{id}`: from use, not from
-  Zoho's documentation; per data centre to verify (Canada: `books.zohocloud.ca`).
+  Zoho's documentation. The contact address is verified in the EU data centre (a real organization, December 2026); the
+  invoice address and the other data centres are to verify (Canada: `books.zohocloud.ca`).
 
 ## Connecting (`src/OAuth`, `src/Organization`)
 

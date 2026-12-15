@@ -10,7 +10,7 @@ use Elcreator\aZoho\OAuth\DataCentre;
 /**
  * Addresses of records in the Zoho Books web app of a connection's data centre, for the manager.
  * Null when the connection has no organization or an unknown data centre. The app's own routes
- * (`/app/{organization}#/…`) are to verify per data centre.
+ * (`/app/{organization}#/…`) are verified for an EU contact only.
  */
 final class ZohoLinks
 {

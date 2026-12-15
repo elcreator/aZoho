@@ -216,3 +216,17 @@ it('lets a listener change the payload by reference, but not who is invoiced', f
         ->and($failed->errorCode)->toBe(ValidationException::PAYLOAD_HOOK)
         ->and($failed->getMessage())->not->toContain('jana');
 });
+
+it('refuses shipping the shop stored only in the other form, whatever its flag says', function (?bool $flag) {
+    $order = azohoSimpleOrder(['shipping' => [], 'totals' => new OrderTotals(shippingNet: ($this->eur)(2300), pricesIncludeTax: $flag)]);
+
+    expect(azohoCatch(fn () => ($this->build)($order, ['prices_include_tax' => true]))->errorCode)->toBe(ValidationException::PRICE_MODE);
+})->with([[null], [true]]);
+
+it('keeps shipping a line when its tax is an exemption the charge field cannot hold', function () {
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_exemption_id' => '555', 'exemption_reason' => 'Exempt'], $this->connection->id());
+    $payload = ($this->build)(azohoSimpleOrder(), ['shipping' => ['mode' => 'shipping_charge']])->payload;
+
+    expect($payload)->not->toHaveKey('shipping_charge')
+        ->and($payload['line_items'][1])->toMatchArray(['rate' => 23.0, 'tax_exemption_id' => '555']);
+});

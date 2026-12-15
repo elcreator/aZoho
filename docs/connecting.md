@@ -83,7 +83,8 @@ is public (Zoho calls it from your browser without a manager session); the state
 aCloudflare installed, aZoho announces the path through `aCloudflare.CollectBypass` so the edge never caches or
 challenges it. A refused state or accounts host fires the string event `azoho.WebhookRejected`
 `{route, reason, ip, at}` for aAnalytics or an edge rule. A state aZoho does not know goes on to aFina's callback
-where aFina has one, which finishes an aFina sign-in or names the outcome on its connection card.
+where aFina has one, which finishes an aFina sign-in or names the outcome on its connection card; that fires no
+`azoho.WebhookRejected`.
 
 ### 2b. Self client (intranet, staging, quick test)
 

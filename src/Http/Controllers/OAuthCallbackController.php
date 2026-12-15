@@ -30,9 +30,10 @@ final class OAuthCallbackController
 
     public function __invoke(Request $request): RedirectResponse|Response
     {
-        $outcome = $this->oauth->callback($request->query->all(), $this->access->currentUserId());
+        $forwards = class_exists(OAuthBounceController::class);
+        $outcome = $this->oauth->callback($request->query->all(), $this->access->currentUserId(), $forwards);
 
-        if ($outcome['error'] === OAuthException::STATE_INVALID && class_exists(OAuthBounceController::class)) {
+        if ($forwards && $outcome['error'] === OAuthException::STATE_INVALID) {
             // Not an aZoho sign-in: perhaps aFina's, sent here by a client still set to this address. aFina's callback
             // finishes it or names the outcome on its connection card.
             return Container::getInstance()->make(OAuthBounceController::class)($request);

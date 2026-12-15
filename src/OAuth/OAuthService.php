@@ -85,16 +85,18 @@ final class OAuthService
 
     /**
      * Handles `GET azoho/oauth/callback`. Never throws: the outcome becomes a redirect to the
-     * module page. A refused state, manager or accounts host also fires `azoho.WebhookRejected`.
+     * module page. A refused state, manager or accounts host also fires `azoho.WebhookRejected`,
+     * except a state aZoho does not know when the caller passes it on.
      *
      * @param array<string, mixed> $query the callback's query parameters
      * @param int $sessionUser the manager of the browser session, 0 for none
+     * @param bool $forwardsUnknown the caller hands a STATE_INVALID outcome to aFina's callback, so it is no rejection
      * @return array{connection_id: ?string, error: ?string} error is an aZoho error code
      */
-    public function callback(array $query, int $sessionUser = 0): array
+    public function callback(array $query, int $sessionUser = 0, bool $forwardsUnknown = false): array
     {
         try {
-            return $this->handleCallback($query, $sessionUser);
+            return $this->handleCallback($query, $sessionUser, $forwardsUnknown);
         } catch (\Throwable $e) {
             // A database or kernel failure: the public route answers with a redirect, never a 500.
             $this->logger->error('azoho.oauth.callback', ['exception' => $e::class]);
@@ -104,11 +106,15 @@ final class OAuthService
     }
 
     /** @return array{connection_id: ?string, error: ?string} */
-    private function handleCallback(array $query, int $sessionUser): array
+    private function handleCallback(array $query, int $sessionUser, bool $forwardsUnknown): array
     {
         try {
             $bound = $this->states->consume(self::param($query, 'state'));
         } catch (OAuthException $e) {
+            if ($forwardsUnknown && $e->errorCode === OAuthException::STATE_INVALID) {
+                return ['connection_id' => null, 'error' => $e->errorCode];
+            }
+
             return $this->rejected(null, $e->errorCode);
         }
 

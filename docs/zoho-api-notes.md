@@ -121,7 +121,8 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Invoice list filters `status`, `reference_number`, `customer_id` | verified | |
 | Invoice list filter `invoice_number`; `status=unpaid` matching sent, partially paid, overdue and viewed | to verify | |
 | Customer payments `POST /customerpayments` with `invoices[invoice_id, amount_applied]` | verified | |
-| Customer payment read, list and their filters; payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`; several rows for one invoice together may not exceed its balance, for payments and credits alike] |
+| Customer payment read and list, with the filters `customer_id` and `reference_number` | verified | Both filters together narrow the list. Zoho's rows have `description` too |
+| Payment refused for draft and void invoices; excess as `unused_amount` | to verify | [Filters `customer_id` and `reference_number`; several rows for one invoice together may not exceed its balance, for payments and credits alike] |
 | Custom payment modes | to verify | Any non-empty string |
 | `DELETE /customerpayments/{id}` | to verify | Restores the invoice balances |
 | Credit notes CRUD, `status/open`, `status/draft`, `status/void` | verified | |
@@ -136,14 +137,15 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Assumption | State | What aZoho does |
 | --- | --- | --- |
 | `reference_number` of a customer payment takes 50 characters | to verify | Uses aFina's payment id for a longer one |
-| The list filters `reference_number` and `customer_id`; rows have `date`, `amount`, `customer_id` | to verify | Compares all of them itself |
+| The list filters `reference_number` and `customer_id`; rows have `date`, `amount`, `customer_id` | verified | Compares all of them itself |
 | `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment |
 
 ## Invoices (`src/Invoices`)
 
 Checked with one real draft (EU, global edition, December 2026): three lines with inclusive 23 % VAT, shipping as a line
 without an item, the total and the tax to the cent, the automatic number, the reference, and a repeated export that
-created nothing. Sending, updating and emailing an invoice, and the points below, are still to check.
+created nothing. Marking an invoice as sent and closing it with a full payment are checked too, also when the answer to
+the payment was lost. Updating and emailing an invoice, and the points below, are still to check.
 
 - Whether `discount` on a line is an amount with `discount_type=item_level` and `is_discount_before_tax=true`, and how
   Zoho rounds it. Until then the total check after the create keeps a wrong invoice a draft.

@@ -3,8 +3,9 @@
 aZoho helps Evolution CMS shop owners keep their Zoho Books accounting in step with their orders by connecting a Zoho Books organization to the [aFina](https://github.com/elcreator/aFina) integration kernel, which exports invoices, customer payments and credit notes from the orders and reads the Zoho status back.
 
 > **Status: early development.** Connecting a Zoho Books organization works (OAuth, organization choice,
-> metadata snapshot), and so do routing, contacts, items, mappings and the invoice export. The export is tested against
-> a fake of Zoho Books, not yet against a real organization. Refunds and reading statuses back follow.
+> metadata snapshot), and so do routing, contacts, items, mappings and the export of invoices and payments. Invoices in
+> euro and their full payments are checked against a real EU organization, the rest only against a fake of Zoho Books.
+> Refunds and reading statuses back follow.
 > Nothing here is ready for production use yet.
 
 ## What it does

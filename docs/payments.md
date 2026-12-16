@@ -48,5 +48,5 @@ It is parked in aFina's Deliveries with the reason:
 A payment is never sent twice: after a timeout or a crash aZoho looks in Zoho for a payment with the same
 reference, customer, day, amount and mark before it sends again, and waits when it cannot tell.
 
-Orders paid before this was installed are not recorded by themselves. To record one, redeliver its `PaymentCaptured`
-delivery in aFina.
+Orders paid before this was installed are not recorded by themselves, and aFina does not repeat a delivery that has
+succeeded. Record those payments in Zoho by hand.

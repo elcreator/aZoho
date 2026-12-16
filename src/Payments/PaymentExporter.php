@@ -1,0 +1,528 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Payments;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\References\ExternalReference;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Delivery\Consumers;
+use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\ConflictException;
+use Elcreator\aZoho\Exceptions\DeferredException;
+use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\MappingException;
+use Elcreator\aZoho\Exceptions\PolicyException;
+use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Http\ZohoHttpClient;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Mappings\Mappings;
+use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\Settings;
+
+/**
+ * One captured payment becomes one Zoho customer payment applied to the invoices of its orders
+ * (§16), so a paid order's invoice closes by itself. Keyed by the payment's `fact_id`: a repeated
+ * event records nothing more, and after a lost answer Zoho is asked before anything is sent again.
+ */
+final class PaymentExporter
+{
+    public const ENTITY = 'zoho.books.payment';
+
+    /** What the last create sent, so a lost answer is looked up by that and not by what the payment would send now. */
+    private const ATTEMPT = 'azoho.payment_attempt';
+
+    private const LOCAL_TYPE = 'payment_fact';
+    private const MAX_REFERENCE = 50;
+
+    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    public function __construct(
+        private readonly InvoiceExporter $invoices,
+        private readonly ZohoClientFactory $clients,
+        private readonly ExternalReferenceRepository $references,
+        private readonly ZohoOperations $operations,
+        private readonly Mappings $mappings,
+        private readonly array $package,
+    ) {
+    }
+
+    public function enabled(Connection $connection): bool
+    {
+        return (bool) Settings::get($connection, $this->package, 'payments.export', true);
+    }
+
+    /** When a payment stops waiting for its invoice (§16.5). */
+    public function deadline(Connection $connection): \DateTimeImmutable
+    {
+        return $this->clients->clock()->now()->modify('+' . max(1, (int) Settings::get($connection, $this->package, 'payments.defer_max_days', 60)) . ' days');
+    }
+
+    /**
+     * @param list<OrderSnapshot> $orders the orders of the payment that have or get an invoice
+     * @param list<OrderSnapshot> $left the others, e.g. cancelled before they were invoiced; their share is not recorded
+     * @return array<string, mixed> what was recorded, for the delivery receipt; no personal data
+     * @throws AZohoException
+     */
+    public function record(Connection $connection, IntegrationEvent $event, array $orders, array $left = []): array
+    {
+        $fact = self::fact($event);
+        $known = $this->references->find($this->query($fact, $connection));
+
+        if ($known !== null) {
+            // The run that recorded it may have ended before it read the invoices again.
+            $this->refresh($connection, array_map(fn (OrderSnapshot $order) => $this->invoices->reference($order, $connection), $orders));
+
+            return self::receipt($known);
+        }
+
+        $captured = self::amount($event);
+        $shares = self::shares($event, $captured);
+        $amount = self::without($captured, $left, $shares);
+        $invoices = $this->invoices($connection, $event, $fact, $orders, $amount, $shares);
+        $client = $this->clients->forConnection($connection);
+        $ambiguous = [];
+
+        try {
+            // The balances are read inside: once the payment is recorded they no longer show what it was applied to.
+            $result = $this->operations->write($connection, 'payment.create', ZohoOperations::key($connection->id(), 'payment.create', 'capture-' . $fact),
+                ['fact' => $fact, 'amount_minor' => $captured->amount_minor, 'currency' => $captured->currency],
+                fn (): array => $this->send($client, $connection, $event, $fact, $amount, $invoices),
+                function () use ($client, $connection, $fact, &$ambiguous): Recovery {
+                    $sent = $this->attempt($fact, $connection);
+
+                    if ($sent === null) {
+                        return Recovery::absent();
+                    }
+
+                    $found = $this->search($client, $connection, $fact, $sent);
+
+                    if ($found === null) {
+                        return Recovery::inconclusive('Zoho returned more payments than one page for the reference.');
+                    }
+
+                    [$found, $unknown] = $found;
+                    $ambiguous = count($found) > 1 || ($found === [] && $unknown !== []) ? array_column([...$found, ...$unknown], 'zoho_id') : [];
+
+                    return match (true) {
+                        $ambiguous === [] && $found === [] => Recovery::absent(),
+                        $ambiguous === [] => Recovery::found($found[0] + ['adopted' => true]),
+                        default => Recovery::inconclusive('Zoho holds payments with the reference that may be this one.'),
+                    };
+                }, OperationClass::FINANCIAL_WRITE);
+        } catch (InDoubtException $e) {
+            if ($ambiguous === []) {
+                throw $e;
+            }
+
+            throw new ConflictException(ConflictException::AMBIGUOUS, 'Zoho holds payments that may be this one.', ['fact_id' => $fact, 'candidates' => $ambiguous]);
+        }
+
+        $sent = $this->attempt($fact, $connection) ?? [];
+        $reference = $this->attach($this->query($fact, $connection), (string) $result['zoho_id'],
+            array_diff_key($sent, ['customer_id' => true]) + ['number' => (string) ($result['number'] ?? ''), 'adopted' => (bool) ($result['adopted'] ?? false)]);
+
+        $this->refresh($connection, array_column($invoices, 'reference'));
+
+        return self::receipt($reference);
+    }
+
+    /** @param list<ExternalReference|null> $invoices */
+    private function refresh(Connection $connection, array $invoices): void
+    {
+        foreach (array_filter($invoices) as $invoice) {
+            $this->invoices->refresh($connection, $invoice->externalId);
+        }
+    }
+
+    /**
+     * The invoice of every order with the part of the payment meant for it; a draft is marked as sent first.
+     *
+     * @param list<OrderSnapshot> $orders
+     * @param array<string, int> $shares
+     * @return list<array{order: OrderSnapshot, reference: ExternalReference, share: string}>
+     */
+    private function invoices(Connection $connection, IntegrationEvent $event, string $fact, array $orders, Money $amount, array $shares): array
+    {
+        $rows = [];
+
+        foreach ($orders as $order) {
+            $reference = $this->invoices->reference($order, $connection)
+                ?? throw new DeferredException(DeferredException::INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId],
+                    Consumers::invoiceSubject($order->source, $order->localId));
+            $rows[] = ['order' => $order, 'reference' => $reference, 'share' => (new Money($shares[self::key($order->source, $order->localId)], $amount->currency))->toDecimalString()];
+        }
+
+        $drafts = !(bool) Settings::get($connection, $this->package, 'payments.finalize_draft_on_payment', true) ? []
+            : array_values(array_filter($rows, fn (array $row) => $this->invoices->opensForPayment($row['order'], $connection, $event)));
+
+        if ($drafts !== []) {
+            // A sent invoice cannot become a draft again, so a payment Zoho would not get must fail before.
+            $this->plan($connection, $event, $fact, $amount, $rows, array_map(static fn (array $row) => $row['reference']->externalId, $drafts));
+
+            foreach ($drafts as $row) {
+                $this->invoices->openForPayment($row['order'], $connection);
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The payment as it goes to Zoho, from the invoices as they are there now.
+     *
+     * @param list<array{order: OrderSnapshot, reference: ExternalReference, share: string}> $invoices
+     * @param list<string> $drafts ids of drafts about to be marked as sent
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>} what is kept to find it again, and the request
+     * @throws AZohoException when the payment cannot be recorded
+     */
+    private function plan(Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices, array $drafts = []): array
+    {
+        $total = $amount->toDecimalString();
+        $left = $total;
+        $applied = [];
+        $customers = [];
+        $rates = [];
+
+        foreach ($invoices as $row) {
+            $id = $row['reference']->externalId;
+            $invoice = $this->invoices->current($connection, $id);
+            $label = "Zoho invoice " . ($invoice['number'] ?? $id) . " of order {$row['order']->localId}";
+
+            if ($invoice === null || $invoice['status'] === InvoiceDocuments::VOID) {
+                throw new PolicyException(PolicyException::PAYMENT_ON_VOID, "{$label} is void or deleted.", ['invoice_id' => $id]);
+            }
+
+            $draft = $invoice['status'] === InvoiceDocuments::DRAFT;
+
+            if ($draft && !in_array($id, $drafts, true)) {
+                throw new PolicyException(PolicyException::PAYMENT_ON_DRAFT, "{$label} is a draft.", ['invoice_id' => $id]);
+            }
+
+            if (strcasecmp($invoice['currency'], $amount->currency) !== 0) {
+                throw new ValidationException(ValidationException::PAYMENT_CURRENCY, "The payment is in {$amount->currency}, {$label} in {$invoice['currency']}.", ['invoice_id' => $id]);
+            }
+
+            $customers[$invoice['customer_id']] = true;
+            $part = self::least($row['share'], $draft ? $invoice['total'] : $invoice['balance'], $left);
+
+            if (Decimal::cmp($part, '0') > 0) {
+                $applied[] = ['invoice_id' => $id, 'amount_applied' => self::plain($part, $amount->currency)];
+                $left = Decimal::sub($left, $part);
+                $rates[] = $invoice['exchange_rate'];
+            }
+        }
+
+        if (count($customers) > 1) {
+            throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The invoices of the payment belong to different Zoho customers.', ['customers' => array_map('strval', array_keys($customers))]);
+        }
+
+        if ($applied === [] || (Decimal::cmp($left, '0') > 0 && Settings::get($connection, $this->package, 'payments.on_overpayment', 'record_excess') === 'park')) {
+            throw new PolicyException(PolicyException::OVERPAYMENT, $applied === [] ? 'Nothing is left to pay on the invoices of the payment.'
+                : 'The payment is larger than what is left to pay on its invoices.', ['excess' => self::plain($left, $amount->currency), 'currency' => $amount->currency]);
+        }
+
+        $base = strtoupper((string) ($connection->config()['organization']['currency_code'] ?? ''));
+        // The rate of the invoice, so the payment leaves no exchange difference of its own.
+        $rate = null;
+
+        if ($amount->currency !== $base && Settings::get($connection, $this->package, 'fx.payment_rate_source', 'invoice') === 'invoice') {
+            if (in_array(null, $rates, true)) {
+                throw new PolicyException(PolicyException::PAYMENT_RATE, 'Zoho does not tell the exchange rate of an invoice of the payment.', ['rates' => $rates]);
+            }
+
+            $rate = $rates[0];
+
+            if (array_filter($rates, static fn (string $other) => Decimal::cmp($other, $rate) !== 0) !== []) {
+                throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The invoices of the payment have different exchange rates.', ['rates' => $rates]);
+            }
+        }
+
+        $method = trim((string) ($event->payload['method_code'] ?? ''));
+        $mode = $this->mapped(MappingDomains::PAYMENT_MODE, $method, $connection)
+            ?? throw new MappingException(MappingException::PAYMENT_MODE, 'No Zoho payment mode is mapped for the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
+        $sent = [
+            'customer_id' => (string) array_key_first($customers),
+            'reference' => self::reference($event, $fact),
+            'date' => $this->date($event, $connection),
+            'amount' => self::plain($total, $amount->currency),
+            'currency' => $amount->currency,
+            'mode' => $mode,
+            'account_id' => $this->account($method, $connection),
+            'invoices' => $applied,
+            'excess' => self::plain($left, $amount->currency),
+        ];
+        $payload = [
+            'customer_id' => $sent['customer_id'],
+            'payment_mode' => $mode,
+            'amount' => (float) $sent['amount'],
+            'date' => $sent['date'],
+            'reference_number' => $sent['reference'],
+            'description' => trim($this->description($event, $connection, array_column($invoices, 'order')) . ' ' . self::mark($fact)),
+            'invoices' => array_map(static fn (array $row) => ['amount_applied' => (float) $row['amount_applied']] + $row, $applied),
+        ] + array_filter([
+            'account_id' => $sent['account_id'],
+            'exchange_rate' => $rate === null ? null : (float) $rate,
+        ], static fn ($value) => $value !== null);
+
+        return [$sent, $payload];
+    }
+
+    /**
+     * @param list<array{order: OrderSnapshot, reference: ExternalReference, share: string}> $invoices
+     * @return array<string, mixed>
+     */
+    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices): array
+    {
+        [$sent, $payload] = $this->plan($connection, $event, $fact, $amount, $invoices);
+        $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);
+        $payment = self::state($client->post('/customerpayments', $payload)->json('payment', []));
+
+        if ($payment['zoho_id'] === '') {
+            throw new InDoubtException('Zoho accepted the payment without returning its id.');
+        }
+
+        return $payment;
+    }
+
+    /**
+     * The payments that can be the one a lost answer left behind (§21.3). Zoho may ignore a filter it
+     * does not take, so everything is compared here too. Two captures may share all of that, so the mark in the
+     * description decides; one without a mark is unknown, unless another payment is bound to it.
+     *
+     * @param array<string, mixed> $sent
+     * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}|null this payment and the unknown
+     *         ones; null when the list is longer than one page
+     */
+    private function search(ZohoHttpClient $client, Connection $connection, string $fact, array $sent): ?array
+    {
+        $response = $client->get('/customerpayments', ['reference_number' => $sent['reference'], 'customer_id' => $sent['customer_id']]);
+
+        if ((bool) $response->json('page_context.has_more_page', false)) {
+            return null;
+        }
+
+        $same = array_values(array_map(self::state(...), array_filter((array) $response->json('customerpayments', []), static fn ($row) => is_array($row)
+            && (string) ($row['reference_number'] ?? '') === $sent['reference']
+            && (string) ($row['customer_id'] ?? '') === $sent['customer_id']
+            && (string) ($row['date'] ?? '') === $sent['date']
+            && Decimal::cmp(Decimal::of($row['amount'] ?? '0'), (string) $sent['amount']) === 0)));
+        $found = $unknown = [];
+
+        foreach ($same as $payment) {
+            $description = trim((string) $client->get('/customerpayments/' . $payment['zoho_id'])->json('payment.description', ''));
+
+            if (str_ends_with($description, self::mark($fact))) {
+                $found[] = $payment;
+            } elseif (preg_match('/#[0-9a-f]{12}\z/', $description) !== 1
+                && $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$payment['zoho_id']], $connection->id(), $connection->environment()) === []) {
+                $unknown[] = $payment;
+            }
+        }
+
+        return [$found, $unknown];
+    }
+
+    /** Ends the description of a Zoho payment, so it is told from another capture with the same reference, day and amount. */
+    private static function mark(string $fact): string
+    {
+        return '#' . substr(hash('sha256', $fact), 0, 12);
+    }
+
+    /** @return array{zoho_id: string, number: string} */
+    private static function state(mixed $payment): array
+    {
+        $payment = is_array($payment) ? $payment : [];
+
+        return ['zoho_id' => (string) ($payment['payment_id'] ?? ''), 'number' => (string) ($payment['payment_number'] ?? '')];
+    }
+
+    /** Where the money was received; null leaves the choice to Zoho, which the owner has to allow. */
+    private function account(string $method, Connection $connection): ?string
+    {
+        $account = $this->mapped(MappingDomains::DEPOSIT_ACCOUNT, $method, $connection);
+
+        if ($account !== null) {
+            return $account;
+        }
+
+        if (!(bool) Settings::get($connection, $this->package, 'payments.allow_default_account', false)) {
+            throw new MappingException(MappingException::DEPOSIT_ACCOUNT, 'No Zoho account is mapped for money received by the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
+        }
+
+        $default = Settings::get($connection, $this->package, 'payments.default_account_id');
+
+        return is_scalar($default) && (string) $default !== '' ? (string) $default : null;
+    }
+
+    private function mapped(string $domain, string $method, Connection $connection): ?string
+    {
+        $value = $this->mappings->resolve($domain, $method === '' ? '*' : $method, $connection);
+
+        return is_scalar($value) && trim((string) $value) !== '' ? trim((string) $value) : null;
+    }
+
+    /** @param list<OrderSnapshot> $orders */
+    private function description(IntegrationEvent $event, Connection $connection, array $orders): string
+    {
+        return trim(strtr((string) Settings::get($connection, $this->package, 'payments.description_template', ''), [
+            '{provider}' => (string) ($event->payload['provider'] ?? ''),
+            '{provider_ref}' => (string) ($event->payload['provider_ref'] ?? ''),
+            '{payment_method}' => (string) ($event->payload['method_code'] ?? ''),
+            '{reference}' => implode(', ', array_map(static fn (OrderSnapshot $o) => trim((string) $o->reference) !== '' ? trim((string) $o->reference) : $o->localId, $orders)),
+            '{order_id}' => implode(', ', array_map(static fn (OrderSnapshot $o) => $o->localId, $orders)),
+        ]));
+    }
+
+    private function date(IntegrationEvent $event, Connection $connection): string
+    {
+        $at = Timestamp::parse((string) ($event->payload['captured_at'] ?? '')) ?? Timestamp::parse($event->occurred_at) ?? $this->clients->clock()->now();
+
+        return \DateTimeImmutable::createFromInterface($at)->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d');
+    }
+
+    /** The provider's own reference, which the accountant finds in its reports, or the payment's identity when it is too long for Zoho. */
+    private static function reference(IntegrationEvent $event, string $fact): string
+    {
+        $reference = trim((string) ($event->payload['provider_ref'] ?? ''));
+
+        return $reference !== '' && strlen($reference) <= self::MAX_REFERENCE ? $reference : substr($fact, 0, self::MAX_REFERENCE);
+    }
+
+    /**
+     * The identity of the payment (§16.1), at most 64 characters as the reference table takes. Without a fact the
+     * event stands for it: a redelivery keeps its id, and two captures may share the provider's reference.
+     */
+    private static function fact(IntegrationEvent $event): string
+    {
+        $fact = trim((string) ($event->payload['fact_id'] ?? ''));
+
+        if ($fact === '') {
+            return hash('sha256', "event\n" . $event->event_id);
+        }
+
+        return strlen($fact) <= 64 ? $fact : hash('sha256', $fact);
+    }
+
+    private static function amount(IntegrationEvent $event): Money
+    {
+        return new Money((int) ($event->payload['amount_minor'] ?? 0), strtoupper((string) ($event->payload['currency'] ?? '')));
+    }
+
+    /**
+     * The payment less the shares of orders that get no invoice.
+     *
+     * @param list<OrderSnapshot> $left
+     * @param array<string, int> $shares
+     */
+    private static function without(Money $amount, array $left, array $shares): Money
+    {
+        foreach ($left as $order) {
+            $share = $shares[self::key($order->source, $order->localId)];
+
+            if ($share >= $amount->amount_minor) {
+                throw new PolicyException(PolicyException::SPLIT_PAYMENT, "All of the payment is for order {$order->localId}, which gets no invoice.");
+            }
+
+            $amount = new Money($amount->amount_minor - $share, $amount->currency);
+        }
+
+        return $amount;
+    }
+
+    /**
+     * What the payment has for each of its orders. An allocation may leave its amount out: the only order gets
+     * all of the payment, but for one of several it cannot be known, as a part may be for no order.
+     *
+     * @return array<string, int> minor units by self::key()
+     */
+    private static function shares(IntegrationEvent $event, Money $amount): array
+    {
+        $shares = [];
+        $unknown = [];
+
+        foreach (array_filter((array) ($event->payload['allocations'] ?? []), is_array(...)) as $allocation) {
+            $id = (string) ($allocation['order_local_id'] ?? '');
+            $key = self::key((string) ($allocation['commerce_source'] ?? ''), $id);
+            $shares[$key] = ($shares[$key] ?? 0) + (int) ($allocation['amount_minor'] ?? 0);
+
+            if (!isset($allocation['amount_minor'])) {
+                $unknown[$key] = $id;
+            }
+        }
+
+        if ($unknown !== [] && count($shares) > 1) {
+            throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment does not say how much of it is for order ' . implode(', ', $unknown) . '.');
+        }
+
+        return $unknown === [] ? $shares : array_fill_keys(array_keys($shares), $amount->amount_minor);
+    }
+
+    private static function key(string $source, string $localId): string
+    {
+        return $source . "\n" . $localId;
+    }
+
+    private static function least(string ...$values): string
+    {
+        return array_reduce($values, static fn (?string $least, string $value) => $least === null || Decimal::cmp($value, $least) < 0 ? $value : $least);
+    }
+
+    private static function plain(string $amount, string $currency): string
+    {
+        return Decimal::round($amount, CurrencyTable::exponent($currency) ?? 2);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function attempt(string $fact, Connection $connection): ?array
+    {
+        return $this->references->find($this->query($fact, $connection, self::ATTEMPT))?->metadata;
+    }
+
+    /** @param array<string, mixed> $metadata */
+    private function attach(ReferenceQuery $query, string $externalId, array $metadata): ExternalReference
+    {
+        try {
+            return $this->references->attach(new ReferenceBinding($query, $externalId, $metadata));
+        } catch (ReferenceException $e) {
+            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => $query->entityType, 'payment_id' => $externalId]);
+        }
+    }
+
+    private function query(string $fact, Connection $connection, string $entity = self::ENTITY): ReferenceQuery
+    {
+        return new ReferenceQuery(ZohoConnections::PROVIDER, $entity, self::LOCAL_TYPE, $fact, $connection->id(), $connection->environment());
+    }
+
+    /** @return array<string, mixed> */
+    private static function receipt(ExternalReference $reference): array
+    {
+        $metadata = $reference->metadata ?? [];
+
+        return [
+            'payment_id' => $reference->externalId,
+            'number' => (string) ($metadata['number'] ?? ''),
+            'amount' => (string) ($metadata['amount'] ?? ''),
+            'currency' => (string) ($metadata['currency'] ?? ''),
+            'mode' => (string) ($metadata['mode'] ?? ''),
+            'excess' => Decimal::cmp((string) ($metadata['excess'] ?? '0'), '0') > 0 ? $metadata['excess'] : null,
+            'adopted' => (bool) ($metadata['adopted'] ?? false),
+        ];
+    }
+}

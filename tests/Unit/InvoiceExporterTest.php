@@ -288,6 +288,45 @@ it('never rewrites a finalized invoice, flags it and takes the flag back', funct
         ->and($this->fake->calls())->toBe([]);
 });
 
+it('does not rewrite a draft whose total was changed in Zoho, until it is the one of the order again', function () {
+    $export = ($this->exporter)();
+    $id = $export->export(azohoSimpleOrder(), $this->connection, InvoiceTrigger::MANUAL)['invoice_id'];
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $zoho = function (float $total) use (&$invoices, $id): void {
+        $invoices[$id] = ['total' => $total, 'balance' => $total] + $invoices[$id];
+    };
+    $changed = fn (string $reference) => azohoSimpleOrder(['reference' => $reference]);
+    $zoho(100.0);
+
+    foreach (['DEMO-813-A', 'DEMO-813-B'] as $reference) {
+        expect($export->orderChanged($changed($reference), $this->connection))->toMatchArray(['status' => 'draft', 'total' => '100.00', 'drift' => '-23.00'])
+            ->and($invoices[$id]['reference_number'])->toBe('DEMO-813')
+            ->and(($this->row)()->drift_note)->toBe('edited_in_zoho');
+    }
+
+    $zoho(123.0);
+
+    expect($export->orderChanged($changed('DEMO-813-B'), $this->connection))->toMatchArray(['status' => 'draft', 'drift' => null])
+        ->and($invoices[$id]['reference_number'])->toBe('DEMO-813-B');
+});
+
+it('looks at an edited draft again on the next export, and sends it once its total is right', function (Closure $meanwhile, array $expected) {
+    $draft = ($this->exporter)(['invoice' => ['create_as_draft_only' => true]]);
+    $id = $draft->export(azohoSimpleOrder(), $this->connection, InvoiceTrigger::ON_PAYMENT)['invoice_id'];
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $invoices[$id] = ['total' => 100.0, 'balance' => 100.0] + $invoices[$id];
+    $export = ($this->exporter)();
+    expect($export->export(azohoSimpleOrder(), $this->connection, InvoiceTrigger::ON_PAYMENT))->toMatchArray(['status' => 'draft', 'drift' => '-23.00']);
+
+    $meanwhile($invoices, $id);
+    expect($export->export(azohoSimpleOrder(), $this->connection, InvoiceTrigger::ON_PAYMENT))->toMatchArray($expected);
+})->with([
+    'corrected' => [function (array &$invoices, string $id) { $invoices[$id] = ['total' => 123.0, 'balance' => 123.0] + $invoices[$id]; }, ['status' => 'sent', 'drift' => null]],
+    'left' => [fn () => null, ['status' => 'draft', 'drift' => '-23.00']],
+    'sent by hand' => [function (array &$invoices, string $id) { $invoices[$id]['status'] = 'sent'; }, ['status' => 'sent', 'drift' => '-23.00']],
+    'deleted' => [function (array &$invoices, string $id) { unset($invoices[$id]); }, ['status' => 'deleted_remote']],
+]);
+
 it('does not rewrite a draft the accountant sent or deleted in Zoho meanwhile', function (string $action, string $status) {
     $id = ($this->export)([], InvoiceTrigger::MANUAL)['invoice_id'];
     $action === 'send' ? $this->services['clients']->forConnection($this->connection)->post("/invoices/{$id}/status/sent") : ($this->remove)($id);

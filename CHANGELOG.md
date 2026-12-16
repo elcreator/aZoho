@@ -11,6 +11,12 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Added
 
+- **Payment export.** A captured payment becomes one Zoho customer payment applied to the invoice of its order, so a paid
+  order's invoice closes by itself; partial payments, several orders of one customer, excess as credit and foreign currencies
+  at the invoice's rate are covered. A payment that comes before its invoice waits for it, and a lost answer is looked up in
+  Zoho before anything is sent again. **Before updating**, map `payment_mode` and `azoho.deposit_account` for your payment
+  methods (or `*`): payments without them are parked until you do. Set `payments.export` to `false` if payments get into
+  Zoho another way, such as bank feeds. `payments.defer_interval_minutes` is gone; aFina decides when to look again.
 - **Export orders as invoices** (`export_enabled`) on aFina's connection form and in `afina:connection:update`. It could
   only be set in the config before.
 - Invoice export: an order becomes one Zoho invoice on payment, on order or with `azoho:invoice:export {order}`

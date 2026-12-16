@@ -28,6 +28,8 @@ final class ValidationException extends AZohoException
     /** `invoice.reference_template` or `invoice.number_template` gives an empty text for the order. */
     public const REFERENCE_MISSING = 'azoho.invoice.reference_missing';
 
+    /** The captured money is in another currency than the invoice; aZoho never converts it (§16.2). */
+    public const PAYMENT_CURRENCY = 'azoho.payment.currency_mismatch';
     /** A listener of `aZoho.InvoicePayload` failed or changed a field it must not. */
     public const PAYLOAD_HOOK = 'azoho.invoice.payload_hook';
 

@@ -72,10 +72,11 @@ when:
 
 ## When the order changes
 
-- A **draft** is rewritten from the order (`policy.update_draft`); its number and date stay.
+- A **draft** is rewritten from the order (`policy.update_draft`); its number and date stay. One whose total you
+  changed in Zoho is left as it is and flagged, until its total is the one of the order again.
 - An invoice that is **sent or paid** is never rewritten, only flagged as `order_changed`. Correct it in Zoho. The flag
   goes away if the order returns to what was invoiced.
-- Payment and delivery changes do not touch the invoice.
+- Payment and delivery changes do not touch the invoice; captured money is [recorded on it](payments.md).
 
 ## No second invoice
 

@@ -422,6 +422,8 @@ function azohoInvoiceMappings(Connection $connection): void
     }
 
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000111'], $connection->id());
+    azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::PAYMENT_MODE, '*', 'others', $connection->id());
+    azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::DEPOSIT_ACCOUNT, '*', '9000000000901', $connection->id());
 }
 
 /** An order of one 100.00 line with 23.00 shipping, gross, that adds up. */
@@ -480,14 +482,14 @@ function azohoShop(array $orders): \Elcreator\aFina\Commerce\OrderProviderInterf
  *
  * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, orders: \Elcreator\aZoho\Orders\OrderSource}
  */
-function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null): array
+function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onCreated = null): array
 {
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
     $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
     $orders = new \Elcreator\aZoho\Orders\OrderSource($shop);
     $documents = new \Elcreator\aZoho\Invoices\InvoiceDocuments($publisher, new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']);
     $exporter = new \Elcreator\aZoho\Invoices\InvoiceExporter(azohoInvoiceBuilder($services, $package, $events), $documents, $services['clients'],
-        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config);
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, $onCreated);
 
     return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders];
 }
@@ -499,6 +501,11 @@ function azohoCapture(array $orderIds = ['813'], array $payload = []): \Elcreato
         'environment' => 'live',
         'method_code' => 'stripe',
         'captured_at' => '2026-12-09T23:30:00.000Z',
+        'fact_id' => 'f0c1d2e3-0000-4000-8000-000000000001',
+        'provider' => 'stripe',
+        'provider_ref' => 'ch_demo_1',
+        'amount_minor' => 12300 * max(1, count($orderIds)),
+        'currency' => 'EUR',
         'allocations' => array_map(static fn (string $id) => ['commerce_source' => 'scommerce', 'order_local_id' => $id, 'amount_minor' => 12300], $orderIds),
     ]);
 }
@@ -522,6 +529,9 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
     ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($services, $shop, $package, $events);
 
+    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
+        new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $resolvers['mappings'], $config);
+
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
-        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter);
+        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments);
 }

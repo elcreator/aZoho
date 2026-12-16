@@ -131,6 +131,14 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | Invoice statuses `overdue`, `viewed` | verified | Never produced by the fake |
 | Retainer invoices, webhooks, `customerpayments/{id}/refunds` | — | Not in the Gate A fake |
 
+## Payments (`src/Payments`)
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| `reference_number` of a customer payment takes 50 characters | to verify | Uses aFina's payment id for a longer one |
+| The list filters `reference_number` and `customer_id`; rows have `date`, `amount`, `customer_id` | to verify | Compares all of them itself |
+| `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment |
+
 ## Invoices (`src/Invoices`)
 
 Checked with one real draft (EU, global edition, December 2026): three lines with inclusive 23 % VAT, shipping as a line

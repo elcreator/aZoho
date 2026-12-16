@@ -45,7 +45,10 @@ final class InvoiceExporter
     /** A reference kept before the create: what was sent, so a lost answer is looked up by that and not by the order as it is later. */
     private const ATTEMPT = 'azoho.invoice_attempt';
 
-    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    /**
+     * @param array<string, mixed> $package `cms.settings.aZoho`
+     * @param (\Closure(OrderSnapshot): void)|null $onCreated runs whenever an export left the order with its invoice
+     */
     public function __construct(
         private readonly InvoiceBuilder $builder,
         private readonly InvoiceDocuments $documents,
@@ -54,6 +57,7 @@ final class InvoiceExporter
         private readonly ZohoOperations $operations,
         private readonly OrderSource $orders,
         private readonly array $package,
+        private readonly ?\Closure $onCreated = null,
     ) {
     }
 
@@ -65,6 +69,93 @@ final class InvoiceExporter
     public function reference(OrderSnapshot $order, Connection $connection): ?ExternalReference
     {
         return $this->references->find($this->query($order, $connection));
+    }
+
+    /** @return array<string, mixed>|null the receipt of the order's invoice as last stored; null when it has none */
+    public function describe(OrderSnapshot $order, Connection $connection): ?array
+    {
+        $reference = $this->reference($order, $connection);
+
+        return $reference === null ? null : $this->receipt($reference, $this->row($order, $connection, $reference));
+    }
+
+    /**
+     * The invoice as Zoho has it now; null when it was deleted.
+     *
+     * @return array{zoho_id: string, number: string, status: string, total: string, balance: string, date: string, exchange_rate: ?string, currency: string, customer_id: string}|null
+     */
+    public function current(Connection $connection, string $invoiceId): ?array
+    {
+        $invoice = $this->raw($connection, $invoiceId);
+
+        return $invoice === null ? null : self::state($invoice) + ['currency' => strtoupper((string) ($invoice['currency_code'] ?? '')), 'customer_id' => (string) ($invoice['customer_id'] ?? '')];
+    }
+
+    /**
+     * Stores the status and balance after a payment.
+     *
+     * @throws AZohoException when Zoho does not answer; the delivery runs again then, as nothing else would read it
+     */
+    public function refresh(Connection $connection, string $invoiceId): void
+    {
+        $row = $this->documents->find($connection, $invoiceId);
+
+        if ($row === null) {
+            return;
+        }
+
+        $current = $this->read($connection, $invoiceId);
+        $current === null ? $this->documents->status($row, InvoiceDocuments::DELETED) : $this->documents->status($row, $current['status'], $current['balance']);
+    }
+
+    /**
+     * Whether the invoice of a paid order is a draft that may be marked as sent, because Zoho takes no payment for
+     * a draft. It follows the order first: the change may not have been delivered yet. One that still differs
+     * from its order, or whose total was changed in Zoho, stays a draft for the accountant.
+     */
+    public function opensForPayment(OrderSnapshot $order, Connection $connection, ?IntegrationEvent $cause = null): bool
+    {
+        $reference = $this->reference($order, $connection);
+
+        if ($reference === null || !self::exportable($order) || ($row = $this->row($order, $connection, $reference))->status !== InvoiceDocuments::DRAFT) {
+            return false;
+        }
+
+        // As Zoho has it now, before any invoice of the payment is marked as sent.
+        $current = $this->read($connection, $reference->externalId);
+
+        if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
+            $this->documents->register($connection, $order, $reference, $this->noLongerDraft($order, $connection, $reference, $row, $current));
+
+            return false;
+        }
+
+        if ($this->keepEdited($order, $connection, $reference, $row, $current)) {
+            return false;
+        }
+
+        if (($reference->metadata['order_hash'] ?? null) !== self::hash($order)) {
+            $this->orderChanged($order, $connection, $cause);
+            $reference = $this->reference($order, $connection) ?? $reference;
+        }
+
+        $row = $this->row($order, $connection, $reference);
+
+        return $row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag;
+    }
+
+    /** Marks a draft {@see opensForPayment()} agreed to as sent. */
+    public function openForPayment(OrderSnapshot $order, Connection $connection): void
+    {
+        $reference = $this->reference($order, $connection);
+        $row = $reference === null ? null : $this->row($order, $connection, $reference);
+
+        if ($row === null || $row->status !== InvoiceDocuments::DRAFT || (bool) $row->drift_flag) {
+            return;
+        }
+
+        $this->finalize($order, $connection, $reference, $row, true);
+        $this->documents->register($connection, $order, $reference, $this->documents->find($connection, $reference->externalId));
     }
 
     /**
@@ -126,6 +217,10 @@ final class InvoiceExporter
             $current = $this->read($connection, $reference->externalId);
 
             if ($current !== null && $current['status'] === InvoiceDocuments::DRAFT) {
+                if ($this->keepEdited($order, $connection, $reference, $row, $current)) {
+                    return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
+                }
+
                 $revised = $this->revise($order, $connection, $reference);
 
                 if ($revised !== null) {
@@ -144,6 +239,52 @@ final class InvoiceExporter
         $this->documents->outdated($row, $total);
 
         return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
+    }
+
+    /**
+     * Stores what became in Zoho of an invoice last seen as a draft.
+     *
+     * @param array<string, mixed>|null $current null when it was deleted
+     */
+    private function noLongerDraft(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, ?array $current): object
+    {
+        if ($current !== null) {
+            return $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
+        }
+
+        $this->documents->status($row, InvoiceDocuments::DELETED);
+
+        return $this->documents->find($connection, $reference->externalId);
+    }
+
+    /**
+     * Whether the total of a draft was changed in Zoho since aZoho last saw it. Such a draft is flagged and left
+     * to the accountant until its total is the one of the order.
+     *
+     * @param array<string, mixed> $current the draft as Zoho has it now
+     */
+    private function keepEdited(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, array $current): bool
+    {
+        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $tolerance = $this->tolerance($order, $connection);
+        $differs = static fn (string $other): bool => Decimal::cmp(Decimal::abs(Decimal::sub($current['total'], $other)), $tolerance) > 0;
+
+        $edited = $row->drift_note === InvoiceDocuments::EDITED;
+
+        if (!$differs($total)) {
+            // Corrected since: takes the flag back.
+            $edited && $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, $total, $tolerance);
+
+            return false;
+        }
+
+        if (!$edited && !$differs(Decimal::of((string) $row->total))) {
+            return false;
+        }
+
+        $this->documents->edited($row, $current, $total);
+
+        return true;
     }
 
     /** Creates the invoice, or finds the one an interrupted run created, and keeps its reference. */
@@ -351,6 +492,18 @@ final class InvoiceExporter
     {
         $row = $this->row($order, $connection, $reference);
 
+        if ($row->status === InvoiceDocuments::DRAFT && $row->drift_note === InvoiceDocuments::EDITED) {
+            // The accountant may have corrected, sent or deleted it since.
+            $current = $this->read($connection, $reference->externalId);
+
+            if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
+                $row = $this->noLongerDraft($order, $connection, $reference, $row, $current);
+            } else {
+                $this->keepEdited($order, $connection, $reference, $row, $current);
+                $row = $this->documents->find($connection, $reference->externalId);
+            }
+        }
+
         if ($row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag && self::exportable($order) && ($reference->metadata['trigger'] ?? null) !== InvoiceTrigger::MANUAL
             && !(bool) $this->setting($connection, 'invoice.create_as_draft_only', false)) {
             $this->finalize($order, $connection, $reference, $row);
@@ -360,16 +513,21 @@ final class InvoiceExporter
         $this->documents->register($connection, $order, $reference, $row);
         $this->documents->announce($connection, $order, $reference, $row, $cause);
 
+        // On every run, so one that ended right before this is made up for.
+        if ($this->onCreated !== null) {
+            ($this->onCreated)($order);
+        }
+
         return $this->receipt($reference, $row);
     }
 
     /** Sends the invoice by email, or marks it as sent (§14.9); either finalizes it. */
-    private function finalize(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row): void
+    private function finalize(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, bool $always = false): void
     {
         $email = trim((string) $order->customer?->email);
         $mail = (bool) $this->setting($connection, 'invoice.send_email', false) && $email !== '';
 
-        if (!$mail && !(bool) $this->setting($connection, 'invoice.mark_sent', true)) {
+        if (!$mail && !$always && !(bool) $this->setting($connection, 'invoice.mark_sent', true)) {
             return;
         }
 
@@ -382,8 +540,13 @@ final class InvoiceExporter
             return;
         }
 
-        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
         $open = $current['status'] === InvoiceDocuments::DRAFT;
+
+        if ($open && $this->keepEdited($order, $connection, $reference, $row, $current)) {
+            return;
+        }
+
+        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
 
         if ($open && (bool) $row->drift_flag) {
             return;
@@ -430,8 +593,16 @@ final class InvoiceExporter
     /** @return array<string, mixed>|null null when Zoho no longer has the invoice */
     private function read(Connection $connection, string $invoiceId): ?array
     {
+        $invoice = $this->raw($connection, $invoiceId);
+
+        return $invoice === null ? null : self::state($invoice);
+    }
+
+    /** @return array<string, mixed>|null Zoho's own answer; null when it no longer has the invoice */
+    private function raw(Connection $connection, string $invoiceId): ?array
+    {
         try {
-            return self::state($this->clients->forConnection($connection)->get('/invoices/' . rawurlencode($invoiceId))->json('invoice', []));
+            return (array) $this->clients->forConnection($connection)->get('/invoices/' . rawurlencode($invoiceId))->json('invoice', []);
         } catch (AZohoException $e) {
             if (($e->context['http_status'] ?? null) === 404) {
                 return null;

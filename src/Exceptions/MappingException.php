@@ -10,6 +10,8 @@ namespace Elcreator\aZoho\Exceptions;
  */
 class MappingException extends AZohoException
 {
+    public const PAYMENT_MODE = 'azoho.payment_mode.unmapped';
+    public const DEPOSIT_ACCOUNT = 'azoho.deposit_account.unmapped';
     public const CURRENCY = 'azoho.currency.unmapped';
     public const COUNTRY = 'azoho.country.unmapped';
     public const ITEM = 'azoho.item.unmapped';

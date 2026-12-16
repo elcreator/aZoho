@@ -125,7 +125,7 @@ final class InvoiceExporter
         $current = $this->read($connection, $reference->externalId);
 
         if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
-            $this->documents->status($row, $current['status'] ?? InvoiceDocuments::DELETED, $current['balance'] ?? null);
+            $this->documents->register($connection, $order, $reference, $this->noLongerDraft($order, $connection, $reference, $row, $current));
 
             return false;
         }
@@ -239,6 +239,22 @@ final class InvoiceExporter
         $this->documents->outdated($row, $total);
 
         return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
+    }
+
+    /**
+     * Stores what became in Zoho of an invoice last seen as a draft.
+     *
+     * @param array<string, mixed>|null $current null when it was deleted
+     */
+    private function noLongerDraft(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, ?array $current): object
+    {
+        if ($current !== null) {
+            return $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
+        }
+
+        $this->documents->status($row, InvoiceDocuments::DELETED);
+
+        return $this->documents->find($connection, $reference->externalId);
     }
 
     /**
@@ -481,12 +497,11 @@ final class InvoiceExporter
             $current = $this->read($connection, $reference->externalId);
 
             if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
-                $this->documents->status($row, $current['status'] ?? InvoiceDocuments::DELETED, $current['balance'] ?? null);
+                $row = $this->noLongerDraft($order, $connection, $reference, $row, $current);
             } else {
                 $this->keepEdited($order, $connection, $reference, $row, $current);
+                $row = $this->documents->find($connection, $reference->externalId);
             }
-
-            $row = $this->documents->find($connection, $reference->externalId);
         }
 
         if ($row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag && self::exportable($order) && ($reference->metadata['trigger'] ?? null) !== InvoiceTrigger::MANUAL

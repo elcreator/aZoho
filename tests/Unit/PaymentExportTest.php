@@ -294,6 +294,20 @@ it('sends none of the drafts of a payment when one of them was edited in Zoho to
         ->and(($this->payments)())->toBe([]);
 });
 
+it('shows an invoice the accountant edited and sent before its payment as issued in aFina', function () {
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $id = array_key_first($invoices);
+    $invoices[$id] = ['status' => 'sent', 'total' => 120.0, 'balance' => 120.0] + $invoices[$id];
+    $outcome = ($this->pay)(azohoPart(12000, 'all'), ['invoice' => ['trigger' => 'manual']]);
+    $document = DB::table('afina_documents')->first();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($invoices[$id]['status'])->toBe('paid')
+        ->and($document->lifecycle)->toBe('issued')
+        ->and((float) DB::table('azoho_documents')->value('total'))->toBe(120.0);
+});
+
 it('goes on with a draft edited in Zoho once its total is the one of the order again', function () {
     azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
     $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];

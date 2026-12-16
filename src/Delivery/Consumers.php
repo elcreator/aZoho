@@ -62,7 +62,10 @@ final class Consumers
     /** The subject a payment waits for that came before the invoice of its order. */
     public static function invoiceSubject(string $source, string $orderId): array
     {
-        return ['source' => 'azoho', 'entity_type' => 'azoho_order_invoice', 'entity_id' => $source . '-' . $orderId];
+        $id = $source . '-' . $orderId;
+
+        // aFina takes ids up to 191 characters, and an order id alone may have as many.
+        return ['source' => 'azoho', 'entity_type' => 'azoho_order_invoice', 'entity_id' => strlen($id) <= 191 ? $id : hash('sha256', $id)];
     }
 
     /** A saved aZoho mapping makes the deliveries parked on one run again at once. */

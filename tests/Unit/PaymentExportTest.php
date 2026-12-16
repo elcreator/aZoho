@@ -246,6 +246,14 @@ it('never waits for an invoice its own run exported, which would wake it at once
     'another order has no invoice' => [['813', '814'], null, ['scommerce-814']],
 ]);
 
+it('waits for the invoice of an order with the longest id aFina takes', function () {
+    [$one, $two] = array_map(fn (string $end) => Consumers::invoiceSubject('scommerce', str_repeat('9', 190) . $end), ['1', '2']);
+
+    expect(Elcreator\aFina\Delivery\Subject::of($one)->toArray())->toBe($one)
+        ->and($one)->not->toBe($two)
+        ->and(Consumers::invoiceSubject('scommerce', '813')['entity_id'])->toBe('scommerce-813');
+});
+
 it('tells on every export that the order has its invoice, so a waiting payment goes on even after a crash', function () {
     $orders = [];
     $exporter = azohoInvoices($this->services, $this->shop, onCreated: function ($order) use (&$orders) { $orders[] = $order->localId; })['exporter'];

@@ -56,6 +56,9 @@ final class InvoiceDocuments
     /** `drift_note` of an order changed after its invoice could not follow any more. */
     public const ORDER_CHANGED = 'order_changed';
 
+    /** `drift_note` of a draft whose total was changed in Zoho: it is the accountant's, and aZoho no longer rewrites it. */
+    public const EDITED = 'edited_in_zoho';
+
     private const EMITTED_CREATED = 1;
 
     public function __construct(
@@ -123,6 +126,26 @@ final class InvoiceDocuments
             'drift_flag' => true,
             'drift_note' => self::ORDER_CHANGED,
             'updated_at' => Carbon::instance($this->clock->now()),
+        ]);
+    }
+
+    /**
+     * Keeps a draft as the accountant changed it.
+     *
+     * @param array{total: string, balance: string} $invoice as Zoho has it now
+     */
+    public function edited(object $row, array $invoice, string $orderTotal): void
+    {
+        $now = Carbon::instance($this->clock->now());
+        DB::table(self::TABLE)->where('id', $row->id)->update([
+            'total' => $invoice['total'],
+            'balance' => $invoice['balance'],
+            'local_total' => $orderTotal,
+            'drift_amount' => Decimal::sub($invoice['total'], $orderTotal),
+            'drift_flag' => true,
+            'drift_note' => self::EDITED,
+            'last_seen_at' => $now,
+            'updated_at' => $now,
         ]);
     }
 

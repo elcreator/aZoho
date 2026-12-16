@@ -403,13 +403,16 @@ final class PaymentExporter
         return $reference !== '' && strlen($reference) <= self::MAX_REFERENCE ? $reference : substr($fact, 0, self::MAX_REFERENCE);
     }
 
-    /** The identity of the payment (§16.1), at most 64 characters as the reference table takes. */
+    /**
+     * The identity of the payment (§16.1), at most 64 characters as the reference table takes. Without a fact the
+     * event stands for it: a redelivery keeps its id, and two captures may share the provider's reference.
+     */
     private static function fact(IntegrationEvent $event): string
     {
         $fact = trim((string) ($event->payload['fact_id'] ?? ''));
 
         if ($fact === '') {
-            return hash('sha256', ($event->payload['provider'] ?? '') . "\n" . ($event->payload['provider_ref'] ?? ''));
+            return hash('sha256', "event\n" . $event->event_id);
         }
 
         return strlen($fact) <= 64 ? $fact : hash('sha256', $fact);

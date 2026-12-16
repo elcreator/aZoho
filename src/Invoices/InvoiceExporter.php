@@ -117,7 +117,20 @@ final class InvoiceExporter
     {
         $reference = $this->reference($order, $connection);
 
-        if ($reference === null || !self::exportable($order) || $this->row($order, $connection, $reference)->status !== InvoiceDocuments::DRAFT) {
+        if ($reference === null || !self::exportable($order) || ($row = $this->row($order, $connection, $reference))->status !== InvoiceDocuments::DRAFT) {
+            return false;
+        }
+
+        // As Zoho has it now, before any invoice of the payment is marked as sent.
+        $current = $this->read($connection, $reference->externalId);
+
+        if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
+            $this->documents->status($row, $current['status'] ?? InvoiceDocuments::DELETED, $current['balance'] ?? null);
+
+            return false;
+        }
+
+        if ($this->keepEdited($order, $connection, $row, $current)) {
             return false;
         }
 
@@ -127,21 +140,6 @@ final class InvoiceExporter
         }
 
         $row = $this->row($order, $connection, $reference);
-
-        if ($row->status !== InvoiceDocuments::DRAFT || (bool) $row->drift_flag) {
-            return false;
-        }
-
-        // As Zoho has it now, before any invoice of the payment is marked as sent.
-        $current = $this->read($connection, $reference->externalId);
-
-        if ($current === null) {
-            $this->documents->status($row, InvoiceDocuments::DELETED);
-
-            return false;
-        }
-
-        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
 
         return $row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag;
     }
@@ -219,6 +217,10 @@ final class InvoiceExporter
             $current = $this->read($connection, $reference->externalId);
 
             if ($current !== null && $current['status'] === InvoiceDocuments::DRAFT) {
+                if ($this->keepEdited($order, $connection, $row, $current)) {
+                    return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
+                }
+
                 $revised = $this->revise($order, $connection, $reference);
 
                 if ($revised !== null) {
@@ -237,6 +239,27 @@ final class InvoiceExporter
         $this->documents->outdated($row, $total);
 
         return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
+    }
+
+    /**
+     * Whether the total of a draft was changed in Zoho since aZoho last saw it. Such a draft is flagged and left
+     * to the accountant until its total is the one of the order.
+     *
+     * @param array{total: string, balance: string} $current the draft as Zoho has it now
+     */
+    private function keepEdited(OrderSnapshot $order, Connection $connection, object $row, array $current): bool
+    {
+        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $tolerance = $this->tolerance($order, $connection);
+        $differs = static fn (string $other): bool => Decimal::cmp(Decimal::abs(Decimal::sub($current['total'], $other)), $tolerance) > 0;
+
+        if (!$differs($total) || ($row->drift_note !== InvoiceDocuments::EDITED && !$differs(Decimal::of((string) $row->total)))) {
+            return false;
+        }
+
+        $this->documents->edited($row, $current, $total);
+
+        return true;
     }
 
     /** Creates the invoice, or finds the one an interrupted run created, and keeps its reference. */
@@ -480,8 +503,13 @@ final class InvoiceExporter
             return;
         }
 
-        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
         $open = $current['status'] === InvoiceDocuments::DRAFT;
+
+        if ($open && $this->keepEdited($order, $connection, $row, $current)) {
+            return;
+        }
+
+        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
 
         if ($open && (bool) $row->drift_flag) {
             return;

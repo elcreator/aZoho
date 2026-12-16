@@ -278,6 +278,21 @@ it('sends none of the drafts of a payment when one of them was edited in Zoho to
         ->and(($this->payments)())->toBe([]);
 });
 
+it('keeps what the accountant changed in a draft whose order changed too', function () {
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $id = array_key_first($invoices);
+    $invoices[$id] = ['total' => 100.0, 'balance' => 100.0] + $invoices[$id];
+    $this->shop->orders['813'] = azohoSimpleOrder(['total' => new Money(22300, 'EUR'), 'lines' => [azohoLine(['quantity' => '2', 'lineTotal' => new Money(20000, 'EUR')])]]);
+
+    foreach (range(1, 2) as $_) {
+        $outcome = ($this->pay)(azohoPart(22300, 'all'), ['invoice' => ['trigger' => 'manual']]);
+
+        expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_PAYMENT_ON_DRAFT'])
+            ->and([$invoices[$id]['total'], $invoices[$id]['status']])->toBe([100.0, 'draft']);
+    }
+});
+
 it('keeps a draft that differs from its order when drafts are not updated', function () {
     azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
     $this->shop->orders['813'] = azohoSimpleOrder(['total' => new Money(22300, 'EUR'), 'lines' => [azohoLine(['quantity' => '2', 'lineTotal' => new Money(20000, 'EUR')])]]);
@@ -425,6 +440,18 @@ it('records no payment when that is off, and none of a cancelled order', functio
     expect($outcome->receipt['status'])->toBe('sent')
         ->and($outcome->receipt)->not->toHaveKey('payment')
         ->and(($this->payments)())->toBe([]);
+});
+
+it('records every capture that has no identity of its own, each once', function () {
+    $half = fn () => azohoPart(6150, 'x', ['fact_id' => null, 'provider_ref' => 'ch_same']);
+    [$first, $second] = [$half(), $half()];
+
+    foreach ([$first, $second, $first, $second] as $event) {
+        expect(($this->pay)($event)->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+    }
+
+    expect(($this->payments)())->toHaveCount(2)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
 });
 
 it('uses the identity of the payment when the reference of the provider is too long or missing', function (string $reference) {

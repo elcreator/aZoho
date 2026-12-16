@@ -476,6 +476,19 @@ final class InvoiceExporter
     {
         $row = $this->row($order, $connection, $reference);
 
+        if ($row->status === InvoiceDocuments::DRAFT && $row->drift_note === InvoiceDocuments::EDITED) {
+            // The accountant may have corrected, sent or deleted it since.
+            $current = $this->read($connection, $reference->externalId);
+
+            if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
+                $this->documents->status($row, $current['status'] ?? InvoiceDocuments::DELETED, $current['balance'] ?? null);
+            } else {
+                $this->keepEdited($order, $connection, $reference, $row, $current);
+            }
+
+            $row = $this->documents->find($connection, $reference->externalId);
+        }
+
         if ($row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag && self::exportable($order) && ($reference->metadata['trigger'] ?? null) !== InvoiceTrigger::MANUAL
             && !(bool) $this->setting($connection, 'invoice.create_as_draft_only', false)) {
             $this->finalize($order, $connection, $reference, $row);

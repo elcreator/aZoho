@@ -264,6 +264,20 @@ it('brings a draft up to its order before it is sent and paid', function () {
         ->and([$invoice['total'], $invoice['status']])->toEqual([223.0, 'paid']);
 });
 
+it('sends none of the drafts of a payment when one of them was edited in Zoho to another total', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
+    $exporter = azohoInvoices($this->services, $this->shop)['exporter'];
+    array_map(fn ($order) => $exporter->export($order, $this->connection, 'manual'), $this->shop->orders);
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $edited = array_key_last($invoices);
+    $invoices[$edited] = ['total' => 100.0, 'balance' => 100.0] + $invoices[$edited];
+    $outcome = ($this->pay)(azohoCapture(['813', '814']), ['invoice' => ['trigger' => 'manual']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_PAYMENT_ON_DRAFT'])
+        ->and(array_column(($this->invoices)(), 'status'))->toBe(['draft', 'draft'])
+        ->and(($this->payments)())->toBe([]);
+});
+
 it('keeps a draft that differs from its order when drafts are not updated', function () {
     azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
     $this->shop->orders['813'] = azohoSimpleOrder(['total' => new Money(22300, 'EUR'), 'lines' => [azohoLine(['quantity' => '2', 'lineTotal' => new Money(20000, 'EUR')])]]);

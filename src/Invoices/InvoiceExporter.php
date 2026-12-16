@@ -111,7 +111,7 @@ final class InvoiceExporter
     /**
      * Whether the invoice of a paid order is a draft that may be marked as sent, because Zoho takes no payment for
      * a draft. It follows the order first: the change may not have been delivered yet. One that still differs
-     * from its order stays a draft for the accountant.
+     * from its order, or whose total was changed in Zoho, stays a draft for the accountant.
      */
     public function opensForPayment(OrderSnapshot $order, Connection $connection, ?IntegrationEvent $cause = null): bool
     {
@@ -127,6 +127,21 @@ final class InvoiceExporter
         }
 
         $row = $this->row($order, $connection, $reference);
+
+        if ($row->status !== InvoiceDocuments::DRAFT || (bool) $row->drift_flag) {
+            return false;
+        }
+
+        // As Zoho has it now, before any invoice of the payment is marked as sent.
+        $current = $this->read($connection, $reference->externalId);
+
+        if ($current === null) {
+            $this->documents->status($row, InvoiceDocuments::DELETED);
+
+            return false;
+        }
+
+        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
 
         return $row->status === InvoiceDocuments::DRAFT && !(bool) $row->drift_flag;
     }

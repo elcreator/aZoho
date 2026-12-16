@@ -38,7 +38,7 @@ It is parked in aFina's Deliveries with the reason:
 | --- | --- |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED` | a mapping is missing |
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |
-| `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft that differs from the order, or drafts are left to you (`payments.finalize_draft_on_payment`) |
+| `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft whose order changed or whose total you changed in Zoho, or drafts are left to you (`payments.finalize_draft_on_payment`). Other edits of a draft, such as its texts, are kept and do not stop the payment |
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |

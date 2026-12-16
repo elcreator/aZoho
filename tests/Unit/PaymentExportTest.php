@@ -230,6 +230,22 @@ it('waits for the invoice of an order that is invoiced later', function () {
         ->and(($this->invoices)()[0]['status'])->toBe('paid');
 });
 
+it('never waits for an invoice its own run exported, which would wake it at once', function (array $orders, ?string $unmapped, array $waits) {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
+    $unmapped === null ?: DB::table('afina_mappings')->where('domain', $unmapped)->delete();
+    // Only the first order has an invoice, when the trigger is by hand.
+    $package = $unmapped === null ? ['invoice' => ['trigger' => 'manual']] : [];
+    $unmapped !== null ?: azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $outcome = ($this->pay)(azohoCapture($orders), $package);
+    $invoices = array_values(array_filter(array_map(fn ($s) => $s->toArray(), $outcome->wakeOn), fn ($s) => $s['entity_type'] === 'azoho_order_invoice'));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(array_column($invoices, 'entity_id'))->toBe($waits);
+})->with([
+    'a mapping is missing' => [['813'], MappingDomains::PAYMENT_MODE, []],
+    'another order has no invoice' => [['813', '814'], null, ['scommerce-814']],
+]);
+
 it('tells on every export that the order has its invoice, so a waiting payment goes on even after a crash', function () {
     $orders = [];
     $exporter = azohoInvoices($this->services, $this->shop, onCreated: function ($order) use (&$orders) { $orders[] = $order->localId; })['exporter'];

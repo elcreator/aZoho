@@ -18,6 +18,7 @@ use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\DeferredException;
@@ -163,7 +164,8 @@ final class PaymentExporter
 
         foreach ($orders as $order) {
             $reference = $this->invoices->reference($order, $connection)
-                ?? throw new DeferredException(DeferredException::INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId]);
+                ?? throw new DeferredException(DeferredException::INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId],
+                    Consumers::invoiceSubject($order->source, $order->localId));
             $rows[] = ['order' => $order, 'reference' => $reference, 'share' => (new Money($shares[self::key($order->source, $order->localId)], $amount->currency))->toDecimalString()];
         }
 

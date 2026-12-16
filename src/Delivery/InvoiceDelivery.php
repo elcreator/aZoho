@@ -12,6 +12,7 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\OutcomeMapper;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
@@ -171,7 +172,11 @@ final class InvoiceDelivery
 
             foreach ($orders as $order) {
                 $wakeOn[] = ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId];
-                $wakeOn[] = Consumers::invoiceSubject($order->source, $order->localId);
+            }
+
+            // Only the missing invoice: this run tells of every one it exported, so waiting for such would wake it again and again.
+            if ($e instanceof DeferredException && $e->subject !== null) {
+                $wakeOn[] = $e->subject;
             }
 
             return $this->outcomes->map($e, null, $wakeOn, $this->payments->deadline($connection));

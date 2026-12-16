@@ -42,7 +42,8 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
-| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, their invoices have different exchange rates, or the share of a cancelled order is unknown |
+| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
+| `AZOHO_POLICY_PAYMENT_RATE` | the payment is in a foreign currency and Zoho does not tell the exchange rate of its invoice |
 
 A payment is never sent twice: after a timeout or a crash aZoho looks in Zoho for a payment with the same
 reference, customer, day, amount and mark before it sends again, and waits when it cannot tell.

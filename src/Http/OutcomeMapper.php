@@ -49,6 +49,7 @@ final class OutcomeMapper
         PolicyException::PAYMENT_ON_VOID,
         PolicyException::OVERPAYMENT,
         PolicyException::SPLIT_PAYMENT,
+        PolicyException::PAYMENT_RATE,
         ConfigurationException::FX_RATE,
         ConflictException::AMBIGUOUS,
     ];

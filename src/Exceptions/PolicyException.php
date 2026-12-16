@@ -22,6 +22,9 @@ final class PolicyException extends AZohoException
     /** One payment covers orders of several customers or connections, or invoices at different exchange rates; splitting it is the accountant's decision. */
     public const SPLIT_PAYMENT = 'azoho.policy.split_payment';
 
+    /** A payment in a foreign currency goes at the rate of its invoice, and Zoho did not tell that rate. */
+    public const PAYMENT_RATE = 'azoho.policy.payment_rate';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

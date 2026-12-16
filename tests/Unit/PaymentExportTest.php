@@ -331,6 +331,41 @@ it('parks one foreign payment of invoices at different rates, unless Zoho choose
         ->and(($this->payments)())->toHaveCount($kind === DeliveryOutcome::PARKED ? 0 : 1);
 })->with([['invoice', DeliveryOutcome::PARKED], ['zoho', DeliveryOutcome::SUCCEEDED]]);
 
+it('parks a foreign payment when the rate of an invoice is unknown', function (array $unknown) {
+    $czk = fn (string $id) => azohoSimpleOrder(['localId' => $id, 'reference' => 'DEMO-' . $id, 'currency' => 'CZK', 'total' => new Money(12300, 'CZK'),
+        'lines' => [azohoLine(['unitPrice' => new Money(10000, 'CZK'), 'lineTotal' => new Money(10000, 'CZK')])]]);
+    $fx = ['fx' => ['source' => 'fixed', 'fixed_rates' => ['CZK' => 0.04]]];
+    $this->shop->orders = ['813' => $czk('813'), '814' => $czk('814')];
+    $export = azohoInvoices($this->services, $this->shop, $fx)['exporter'];
+    array_map(fn ($order) => $export->export($order, $this->connection, 'on_order'), $this->shop->orders);
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+
+    foreach ($unknown as $position) {
+        unset($invoices[array_keys($invoices)[$position]]['exchange_rate']);
+    }
+
+    $outcome = ($this->pay)(azohoCapture(['813', '814'], ['currency' => 'CZK']), $fx);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_PAYMENT_RATE'])
+        ->and(($this->payments)())->toBe([]);
+})->with(['of the first' => [[0]], 'of the second' => [[1]], 'of both' => [[0, 1]]]);
+
+it('parks a payment that does not say how much is for each of its orders', function (array $shares, array $other) {
+    $this->shop->orders['814'] = azohoSimpleOrder($other + ['localId' => '814', 'reference' => 'DEMO-814']);
+    $outcome = ($this->pay)(azohoCapture(['813', '814'], ['allocations' => array_map(
+        static fn (string $id, ?int $share) => ['commerce_source' => 'scommerce', 'order_local_id' => $id] + ($share === null ? [] : ['amount_minor' => $share]), ['813', '814'], $shares)]));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_SPLIT_PAYMENT'])
+        ->and(($this->payments)())->toBe([]);
+})->with(['one unknown' => [[12300, null]], 'both unknown' => [[null, null]]])->with(['both invoiced' => [[]], 'one cancelled' => [['status' => 9]]]);
+
+it('takes all of the payment for its only order when the allocation has no amount', function () {
+    ($this->pay)(azohoCapture(['813'], ['allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']]]));
+
+    expect(($this->payments)()[0]['amount'])->toEqual(123.0)
+        ->and(($this->invoices)()[0]['status'])->toBe('paid');
+});
+
 it('records one payment for several orders of one customer', function () {
     $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
     $outcome = ($this->pay)(azohoCapture(['813', '814']));

@@ -92,8 +92,9 @@ final class PaymentExporter
         }
 
         $captured = self::amount($event);
-        $amount = self::without($captured, $left, self::shares($event));
-        $invoices = $this->invoices($connection, $event, $fact, $orders, $amount);
+        $shares = self::shares($event, $captured);
+        $amount = self::without($captured, $left, $shares);
+        $invoices = $this->invoices($connection, $event, $fact, $orders, $amount, $shares);
         $client = $this->clients->forConnection($connection);
         $ambiguous = [];
 
@@ -153,18 +154,17 @@ final class PaymentExporter
      * The invoice of every order with the part of the payment meant for it; a draft is marked as sent first.
      *
      * @param list<OrderSnapshot> $orders
+     * @param array<string, int> $shares
      * @return list<array{order: OrderSnapshot, reference: ExternalReference, share: string}>
      */
-    private function invoices(Connection $connection, IntegrationEvent $event, string $fact, array $orders, Money $amount): array
+    private function invoices(Connection $connection, IntegrationEvent $event, string $fact, array $orders, Money $amount, array $shares): array
     {
-        $shares = self::shares($event);
         $rows = [];
 
         foreach ($orders as $order) {
             $reference = $this->invoices->reference($order, $connection)
                 ?? throw new DeferredException(DeferredException::INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId]);
-            $share = $shares[$order->source . "\n" . $order->localId] ?? (count($orders) === 1 ? $amount->amount_minor : 0);
-            $rows[] = ['order' => $order, 'reference' => $reference, 'share' => (new Money($share, $amount->currency))->toDecimalString()];
+            $rows[] = ['order' => $order, 'reference' => $reference, 'share' => (new Money($shares[self::key($order->source, $order->localId)], $amount->currency))->toDecimalString()];
         }
 
         $drafts = !(bool) Settings::get($connection, $this->package, 'payments.finalize_draft_on_payment', true) ? []
@@ -238,10 +238,18 @@ final class PaymentExporter
 
         $base = strtoupper((string) ($connection->config()['organization']['currency_code'] ?? ''));
         // The rate of the invoice, so the payment leaves no exchange difference of its own.
-        $rate = $amount->currency !== $base && Settings::get($connection, $this->package, 'fx.payment_rate_source', 'invoice') === 'invoice' ? $rates[0] : null;
+        $rate = null;
 
-        if ($rate !== null && array_filter($rates, static fn (?string $other) => $other === null || Decimal::cmp($other, $rate) !== 0) !== []) {
-            throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The invoices of the payment have different exchange rates.', ['rates' => $rates]);
+        if ($amount->currency !== $base && Settings::get($connection, $this->package, 'fx.payment_rate_source', 'invoice') === 'invoice') {
+            if (in_array(null, $rates, true)) {
+                throw new PolicyException(PolicyException::PAYMENT_RATE, 'Zoho does not tell the exchange rate of an invoice of the payment.', ['rates' => $rates]);
+            }
+
+            $rate = $rates[0];
+
+            if (array_filter($rates, static fn (string $other) => Decimal::cmp($other, $rate) !== 0) !== []) {
+                throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The invoices of the payment have different exchange rates.', ['rates' => $rates]);
+            }
         }
 
         $method = trim((string) ($event->payload['method_code'] ?? ''));
@@ -421,10 +429,10 @@ final class PaymentExporter
     private static function without(Money $amount, array $left, array $shares): Money
     {
         foreach ($left as $order) {
-            $share = $shares[$order->source . "\n" . $order->localId] ?? null;
+            $share = $shares[self::key($order->source, $order->localId)];
 
-            if ($share === null || $share >= $amount->amount_minor) {
-                throw new PolicyException(PolicyException::SPLIT_PAYMENT, "The payment does not say how much of it is for order {$order->localId}, which gets no invoice.");
+            if ($share >= $amount->amount_minor) {
+                throw new PolicyException(PolicyException::SPLIT_PAYMENT, "All of the payment is for order {$order->localId}, which gets no invoice.");
             }
 
             $amount = new Money($amount->amount_minor - $share, $amount->currency);
@@ -433,19 +441,37 @@ final class PaymentExporter
         return $amount;
     }
 
-    /** @return array<string, int> minor units by order source and id */
-    private static function shares(IntegrationEvent $event): array
+    /**
+     * What the payment has for each of its orders. An allocation may leave its amount out: the only order gets
+     * all of the payment, but for one of several it cannot be known, as a part may be for no order.
+     *
+     * @return array<string, int> minor units by self::key()
+     */
+    private static function shares(IntegrationEvent $event, Money $amount): array
     {
         $shares = [];
+        $unknown = [];
 
-        foreach ((array) ($event->payload['allocations'] ?? []) as $allocation) {
-            if (is_array($allocation) && isset($allocation['amount_minor'])) {
-                $key = ($allocation['commerce_source'] ?? '') . "\n" . ($allocation['order_local_id'] ?? '');
-                $shares[$key] = ($shares[$key] ?? 0) + (int) $allocation['amount_minor'];
+        foreach (array_filter((array) ($event->payload['allocations'] ?? []), is_array(...)) as $allocation) {
+            $id = (string) ($allocation['order_local_id'] ?? '');
+            $key = self::key((string) ($allocation['commerce_source'] ?? ''), $id);
+            $shares[$key] = ($shares[$key] ?? 0) + (int) ($allocation['amount_minor'] ?? 0);
+
+            if (!isset($allocation['amount_minor'])) {
+                $unknown[$key] = $id;
             }
         }
 
-        return $shares;
+        if ($unknown !== [] && count($shares) > 1) {
+            throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment does not say how much of it is for order ' . implode(', ', $unknown) . '.');
+        }
+
+        return $unknown === [] ? $shares : array_fill_keys(array_keys($shares), $amount->amount_minor);
+    }
+
+    private static function key(string $source, string $localId): string
+    {
+        return $source . "\n" . $localId;
     }
 
     private static function least(string ...$values): string

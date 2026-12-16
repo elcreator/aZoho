@@ -130,7 +130,7 @@ final class InvoiceExporter
             return false;
         }
 
-        if ($this->keepEdited($order, $connection, $row, $current)) {
+        if ($this->keepEdited($order, $connection, $reference, $row, $current)) {
             return false;
         }
 
@@ -217,7 +217,7 @@ final class InvoiceExporter
             $current = $this->read($connection, $reference->externalId);
 
             if ($current !== null && $current['status'] === InvoiceDocuments::DRAFT) {
-                if ($this->keepEdited($order, $connection, $row, $current)) {
+                if ($this->keepEdited($order, $connection, $reference, $row, $current)) {
                     return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
                 }
 
@@ -245,15 +245,24 @@ final class InvoiceExporter
      * Whether the total of a draft was changed in Zoho since aZoho last saw it. Such a draft is flagged and left
      * to the accountant until its total is the one of the order.
      *
-     * @param array{total: string, balance: string} $current the draft as Zoho has it now
+     * @param array<string, mixed> $current the draft as Zoho has it now
      */
-    private function keepEdited(OrderSnapshot $order, Connection $connection, object $row, array $current): bool
+    private function keepEdited(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, array $current): bool
     {
         $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
         $tolerance = $this->tolerance($order, $connection);
         $differs = static fn (string $other): bool => Decimal::cmp(Decimal::abs(Decimal::sub($current['total'], $other)), $tolerance) > 0;
 
-        if (!$differs($total) || ($row->drift_note !== InvoiceDocuments::EDITED && !$differs(Decimal::of((string) $row->total)))) {
+        $edited = $row->drift_note === InvoiceDocuments::EDITED;
+
+        if (!$differs($total)) {
+            // Corrected since: takes the flag back.
+            $edited && $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, $total, $tolerance);
+
+            return false;
+        }
+
+        if (!$edited && !$differs(Decimal::of((string) $row->total))) {
             return false;
         }
 
@@ -505,7 +514,7 @@ final class InvoiceExporter
 
         $open = $current['status'] === InvoiceDocuments::DRAFT;
 
-        if ($open && $this->keepEdited($order, $connection, $row, $current)) {
+        if ($open && $this->keepEdited($order, $connection, $reference, $row, $current)) {
             return;
         }
 

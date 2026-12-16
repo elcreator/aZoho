@@ -278,6 +278,22 @@ it('sends none of the drafts of a payment when one of them was edited in Zoho to
         ->and(($this->payments)())->toBe([]);
 });
 
+it('goes on with a draft edited in Zoho once its total is the one of the order again', function () {
+    azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $id = array_key_first($invoices);
+    $kinds = [];
+
+    foreach ([100.0, 123.0] as $total) {
+        $invoices[$id] = ['total' => $total, 'balance' => $total] + $invoices[$id];
+        $kinds[] = ($this->pay)(azohoCapture(), ['invoice' => ['trigger' => 'manual']])->kind;
+    }
+
+    expect($kinds)->toBe([DeliveryOutcome::PARKED, DeliveryOutcome::SUCCEEDED])
+        ->and($invoices[$id]['status'])->toBe('paid')
+        ->and(($this->payments)())->toHaveCount(1);
+});
+
 it('keeps what the accountant changed in a draft whose order changed too', function () {
     azohoInvoices($this->services, $this->shop)['exporter']->export(azohoSimpleOrder(), $this->connection, 'manual');
     $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];

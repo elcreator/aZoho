@@ -7,7 +7,9 @@ All options are listed in the [Configuration reference](configuration.md).
 A connection is one Zoho Books organization. It lives in the aFina kernel's connection store: settings in plain
 JSON, the OAuth client and tokens encrypted. Everything below needs the `azoho_manage` permission (Administrator
 role by default). Until the manager screens arrive, the steps are JSON endpoints of the aZoho manager module
-(`/manager/modules/{md5("aZoho")}/…`, manager session and CSRF token required) or console commands.
+(`/manager/modules/{md5("aZoho")}/…`, manager session and CSRF token required) or console commands. Opening the
+aZoho module in the manager takes you to aFina's Connections tab, where connections are made and managed; with
+aFina's manager module turned off (`cms.settings.aFina.manager.enabled`), it lists the connections instead.
 
 ### 1. Create the connection
 
@@ -76,7 +78,9 @@ Kept for one release, and for a connection whose OAuth client comes from the env
 4. Zoho sends the browser back to `azoho/oauth/callback`. aZoho checks the one-time state (bound to you, the
    connection and 10 minutes), checks that `accounts-server` is a Zoho accounts host, exchanges the code and
    stores the tokens encrypted. The browser lands on the aZoho module page with `?oauth=ok` or
-   `?oauth=error&code=azoho.oauth.…`. For now that page answers JSON: the connections and the outcome.
+   `?oauth=error&code=azoho.oauth.…`: a success goes on to aFina's Connections tab, an error is shown on the page
+   with a link there. A request asking for JSON (`Accept: application/json` or `X-Requested-With`) gets the
+   connections and the outcome as before.
 
 If Zoho answers from another data centre than the one you picked, aZoho uses and records that one. The callback
 is public (Zoho calls it from your browser without a manager session); the state is its authorization. With

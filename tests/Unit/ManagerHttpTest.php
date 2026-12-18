@@ -229,9 +229,10 @@ it('reports a rejected callback with the request IP and survives a failing liste
 it('serves the module page the callback lands on to viewers, with the outcome whitelisted', function () {
     azohoPendingConnection('shop-x');
 
-    [$status, $page] = ($this->json)(($this->controller)(8)->index(Request::create('/', 'GET', ['oauth' => 'error', 'code' => 'azoho.oauth.state_expired'])));
-    [, $odd] = ($this->json)(($this->controller)(7)->index(Request::create('/', 'GET', ['oauth' => '<b>', 'code' => '<script>'])));
-    [$anonymous] = ($this->json)(($this->controller)(0)->index(Request::create('/')));
+    $json = ['HTTP_ACCEPT' => 'application/json'];
+    [$status, $page] = ($this->json)(($this->controller)(8)->index(Request::create('/', 'GET', ['oauth' => 'error', 'code' => 'azoho.oauth.state_expired'], [], [], $json)));
+    [, $odd] = ($this->json)(($this->controller)(7)->index(Request::create('/', 'GET', ['oauth' => '<b>', 'code' => '<script>'], [], [], $json)));
+    [$anonymous] = ($this->json)(($this->controller)(0)->index(Request::create('/', 'GET', [], [], [], $json)));
 
     expect($status)->toBe(200)
         ->and($page)->toMatchArray(['ok' => true, 'oauth' => 'error', 'code' => 'azoho.oauth.state_expired', 'may_manage' => false])
@@ -302,4 +303,70 @@ it('still reports an aZoho state that is used, expired or another manager\'s, an
 
     expect(array_column($fired, 'reason'))->toBe(['state_consumed', 'state_expired', 'user_mismatch'])
         ->and($targets)->each->toContain('modules/' . md5('aZoho') . '?oauth=error&code=azoho.oauth.');
+});
+
+describe('the module page a person opens', function () {
+    beforeEach(function () {
+        $this->page = fn (int $user, array $query = [], bool $afina = true, array $server = []) => (new ConnectionsController(
+            $this->services['connections'],
+            $this->services['oauth'],
+            $this->services['organizations'],
+            new ManagerAccess(fn () => $user),
+            new Elcreator\aZoho\Support\SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', $afina),
+        ))->index(Request::create('/', 'GET', $query, [], [], $server + ['HTTP_ACCEPT' => 'text/html,application/xhtml+xml']));
+        $this->tab = 'https://shop.example.test/manager/modules/' . md5('aFina') . '?tab=connections';
+    });
+
+    it('sends a person to aFina\'s Connections tab instead of answering JSON', function () {
+        $plain = ($this->page)(8);
+        $signedIn = ($this->page)(7, ['oauth' => 'ok']);
+
+        expect($plain->getStatusCode())->toBe(302)
+            ->and($plain->headers->get('Location'))->toBe($this->tab)
+            ->and($plain->headers->get('Cache-Control'))->toContain('no-store')
+            ->and($signedIn->headers->get('Location'))->toBe($this->tab . '&oauth=connected');
+    });
+
+    it('lists the connections on a page of its own when aFina\'s manager module is off', function () {
+        azohoConnection('shop-x', ['label' => '<script>alert(1)</script>', 'data_centre' => 'eu', 'organization_id' => null], 'pending_auth', []);
+
+        $response = ($this->page)(8, [], false);
+        $html = (string) $response->getContent();
+
+        expect($response->getStatusCode())->toBe(200)
+            ->and($response->headers->get('Content-Type'))->toContain('text/html')
+            ->and($html)->toContain('<table>')->toContain('Test shop')->toContain('Test organization')
+            ->and($html)->toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+            ->and($html)->not->toContain('<script>')
+            ->and($html)->toContain('afina:connection:*')
+            ->and($html)->not->toContain('modules/' . md5('aFina'));
+    });
+
+    it('shows a failed legacy sign-in on the page, with the way to aFina, instead of losing it in a redirect', function () {
+        $known = (string) ($this->page)(7, ['oauth' => 'error', 'code' => 'azoho.oauth.state_expired'])->getContent();
+        $unknown = ($this->page)(7, ['oauth' => 'error', 'code' => 'azoho.oauth.nothing_like_this']);
+        $forged = (string) ($this->page)(7, ['oauth' => 'error', 'code' => '"><script>'])->getContent();
+
+        expect($unknown->getStatusCode())->toBe(200)
+            ->and((string) $unknown->getContent())->toContain('The Zoho sign-in did not complete.')
+            ->and($known)->toContain('azoho-error')
+            ->and($known)->toContain(htmlspecialchars($this->tab, ENT_QUOTES))
+            ->and($forged)->not->toContain('<script>')
+            ->and($forged)->toContain('The Zoho sign-in did not complete.');
+    });
+
+    it('refuses a manager without azoho_view with a page, not JSON', function () {
+        $response = ($this->page)(0);
+
+        expect($response->getStatusCode())->toBe(403)
+            ->and((string) $response->getContent())->toContain('azoho_view')
+            ->and($response->headers->get('Location'))->toBeNull();
+    });
+
+    it('still answers JSON to a script', function () {
+        [$status, $body] = ($this->json)(($this->page)(8, [], true, ['HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest', 'HTTP_ACCEPT' => '*/*']));
+
+        expect($status)->toBe(200)
+            ->and($body['connections_screen'])->toBe($this->tab);
+    });
 });

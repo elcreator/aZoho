@@ -118,6 +118,10 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Fixed
 
+- **The aZoho module in the manager showed raw JSON.** It now takes you to aFina's Connections tab, where Zoho
+  connections are made and managed. With aFina's manager module turned off it lists the connections on a plain page,
+  and a failed sign-in through the old aZoho callback is shown there in words. Scripts asking for JSON get the same
+  answer as before.
 - A refresh of the organization lost its country code, which Zoho gives only in the list of organizations, and every
   invoice then stopped with `azoho.org.not_selected`. Run `php artisan azoho:metadata` once after updating.
 - After connecting, the connection card kept the check from before ("Connect the Zoho account in aZoho (OAuth) to

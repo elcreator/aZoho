@@ -12,15 +12,20 @@ use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\Exceptions\OAuthException;
 use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\Http\ModulePage;
 use Elcreator\aZoho\OAuth\DataCentre;
 use Elcreator\aZoho\OAuth\OAuthService;
 use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
+use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Support\SiteUrls;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 /**
  * The manager JSON endpoints of connecting (§25.1): the module page, create, OAuth start,
@@ -42,23 +47,58 @@ final class ConnectionsController
     }
 
     /**
-     * The module page (also where the OAuth callback lands): the connections and, after a
-     * callback, its outcome and where aFina's connections screen is (`connections_screen`), which is where a connection is
-     * made and its organization chosen. Needs `azoho_view`. The manager screens replace it in Z10.
+     * The module page (also where the legacy OAuth callback lands). A script asking for JSON gets
+     * the connections and, after a callback, its outcome and where aFina's connections screen is
+     * (`connections_screen`), which is where a connection is made and its organization chosen.
+     * A person opening the module is sent to that screen, since aZoho has no screens of its own
+     * until Z10; when aFina's manager module is off, or the callback brought an error, a plain page
+     * lists the connections instead. Needs `azoho_view`.
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request): HttpResponse
     {
         $oauth = $request->query('oauth');
+        $oauth = in_array($oauth, ['ok', 'error'], true) ? $oauth : null;
         $code = $request->query('code');
+        $code = $oauth === 'error' && is_string($code) && preg_match('~^azoho\.[a-z_.]{1,60}$~', $code) === 1 ? $code : null;
+
+        if (!$request->expectsJson()) {
+            return $this->page($oauth, $code);
+        }
 
         return $this->act(fn () => [
-            'oauth' => in_array($oauth, ['ok', 'error'], true) ? $oauth : null,
-            'code' => $oauth === 'error' && is_string($code) && preg_match('~^azoho\.[a-z_.]{1,60}$~', $code) === 1 ? $code : null,
+            'oauth' => $oauth,
+            'code' => $code,
             'connections' => array_map(self::view(...), $this->connections->all()),
             'may_manage' => $this->access->allows($this->access->currentUserId(), Permissions::MANAGE),
             'connections_screen' => ($this->urls ?? new SiteUrls())->afinaModule(),
             'data_centres' => array_map(static fn (DataCentre $dc) => $dc->value, DataCentre::cases()),
         ], Permissions::VIEW);
+    }
+
+    private function page(?string $oauth, ?string $code): HttpResponse
+    {
+        $headers = ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private'];
+
+        if (!$this->access->allows($this->access->currentUserId(), Permissions::VIEW)) {
+            return new Response(ModulePage::render([], null, null, true), 403, $headers);
+        }
+
+        $urls = $this->urls ?? new SiteUrls();
+        $afina = $urls->afinaManagerEnabled() ? $urls->afinaModule() : null;
+
+        if ($afina !== null && $oauth !== 'error') {
+            // aFina's tab names its own outcomes; a legacy aZoho sign-in that succeeded is its "connected".
+            return new RedirectResponse($afina . ($oauth === 'ok' ? '&oauth=connected' : ''), 302, ['Cache-Control' => 'no-store, private']);
+        }
+
+        $notice = null;
+
+        if ($oauth === 'error') {
+            $key = 'error_' . str_replace('.', '_', (string) $code);
+            $notice = $code !== null && Lang::get($key) !== Lang::PREFIX . $key ? Lang::get($key) : Lang::get('module_oauth_failed');
+        }
+
+        return new Response(ModulePage::render(array_map(self::view(...), $this->connections->all()), $notice, $afina), 200, $headers);
     }
 
     public function create(Request $request): JsonResponse

@@ -15,8 +15,12 @@ final class SiteUrls
 {
     public const CALLBACK_PATH = 'azoho/oauth/callback';
 
-    public function __construct(private readonly ?string $siteUrl = null, private readonly ?string $managerUrl = null)
-    {
+    /** @param ?bool $afinaManager whether aFina's manager module is mounted; null reads aFina's config */
+    public function __construct(
+        private readonly ?string $siteUrl = null,
+        private readonly ?string $managerUrl = null,
+        private readonly ?bool $afinaManager = null,
+    ) {
     }
 
     /** `{site_url}azoho/oauth/callback` (§7.1). */
@@ -46,6 +50,22 @@ final class SiteUrls
         $fragment = $connectionId !== null && preg_match('~^[0-9a-f-]{36}$~', $connectionId) === 1 ? '#connection/' . $connectionId : '';
 
         return $this->module() . '?' . http_build_query($query) . $fragment;
+    }
+
+    /** Whether aFina's manager module exists: aFina mounts it unless `cms.settings.aFina.manager.enabled` is false. */
+    public function afinaManagerEnabled(): bool
+    {
+        if ($this->afinaManager !== null) {
+            return $this->afinaManager;
+        }
+
+        try {
+            $container = \Illuminate\Container\Container::getInstance();
+
+            return !$container->bound('config') || (bool) $container['config']->get('cms.settings.aFina.manager.enabled', true);
+        } catch (\Throwable) {
+            return true;
+        }
     }
 
     /** @param list<string> $names */

@@ -779,7 +779,8 @@ describe('a payment whose answer was lost', function () {
             ->and(($this->posts)())->toBe(1);
     });
 
-    it('waits while Zoho has it in another way than it was sent, and is never sent again', function (Closure $change) {
+    it('waits while Zoho has it in another way than it was sent, and is never sent again', function (Closure $change, bool $listed) {
+        $this->fake->listDescriptions = $listed;
         $sent = ($this->payments)()[0];
         ($this->edit)($change($sent));
 
@@ -801,7 +802,56 @@ describe('a payment whose answer was lost', function () {
         'on no invoice' => [fn () => ['invoices' => []]],
         'of another customer' => [fn () => ['customer_id' => '42']],
         'of another amount' => [fn () => ['amount' => 122.99]],
+        'of another day' => [fn () => ['date' => '2026-12-01']],
+    ])->with(['description listed' => [true], 'description not listed' => [false]]);
+
+    it('is looked for among the payments of the reference with few reads, and what was not read may be it', function (int $others, bool $told, ?string $code) {
+        $this->fake->listDescriptions = false;
+        ($this->edit)(['customer_id' => '42', 'created_time' => '2026-12-01T10:00:00+0000']);
+        $payments = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'];
+
+        foreach ($others > 0 ? range(1, $others) : [] as $id) {
+            $payments[(string) $id] = ['payment_id' => (string) $id, 'customer_id' => '42', 'reference_number' => 'ch_demo_1', 'date' => '2026-12-10', 'amount' => 1.0,
+                'created_time' => '2026-12-10T10:00:00+0000'] + ($told ? ['description' => 'by hand'] : []);
+        }
+
+        $reads = fn () => count($this->fake->calls('GET', '/books/v3/customerpayments/*'));
+        $before = $reads();
+        $outcome = ($this->pay)(azohoCapture());
+
+        expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $code])
+            ->and($reads() - $before)->toBe(min(10, $others + 1))
+            ->and(($this->posts)())->toBe(1);
+    })->with([
+        'the last one read' => [9, true, 'AZOHO_POLICY_PAYMENT_ALLOCATION'],
+        'not read any more' => [10, true, 'AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS'],
+        'read, but the others do not tell' => [3, false, 'AZOHO_POLICY_PAYMENT_ALLOCATION'],
     ]);
+
+    it('is not sent again while a payment of the reference cannot be read or does not tell', function (Closure $hide, string $kind) {
+        $this->fake->listDescriptions = false;
+        ($this->edit)(['customer_id' => '42']);
+        $hide($this);
+
+        expect(($this->pay)(azohoCapture())->kind)->toBe($kind)->and(($this->posts)())->toBe(1);
+    })->with([
+        'no answer' => [fn ($t) => $t->fake->inject(Fault::serverError(503), 'GET', '/books/v3/customerpayments/*', times: 10), DeliveryOutcome::RETRY],
+        'no description' => [fn ($t) => ($t->edit)(['description' => null]), DeliveryOutcome::PARKED],
+    ]);
+
+    it('is sent again when the others of the reference are other captures', function () {
+        $this->fake->listDescriptions = false;
+        // One more capture with the reference, bound to its own fact, and one entered by hand for another amount.
+        $payments = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'];
+        $id = array_key_first($payments);
+        $payments['778'] = ['payment_id' => '778', 'amount' => 5.0, 'description' => 'by hand'] + $payments[$id];
+        $payments['779'] = ['payment_id' => '779', 'amount' => 6.0, 'description' => 'other #aaaaaaaaaaaa'] + $payments[$id];
+        unset($payments[$id]);
+        $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+        $invoices[array_key_first($invoices)] = ['balance' => 123.0, 'payment_made' => 0.0, 'status' => 'sent'] + $invoices[array_key_first($invoices)];
+
+        expect(($this->pay)(azohoCapture())->kind)->toBe(DeliveryOutcome::SUCCEEDED)->and(($this->posts)())->toBe(2);
+    });
 });
 
 it('does not send again while Zoho has more payments of the reference than it lists', function () {

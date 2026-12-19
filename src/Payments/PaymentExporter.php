@@ -52,6 +52,9 @@ final class PaymentExporter
     private const LOCAL_TYPE = 'payment_fact';
     private const MAX_REFERENCE = 50;
 
+    /** Payments one search reads by their id, as Zoho takes 100 requests a minute for the whole organization. */
+    private const MAX_READS = 10;
+
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
     public function __construct(
         private readonly InvoiceExporter $invoices,
@@ -370,7 +373,7 @@ final class PaymentExporter
     /**
      * The payments that can be the one a lost answer left behind (§21.3). Zoho may ignore a filter it
      * does not take, so everything is compared here too. Two captures may share all of that, so the mark in the
-     * description decides; one without a mark is unknown, unless another payment is bound to it.
+     * description decides; one without a mark, or that was not read, is unknown, unless another payment is bound to it.
      *
      * @param array<string, mixed> $sent
      * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>, 2: list<string>}|null this payment, the
@@ -384,22 +387,23 @@ final class PaymentExporter
             return null;
         }
 
-        $same = array_values(array_map(self::state(...), array_filter((array) $response->json('customerpayments', []), static fn ($row) => is_array($row)
-            && (string) ($row['reference_number'] ?? '') === $sent['reference']
+        $rows = array_values(array_filter((array) $response->json('customerpayments', []), is_array(...)));
+        $same = array_values(array_filter($rows, static fn (array $row) => (string) ($row['reference_number'] ?? '') === $sent['reference']
             && (string) ($row['customer_id'] ?? '') === $sent['customer_id']
             && (string) ($row['date'] ?? '') === $sent['date']
-            && Decimal::cmp(Decimal::of($row['amount'] ?? '0'), (string) $sent['amount']) === 0)));
+            && Decimal::cmp(Decimal::of($row['amount'] ?? '0'), (string) $sent['amount']) === 0));
         $found = $unknown = $changed = [];
+        $reads = 0;
 
-        foreach ($same as $payment) {
-            $detail = (array) $client->get('/customerpayments/' . $payment['zoho_id'])->json('payment', []);
-            $description = trim((string) ($detail['description'] ?? ''));
+        foreach ($this->candidates($same, $fact, $connection) as $row) {
+            $payment = self::state($row);
+            $detail = $this->detail($client, $payment['zoho_id'], $reads);
+            $description = self::described($detail ?? []);
 
             if (str_ends_with($description, self::mark($fact))) {
                 $found[] = $payment;
                 self::appliedAsSent($detail, $sent) || $changed[] = $payment['zoho_id'];
-            } elseif (preg_match('/#[0-9a-f]{12}\z/', $description) !== 1
-                && $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$payment['zoho_id']], $connection->id(), $connection->environment()) === []) {
+            } elseif (!self::marked($description)) {
                 $unknown[] = $payment;
             }
         }
@@ -407,19 +411,68 @@ final class PaymentExporter
         if ($found === [] && $unknown === []) {
             // Moved to another customer, day or amount in Zoho since: sending it again would double the money.
             $response = $client->get('/customerpayments', ['reference_number' => $sent['reference']]);
-
-            foreach ((array) $response->json('customerpayments', []) as $row) {
-                if (is_array($row) && str_ends_with(trim((string) ($row['description'] ?? '')), self::mark($fact))) {
-                    $changed[] = self::state($row)['zoho_id'];
-                }
-            }
+            $seen = array_column($same, 'payment_id');
+            $others = $this->candidates(array_values(array_filter((array) $response->json('customerpayments', []), static fn ($row) => is_array($row)
+                && in_array((string) ($row['reference_number'] ?? ''), ['', $sent['reference']], true) && !in_array($row['payment_id'] ?? null, $seen, true))), $fact, $connection);
+            $mine = static fn (array $row) => str_ends_with(self::described($row), self::mark($fact));
+            $changed = array_column(array_map(self::state(...), array_filter($others, $mine)), 'zoho_id');
 
             if ($changed === [] && (bool) $response->json('page_context.has_more_page', false)) {
                 return null;
             }
+
+            // The list need not tell the description, so without a mark there the payment itself is asked.
+            foreach ($changed === [] ? $others : [] as $row) {
+                $payment = self::state($row);
+                $detail = $this->detail($client, $payment['zoho_id'], $reads);
+
+                if (!isset($detail['description'])) {
+                    $unknown[] = $payment;
+                } elseif ($mine($detail)) {
+                    $changed[] = $payment['zoho_id'];
+
+                    break;
+                }
+            }
         }
 
         return [$found, $unknown, $changed];
+    }
+
+    /**
+     * The listed payments that can be the one of the capture: not those with the mark of another one or bound to it.
+     * The ones the list already shows as this payment come first, so the bounded reads reach them.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function candidates(array $rows, string $fact, Connection $connection): array
+    {
+        $mine = static fn (array $row) => str_ends_with(self::described($row), self::mark($fact));
+        $bound = array_map(static fn (ExternalReference $reference) => $reference->externalId,
+            $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, array_column(array_map(self::state(...), $rows), 'zoho_id'), $connection->id(), $connection->environment()));
+        $rows = array_filter($rows, static fn (array $row) => $mine($row)
+            || (!self::marked(self::described($row)) && !in_array(self::state($row)['zoho_id'], $bound, true)));
+
+        return [...array_filter($rows, $mine), ...array_filter($rows, static fn (array $row) => !$mine($row))];
+    }
+
+    /** @return array<string, mixed>|null the payment as Zoho has it; null when the reads of this search are used up, so it stays unknown */
+    private function detail(ZohoHttpClient $client, string $id, int &$reads): ?array
+    {
+        return $id === '' || $reads++ >= self::MAX_READS ? null : (array) $client->get('/customerpayments/' . rawurlencode($id))->json('payment', []);
+    }
+
+    /** @param array<string, mixed> $payment */
+    private static function described(array $payment): string
+    {
+        return is_scalar($payment['description'] ?? null) ? trim((string) $payment['description']) : '';
+    }
+
+    /** Whether a description ends with the mark of a capture. */
+    private static function marked(string $description): bool
+    {
+        return preg_match('/#[0-9a-f]{12}\z/', $description) === 1;
     }
 
     /**

@@ -16,6 +16,9 @@ final class DeferredException extends AZohoException
     /** A refund came while the invoice of its order is being voided. */
     public const REFUND_INVOICE_VOIDING = 'azoho.refund.invoice_voiding';
 
+    /** An order was taken back from its cancellation while its invoice is being voided. */
+    public const ORDER_INVOICE_VOIDING = 'azoho.order.invoice_voiding';
+
     /**
      * @param array<string, mixed> $context
      * @param array{source: string, entity_type: string, entity_id: string}|null $subject what it waits for; the context is masked, so not to be read from there

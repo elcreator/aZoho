@@ -417,6 +417,18 @@ final class InvoiceExporter
         }
     }
 
+    /** Whether the shop has the order as cancelled right now, whatever it was when this run read it. */
+    public function stillCancelled(OrderSnapshot $order): bool
+    {
+        try {
+            $now = $this->orders->get($order->localId);
+
+            return $now->status === InvoiceCanceller::CANCELLED && !$now->deleted;
+        } catch (NotFoundException) {
+            return false;
+        }
+    }
+
     /** @return array{order_hash: string, contact_id: string, reference: string, date: string, order_total: string, tolerance: string} */
     private static function sent(OrderSnapshot $order, InvoiceDraft $draft): array
     {

@@ -192,6 +192,60 @@ it('looks back no further than the stale days on the first run', function () {
         ->and(($this->reads)()[0]->path)->toEndWith($id);
 });
 
+it('corrects once what happened long before the first check to invoices stored as settled', function () {
+    [$reopened, $voided, $voidOpen, $paid] = array_map(fn (string $n) => ($this->export)($n), ['901', '902', '903', '904']);
+    DB::table('azoho_documents')->whereIn('zoho_id', [$reopened, $voided, $paid])->update(['status' => 'paid', 'balance' => 0]);
+    DB::table('azoho_documents')->where('zoho_id', $voidOpen)->update(['status' => 'void', 'balance' => 0]);
+    $this->fake->advance(10 * 86400);
+    ($this->edit)($reopened, []);
+    ($this->edit)($voidOpen, []);
+    ($this->edit)($voided, ['status' => 'void', 'balance' => 0.0]);
+    ($this->edit)($paid, ['status' => 'paid', 'balance' => 0.0]);
+    $this->fake->advance(30 * 86400);
+    $this->fake->clearJournal();
+    $first = ($this->poll)();
+    $this->fake->advance(900);
+    $second = ($this->poll)();
+    $status = fn (string $id) => ($this->row)($id)->status;
+
+    expect(array_map($status, [$reopened, $voided, $voidOpen, $paid]))->toBe(['sent', 'void', 'sent', 'paid'])
+        ->and(($this->document)($voided)->status())->toBe(DocumentStatus::CANCELLED)
+        ->and([$first['changed'], $second['changed']])->toBe([3, 0])
+        ->and(array_map(fn ($call) => $call->query['last_modified_time'], ($this->lists)()))->toBe(['2026-12-10T09:55:00+0000', '2026-12-20T09:55:00+0000'])
+        ->and(($this->reads)())->toBe([]);
+});
+
+it('starts no earlier for settled invoices once a check has passed', function () {
+    $id = ($this->export)();
+    $this->fake->advance(600);
+    ($this->poll)();
+    DB::table('azoho_documents')->where('zoho_id', $id)->update(['status' => 'paid', 'last_seen_at' => '2026-01-01 00:00:00']);
+    $this->fake->advance(60);
+    ($this->poll)();
+
+    expect(($this->lists)()[1]->query['last_modified_time'])->toBe('2026-12-10T09:55:00+0000');
+});
+
+it('starts the first list no earlier for an invoice known as deleted', function () {
+    $id = ($this->export)();
+    DB::table('azoho_documents')->where('zoho_id', $id)->update(['status' => InvoiceDocuments::DELETED]);
+    $this->fake->advance(40 * 86400);
+    ($this->poll)();
+
+    expect(($this->lists)()[0]->query['last_modified_time'])->toBe('2027-01-12T09:55:00+0000');
+});
+
+it('starts the first list at the oldest open invoice when none is read by id', function () {
+    $id = ($this->export)();
+    $this->fake->advance(86400);
+    ($this->edit)($id, ['status' => 'viewed']);
+    $this->fake->advance(40 * 86400);
+    ($this->poll)(['reconcile' => ['stale_days' => 0]]);
+
+    expect(($this->row)($id)->status)->toBe('viewed')
+        ->and(($this->lists)()[0]->query['last_modified_time'])->toBe('2026-12-10T09:55:00+0000');
+});
+
 /** 450 more invoices in Zoho, all newer than the exported one, which Zoho therefore lists last. */
 function azohoManyInvoices(object $test, string $id): void
 {
@@ -222,6 +276,26 @@ it('stops at the page limit and goes on there in the next run', function () {
         ->and(($this->row)($id)->status)->toBe('viewed')
         ->and(array_map(fn ($call) => (int) $call->query['page'], ($this->lists)()))->toBe([1, 2, 3])
         ->and(($this->cursor)())->toBe(['since' => '2026-12-10T10:10:00+00:00']);
+});
+
+it('goes on with the long first list after a page limit and a refusal', function () {
+    $id = ($this->export)();
+    DB::table('azoho_documents')->where('zoho_id', $id)->update(['status' => 'paid', 'balance' => 0]);
+    $this->fake->advance(600);
+    ($this->edit)($id, ['status' => 'void', 'balance' => 0.0]);
+    azohoManyInvoices($this, $id);
+    $this->fake->advance(30 * 86400);
+    $package = ['poll' => ['max_pages' => 1]];
+    ($this->poll)($package);
+    $this->fake->inject(Fault::rateLimited(120), 'GET', AZOHO_INVOICES);
+    azohoCatch(fn () => ($this->poll)($package));
+    $this->fake->advance(180);
+    ($this->poll)($package);
+    ($this->poll)($package);
+
+    expect(($this->row)($id)->status)->toBe('void')
+        ->and(array_map(fn ($call) => [(int) $call->query['page'], $call->query['last_modified_time']], ($this->lists)()))
+        ->toBe(array_map(fn (int $page) => [$page, '2026-12-10T09:55:00+0000'], [1, 2, 2, 3]));
 });
 
 it('keeps the pages before a refused one', function () {
@@ -287,6 +361,10 @@ it('reads an open invoice not seen for days by id and reports a deleted one once
 
 it('reads a few of the open invoices a run, never the settled ones', function () {
     $ids = array_map(fn (int $n) => ($this->export)((string) $n), range(901, 908));
+    // The first check has passed them, so no list names them again.
+    $this->fake->advance(3600);
+    ($this->export)();
+    ($this->poll)();
     DB::table('azoho_documents')->where('zoho_id', $ids[0])->update(['status' => 'paid']);
     DB::table('azoho_documents')->where('zoho_id', $ids[1])->update(['status' => 'void']);
     $this->fake->advance(8 * 86400);

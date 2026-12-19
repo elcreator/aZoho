@@ -34,8 +34,9 @@ exported an invoice; aFina's job worker runs it (`afina:jobs:drain`). `php artis
 check waits or runs, no second one is queued.
 
 1. It lists the invoices of the organization changed since the last check, 200 a request, at most `poll.max_pages` (25) a run.
-   A longer list goes on in the next run. The first check goes back to when aZoho last saw its invoices, at most
-   `reconcile.stale_days` (7).
+   A longer list goes on in the next run at the page it had reached. The first list of a connection goes back to when aZoho last
+   saw its invoices: for paid and void ones as far as that is, for open ones at most `reconcile.stale_days` (7), or as far as
+   needed while that is `0`. Later lists start at the last known change, so the long one is read once.
 2. It reads up to 5 open invoices by id that it has not seen for `reconcile.stale_days`. A list never names a deleted invoice,
    so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
 
@@ -44,6 +45,11 @@ check waits or runs, no second one is queued.
 | a run without changes | 1 |
 | a day of such runs, by default | 96 |
 | the most in one run, by default | 30 |
+| the first list, once | 1 for each 200 invoices of the organization changed since aZoho last saw its oldest paid or void invoice |
+
+The first list counts every invoice of the organization, also those aZoho did not export. With 10,000 changed invoices it
+takes 50 requests in 2 runs; reading as many paid invoices by id would take 10,000. Without older paid or void
+invoices it goes back 7 days at most.
 
 They count against the same limits as the exports ([Zoho API limits](rate-limits.md)). Once 75 % of `rate.per_day` is used,
 the check stops until the next day and leaves the rest to the exports. After a limit of Zoho it waits as long as Zoho
@@ -52,8 +58,9 @@ again after 6 hours by itself, or at once with `azoho:poll {key}`. The Zoho tab 
 
 Each check leaves one finished row in aFina's table `afina_jobs`, which aFina does not clean up yet.
 
-With many open invoices, a deleted one is found later than after 7 days: 5 a run are 480 a day. A paid invoice deleted between
-two checks together with its payment is not noticed.
+With many open invoices, a deleted one is found later than after 7 days: 5 a run are 480 a day. A paid invoice deleted in Zoho together with
+its payment is not noticed. If an invoice is deleted in Zoho while a list of several pages is being read, the list can pass over another one;
+an open one is then read by id, a paid or void one is seen at its next change.
 
 ## Switching it off
 

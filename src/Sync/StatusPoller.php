@@ -51,7 +51,7 @@ final class StatusPoller
 
     private const DEFAULT_STALE_DAYS = 7;
 
-    /** Nothing changes these but a person who opens the invoice again, and that is in the list. */
+    /** Nothing changes these but a person who opens or voids the invoice, and that is in the list. */
     private const SETTLED = [InvoiceDocuments::VOID, InvoiceDocuments::DELETED, 'paid'];
 
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
@@ -257,14 +257,24 @@ final class StatusPoller
             || Decimal::cmp((string) $before->total, (string) $after->total) !== 0 || Decimal::cmp((string) $before->balance, (string) $after->balance) !== 0;
     }
 
-    /** As far back as the known invoices were last read, at most the days after which each is read by id anyway. */
+    /**
+     * Where the very first list starts: when the known invoices were last seen. Open ones pull it back no further than the days
+     * after which {@see stale()} reads them by id anyway. A settled one is never read by id, so the list has to reach it; one
+     * request of it covers 200 invoices. A deleted one is in no list.
+     */
     private function firstSince(Connection $connection): \DateTimeImmutable
     {
         $days = (int) Settings::get($connection, $this->package, 'reconcile.stale_days', self::DEFAULT_STALE_DAYS);
         $limit = $this->clients->clock()->now()->modify('-' . ($days < 1 ? self::DEFAULT_STALE_DAYS : $days) . ' days');
-        $seen = $this->known($connection)->min('last_seen_at');
+        $seen = static function (Builder $invoices): ?\DateTimeImmutable {
+            $first = $invoices->min(DB::raw('COALESCE(last_seen_at, created_at)'));
 
-        return $seen === null ? $limit : max($limit, new \DateTimeImmutable((string) $seen, new \DateTimeZone('UTC')));
+            return $first === null ? null : new \DateTimeImmutable((string) $first, new \DateTimeZone('UTC'));
+        };
+        $open = $seen($this->known($connection)->whereNotIn('status', self::SETTLED));
+        $settled = $seen($this->known($connection)->whereIn('status', self::SETTLED)->where('status', '<>', InvoiceDocuments::DELETED));
+
+        return self::earlier($open === null || $days < 1 ? $open : max($limit, $open), $settled) ?? $limit;
     }
 
     private function known(Connection $connection): Builder

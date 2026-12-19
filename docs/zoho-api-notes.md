@@ -181,6 +181,21 @@ the payment was lost. Updating and emailing an invoice, and the points below, ar
   Zoho's documentation. Verified in the EU data centre (a real organization, December 2026); the other
   data centres are to verify (Canada: `books.zohocloud.ca`).
 
+### Cancellations
+
+Zoho's documentation confirms `POST /invoices/{id}/status/void`. The rest is confirmed by the fake only.
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| Zoho voids a draft | to verify | Reads the invoice after the void and parks when it is not `void` |
+| Zoho refuses to void an invoice with payments or credits, and one in a locked period | to verify (codes too) | Never sends the void when the invoice read just before shows any; parks every refusal |
+| `GET /invoices/{id}` has `payment_made`, `credits_applied`, `write_off_amount` | to verify | Treats a `balance` that is missing or not the `total` as money, whatever these fields say |
+| The invoice statuses are `draft`, `sent`, `viewed`, `overdue`, `unpaid`, `partially_paid`, `paid`, `void` | to verify | Parks any other |
+| A void whose answer was lost is applied within 10 minutes or not at all | to verify | Sends no credit note for the invoice in that time, then reads it again |
+| A create or a send (`status/sent`, `email`) whose answer was lost is applied within 10 minutes or not at all | to verify | Creates no second invoice in that time, and retries the cancellation of the order unless Zoho shows the invoice, or shows it as sent |
+| An invoice fully paid and refunded by a credit note stays `paid` | to verify | Reads the credit notes themselves to see that they cover it |
+| A void invoice can become a draft again (`status/draft`) | verified (endpoint) | Never sends it; the docs tell the accountant to do it |
+
 ## Connecting (`src/OAuth`, `src/Organization`)
 
 - Callback rules (§7.2): one-time hashed state (10 minutes, bound to manager, connection and data centre), the

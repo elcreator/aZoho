@@ -73,6 +73,7 @@ It is parked in aFina's Deliveries with the reason:
 | Code | What happened |
 | --- | --- |
 | `AZOHO_REFUND_INVOICE_MISSING` | the order has no invoice yet; the refund goes on once it has one |
+| `AZOHO_REFUND_INVOICE_VOIDING` | the order was cancelled and its invoice is being voided; aZoho looks again every minute, until the void is settled or 10 minutes after it was last sent |
 | `AZOHO_POLICY_REFUND_ON_DRAFT` | the invoice is still a draft |
 | `AZOHO_POLICY_REFUND_ON_VOID`, `AZOHO_POLICY_REFUND_INVOICE_DELETED` | the invoice was voided or deleted in Zoho |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED`, `AZOHO_REFUND_LINE_UNMAPPED` | a mapping is missing |
@@ -90,7 +91,11 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |
 
-A refund of an order cancelled before it was invoiced has nothing to correct and is skipped.
+A refund of an order cancelled before it was invoiced has nothing to correct and is skipped. While that invoice is on its
+way, the refund is retried.
+
+When a paid order is cancelled, its invoice is not voided. The [cancellation](invoices.md#when-the-order-is-cancelled) waits and ends by
+itself once settled credit notes cover the whole invoice.
 
 ## Not verified against Zoho
 

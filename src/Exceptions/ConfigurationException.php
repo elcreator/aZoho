@@ -20,6 +20,9 @@ final class ConfigurationException extends AZohoException
     /** `refund.partial_mode` is not `manual` or `single_line`. */
     public const REFUND_MODE = 'azoho.config.refund_partial_mode';
 
+    /** `cancel.draft` or `cancel.unpaid` is not `void` or `manual`. */
+    public const CANCEL_MODE = 'azoho.config.cancel_mode';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

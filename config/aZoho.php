@@ -168,8 +168,10 @@ return [
     ],
 
     'cancel' => [
+        // void | manual: the invoice of a cancelled order. One with payments or credits always waits for a person.
         'draft' => 'void',
         'unpaid' => 'void',
+        // Not built yet.
         'fallback_credit_note' => false,
     ],
 

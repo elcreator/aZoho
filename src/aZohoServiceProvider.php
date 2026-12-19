@@ -32,6 +32,7 @@ use Elcreator\aZoho\Http\KernelThrottleStore;
 use Elcreator\aZoho\Http\ThrottleStore;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceCanceller;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
@@ -215,6 +216,16 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ExternalReferenceRepository::class),
             $app->make(ZohoOperations::class),
             self::package($app),
+            // The cancellation of the order waits for a settled credit note.
+            static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]),
+        ));
+        $this->app->singleton(InvoiceCanceller::class, static fn ($app) => new InvoiceCanceller(
+            $app->make(InvoiceExporter::class),
+            $app->make(InvoiceDocuments::class),
+            $app->make(RefundExporter::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ZohoOperations::class),
+            self::package($app),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
@@ -224,6 +235,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(InvoiceExporter::class),
             $app->make(PaymentExporter::class),
             $app->make(RefundExporter::class),
+            $app->make(InvoiceCanceller::class),
         ));
 
         if (!self::enabled($this->app)) {

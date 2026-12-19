@@ -4,11 +4,13 @@
 
 namespace Elcreator\aZoho\Invoices;
 
+use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -19,6 +21,7 @@ use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Operations\ZohoOperations;
@@ -42,8 +45,14 @@ final class InvoiceExporter
 
     public const SKIPPED_STATUS = 'azoho.order.not_exportable';
 
-    /** A reference kept before the create: what was sent, so a lost answer is looked up by that and not by the order as it is later. */
+    /**
+     * A reference kept before the create: what was sent, so a lost answer is looked up by that and not by the order as it is later.
+     * The order is read once more after it is kept: either that shows a cancellation, or the cancellation finds this and waits.
+     */
     private const ATTEMPT = 'azoho.invoice_attempt';
+
+    private const MARK_SENT = 'invoice.mark_sent';
+    private const EMAIL = 'invoice.email';
 
     /**
      * @param array<string, mixed> $package `cms.settings.aZoho`
@@ -175,6 +184,11 @@ final class InvoiceExporter
 
         if ($reference === null) {
             $reference = $this->create($order, $connection, $trigger, $paidAt);
+
+            if ($reference === null) {
+                return ['skipped' => self::SKIPPED_STATUS, 'order' => $order->localId];
+            }
+
             // An order update handled while the invoice was being created found no reference to act on.
             $order = $this->orders->get($order->localId);
         }
@@ -287,15 +301,37 @@ final class InvoiceExporter
         return true;
     }
 
-    /** Creates the invoice, or finds the one an interrupted run created, and keeps its reference. */
-    private function create(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt): ExternalReference
+    /**
+     * The invoice of an order that may get no new one: also the one a create left in Zoho whose answer was lost.
+     *
+     * @throws AZohoException while it is not known whether that create made one
+     */
+    public function adoptLost(OrderSnapshot $order, Connection $connection): ?ExternalReference
     {
+        $reference = $this->reference($order, $connection);
+
+        if ($reference !== null || $this->attempt($order, $connection) === null) {
+            return $reference;
+        }
+
+        return $this->create($order, $connection, InvoiceTrigger::MANUAL, null, true);
+    }
+
+    /**
+     * Creates the invoice, or finds the one an interrupted run created, and keeps its reference.
+     *
+     * @param bool $adopt only finds one, for an order that may get no new one
+     * @return ExternalReference|null null when there is none and the order may not get one, also when that changed since it was read
+     */
+    private function create(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt, bool $adopt = false): ?ExternalReference
+    {
+        $none = new PolicyException(self::SKIPPED_STATUS, 'The order is not exportable.');
+        $refused = $adopt ? $none : null;
         $key = $this->key($order, $connection, 'invoice.create');
         $draft = null;
-        $refused = null;
 
         try {
-            $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
+            $draft = $refused !== null ? null : $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
         } catch (AZohoException $e) {
             // An invoice sent before is still looked up; only a new one needs the order to be right.
             $refused = $this->attempt($order, $connection) === null ? throw $e : $e;
@@ -307,20 +343,29 @@ final class InvoiceExporter
         try {
             // One create per order: an order corrected after a refusal is not another request.
             $invoice = $this->operations->write($connection, 'invoice.create', $key, ['order' => ConnectionRouter::orderType($order) . '-' . $order->localId],
-                function () use ($order, $client, $draft, $refused, $connection): array {
+                function () use ($order, $client, $draft, $refused, $none, $connection): array {
                     if ($draft === null) {
                         throw $refused;
                     }
 
                     $this->references->attach(new ReferenceBinding($this->query($order, $connection, self::ATTEMPT), self::attemptId($order, $connection), self::sent($order, $draft)));
 
+                    if (!$this->stillExportable($order)) {
+                        throw $none;
+                    }
+
                     return $this->send($client, $draft, $connection);
                 },
-                function () use ($order, $client, $draft, $connection, $key, &$ambiguous): Recovery {
+                function (OperationContext $context) use ($order, $client, $draft, $connection, $key, &$ambiguous): Recovery {
                     $found = $this->search($client, $this->attempt($order, $connection) ?? self::sent($order, $draft), $connection, $key);
 
                     if ($found === null) {
                         return Recovery::inconclusive('Zoho returned more invoices than one page for the reference.');
+                    }
+
+                    // Neither a second one nor the end of a cancellation may come before it.
+                    if ($found === [] && ZohoOperations::mayStillLand($context->lastDispatchedAt ?? $context->createdAt)) {
+                        return Recovery::inconclusive('The invoice was sent a moment ago and may still appear in Zoho.');
                     }
 
                     $ambiguous = count($found) > 1 ? array_column($found, 'zoho_id') : [];
@@ -331,6 +376,8 @@ final class InvoiceExporter
                         default => Recovery::inconclusive('Zoho holds several invoices with the reference.'),
                     };
                 });
+        } catch (PolicyException $e) {
+            return $e === $none ? null : throw $e;
         } catch (InDoubtException $e) {
             if ($ambiguous === []) {
                 throw $e;
@@ -354,10 +401,32 @@ final class InvoiceExporter
             'adopted' => (bool) ($invoice['adopted'] ?? false),
             'revision' => 0,
         ]);
-        // Against what was sent: the caller compares it with the order as it is now.
-        $this->documents->store($connection, $order, $reference, $invoice, $sent['order_total'], $sent['tolerance']);
+        // Against what was sent: the caller compares it with the order as it is now. Who adopted the invoice meanwhile, such as its cancellation, knows it better.
+        $this->documents->store($connection, $order, $reference, $invoice, $sent['order_total'], $sent['tolerance'], true);
 
         return $reference;
+    }
+
+    /** Whether the shop has the order as one to invoice right now, whatever it was when this run read it. */
+    private function stillExportable(OrderSnapshot $order): bool
+    {
+        try {
+            return self::exportable($this->orders->get($order->localId));
+        } catch (NotFoundException) {
+            return false;
+        }
+    }
+
+    /** Whether the shop has the order as cancelled right now, whatever it was when this run read it. */
+    public function stillCancelled(OrderSnapshot $order): bool
+    {
+        try {
+            $now = $this->orders->get($order->localId);
+
+            return $now->status === InvoiceCanceller::CANCELLED && !$now->deleted;
+        } catch (NotFoundException) {
+            return false;
+        }
     }
 
     /** @return array{order_hash: string, contact_id: string, reference: string, date: string, order_total: string, tolerance: string} */
@@ -554,24 +623,59 @@ final class InvoiceExporter
 
         $client = $this->clients->forConnection($connection);
         $path = '/invoices/' . rawurlencode($reference->externalId);
-        $operation = $mail ? 'invoice.email' : 'invoice.mark_sent';
-        $result = $this->operations->write($connection, $operation, $this->key($order, $connection, $operation), ['invoice_id' => $reference->externalId],
-            static function () use ($client, $path, $mail, $email, $open, $current): array {
-                if (!$open) {
-                    return ['status' => $current['status']];
-                }
+        $operation = $mail ? self::EMAIL : self::MARK_SENT;
+        $cancelled = new PolicyException(self::SKIPPED_STATUS, 'The order is not exportable any more.');
+        $lost = false;
 
-                $mail ? $client->post($path . '/email', ['to_mail_ids' => [$email]]) : $client->post($path . '/status/sent');
+        try {
+            $result = $this->operations->write($connection, $operation, $this->key($order, $connection, $operation), ['invoice_id' => $reference->externalId],
+                function () use ($order, $client, $path, $mail, $email, $open, $current, $cancelled, &$lost): array {
+                    if (!$open) {
+                        return ['status' => $current['status']];
+                    }
 
-                return ['status' => 'sent'];
-            },
-            function () use ($connection, $reference): Recovery {
-                $current = $this->read($connection, $reference->externalId);
+                    // The operation is on record as running by now: a cancellation this does not show yet finds it and waits.
+                    if (!$this->stillExportable($order)) {
+                        throw $lost ? new InDoubtException('The order is not exportable any more, and its invoice may still become sent.') : $cancelled;
+                    }
 
-                return $current !== null && $current['status'] !== InvoiceDocuments::DRAFT ? Recovery::found(['status' => $current['status']]) : Recovery::absent();
-            }, OperationClass::FINANCIAL_WRITE);
+                    $mail ? $client->post($path . '/email', ['to_mail_ids' => [$email]]) : $client->post($path . '/status/sent');
+
+                    return ['status' => 'sent'];
+                },
+                function (OperationContext $context) use ($connection, $reference, &$lost): Recovery {
+                    $current = $this->read($connection, $reference->externalId);
+                    $lost = ZohoOperations::mayStillLand($context->lastDispatchedAt ?? $context->createdAt);
+
+                    return $current !== null && $current['status'] !== InvoiceDocuments::DRAFT ? Recovery::found(['status' => $current['status']]) : Recovery::absent();
+                }, OperationClass::FINANCIAL_WRITE);
+        } catch (PolicyException $e) {
+            if ($e !== $cancelled) {
+                throw $e;
+            }
+
+            // The cancellation may have voided it since it was read above.
+            $this->refresh($connection, $reference->externalId);
+
+            return;
+        }
+
         // A recovery may find it paid or void meanwhile.
         $this->documents->status($row, (string) ($result['status'] ?? 'sent'));
+    }
+
+    /** Whether the invoice may be on its way out of being a draft: another run marks it as sent or mails it, or did lately without an answer. */
+    public function finalizing(OrderSnapshot $order, Connection $connection): bool
+    {
+        return $this->operations->open([$this->key($order, $connection, self::MARK_SENT), $this->key($order, $connection, self::EMAIL)]);
+    }
+
+    /** Whether the total of an invoice is the one of the order, within the rounding tolerance. */
+    public function agrees(OrderSnapshot $order, Connection $connection, string $total): bool
+    {
+        $expected = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+
+        return Decimal::cmp(Decimal::abs(Decimal::sub($total, $expected)), $this->tolerance($order, $connection)) <= 0;
     }
 
     /** The stored row; read from Zoho when a crash came between the reference and the row. */

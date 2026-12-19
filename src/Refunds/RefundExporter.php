@@ -49,7 +49,10 @@ final class RefundExporter
     private const PREFIX = 'REFUND-';
     private const MAX_REFERENCE = 50;
 
-    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    /**
+     * @param array<string, mixed> $package `cms.settings.aZoho`
+     * @param (\Closure(OrderSnapshot): void)|null $onSettled runs whenever a refund left its credit note settled in Zoho
+     */
     public function __construct(
         private readonly InvoiceExporter $invoices,
         private readonly PaymentExporter $payments,
@@ -59,6 +62,7 @@ final class RefundExporter
         private readonly ExternalReferenceRepository $references,
         private readonly ZohoOperations $operations,
         private readonly array $package,
+        private readonly ?\Closure $onSettled = null,
     ) {
     }
 
@@ -85,9 +89,10 @@ final class RefundExporter
         $reference = $this->references->find($this->query($refund, $connection));
 
         if ($reference === null) {
-            $invoice = $this->invoices->reference($order, $connection);
+            $exportable = InvoiceExporter::exportable($order);
+            $invoice = $exportable ? $this->invoices->reference($order, $connection) : $this->invoices->adoptLost($order, $connection);
 
-            if ($invoice === null && !InvoiceExporter::exportable($order)) {
+            if ($invoice === null && !$exportable) {
                 // Cancelled before it was invoiced: there is nothing to credit, and no invoice to wait for.
                 return ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId];
             }
@@ -107,7 +112,48 @@ final class RefundExporter
         // On every run, so one that ended right before this is made up for.
         $this->invoices->refresh($connection, (string) $reference->metadata['invoice_id']);
 
+        if ($this->onSettled !== null) {
+            ($this->onSettled)($order);
+        }
+
         return self::receipt($reference, $order);
+    }
+
+    /**
+     * Whether credit notes cover the whole invoice, as Zoho has them now. One aZoho made counts once it is settled and
+     * used up, one made by hand as far as it is applied to the invoice.
+     *
+     * @param array<string, mixed> $invoice as Zoho has it now
+     * @return bool|null null while a credit note aZoho made is not settled
+     */
+    public function credited(Connection $connection, string $invoiceId, array $invoice): ?bool
+    {
+        if ($this->documents->pending($connection, $invoiceId)) {
+            return null;
+        }
+
+        $total = Decimal::of($invoice['total'] ?? '0');
+        $credited = Decimal::of($invoice['credits_applied'] ?? '0');
+
+        foreach ($this->documents->confirmed($connection, $invoiceId) as $id) {
+            $creditNote = $this->read($connection, $id);
+            $this->documents->refresh($connection, $id, $creditNote);
+
+            if ($creditNote === null || $creditNote['status'] === InvoiceDocuments::VOID) {
+                continue;
+            }
+
+            $metadata = array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$id], $connection->id(), $connection->environment()))[0]->metadata ?? [];
+
+            if (($metadata['settled'] ?? false) !== true || $creditNote['status'] === InvoiceDocuments::DRAFT || Decimal::cmp($creditNote['balance'], '0') !== 0) {
+                return null;
+            }
+
+            // What went to the invoice is in its `credits_applied` already.
+            $credited = Decimal::add($credited, Decimal::sub($creditNote['total'], (string) ($metadata['applied'] ?? '0')));
+        }
+
+        return Decimal::cmp($total, '0') > 0 && Decimal::cmp($credited, $total) >= 0;
     }
 
     /** Creates the credit note, or finds the one an interrupted run created, and keeps its reference. */
@@ -155,6 +201,7 @@ final class RefundExporter
      */
     private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, Money $share, string $invoiceId, bool $single): array
     {
+        $seen = $this->clients->clock()->now();
         $invoice = $this->invoices->raw($connection, $invoiceId);
         $label = 'Zoho invoice ' . ($invoice['invoice_number'] ?? $invoiceId) . " of order {$order->localId}";
         $context = ['order' => $order->localId, 'invoice_id' => $invoiceId];
@@ -185,7 +232,7 @@ final class RefundExporter
             $this->account($event, $connection);
         }
 
-        $this->keep($connection, $order, $refund, $invoiceId, $invoice, $amount, $label);
+        $this->keep($connection, $order, $refund, $invoiceId, $invoice, $amount, $label, $seen);
         $sent = [
             'reference' => self::reference($refund),
             'customer_id' => (string) ($invoice['customer_id'] ?? ''),
@@ -220,8 +267,9 @@ final class RefundExporter
      * All credit notes of an invoice together never exceed it; one made by hand counts as far as it is applied to the invoice.
      *
      * @param array<string, mixed> $invoice
+     * @param \DateTimeImmutable $seen when it was read first
      */
-    private function keep(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, array $invoice, string $amount, string $label): void
+    private function keep(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, array $invoice, string $amount, string $label, \DateTimeImmutable $seen): void
     {
         // Also makes sure of the stored invoice, whose row is the lock.
         $this->invoices->describe($order, $connection);
@@ -239,7 +287,7 @@ final class RefundExporter
         $elsewhere = Decimal::sub(Decimal::of($invoice['credits_applied']), $applied);
         $total = Decimal::of($invoice['total'] ?? '0');
 
-        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount)) {
+        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount, $seen)) {
             throw new PolicyException(PolicyException::CREDIT_EXCEEDS_INVOICE, "Less than {$amount} of {$label} is left to credit.",
                 ['order' => $order->localId, 'invoice_id' => $invoiceId, 'amount' => $amount]);
         }

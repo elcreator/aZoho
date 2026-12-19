@@ -27,7 +27,7 @@ mapping. `payments.export = false` keeps aZoho from recording payments at all.
 - A deposit and the rest are two payments of the same invoice.
 - One payment for several orders of one customer is one Zoho payment applied to all their invoices. A payment of orders
   of several customers is not split: it is parked.
-- The share of an order cancelled before it got an invoice is not recorded.
+- The share of an order cancelled before it got an invoice is not recorded. While that invoice is on its way, the payment is retried.
 - Provider fees are not recorded.
 
 ## When a payment waits for you

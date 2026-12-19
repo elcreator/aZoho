@@ -73,8 +73,8 @@ Scripts can queue it with `POST connections/{id}/metadata/enqueue` of the aZoho 
 ## Orders
 
 The invoices aZoho exported over a connection, newest first, 20 a page: status, total and amount due as aZoho last saw them,
-with links to the invoice in Zoho and to the deliveries, documents and log of the order. Filter by status, or by **Differs from the
-order**. The list shows one connection at a time; an order id is looked up in all of them, also when the order has no invoice yet.
+with links to the invoice in Zoho and to the deliveries, documents and log of the order. Filter by status, by **Differs from the
+order**, or by **Differs, accepted** for those somebody [accepted](#accepting-a-difference). Void and deleted invoices are in neither. The list shows one connection at a time; an order id is looked up in all of them, also when the order has no invoice yet.
 A link to one order is `?tab=zoho&q={order id}` of aFina's module.
 
 Above the first page the list counts the deliveries of the connection that wait or failed and links to them in aFina. An order
@@ -84,7 +84,7 @@ whose first export waits, for example for a mapping, has no invoice and so no ro
 
 | Shown | Solved in |
 | --- | --- |
-| The order changed after its invoice, the total was changed in Zoho, or the two differ | Zoho. A draft that differs is not sent by aZoho. The note goes once an export or the status check finds them equal, not always at once |
+| The order changed after its invoice, the total was changed in Zoho, or the two differ | Zoho. A draft that differs is not sent by aZoho. The note goes once an export or the status check finds them equal, not always at once, or when you [accept the difference](#accepting-a-difference) |
 | The invoice was deleted in Zoho | your accountant decides; aZoho creates no second one ([Status](status.md)) |
 | **Waits for you** or **Failed**, with the code of an order change, payment or refund | the delivery in aFina, which the link opens |
 
@@ -95,7 +95,7 @@ more. aFina's Deliveries shows all. Above 100 the counts say `100+`. The orders 
 
 A list ends at page 500; the filter finds older records.
 
-Buttons, each of which only queues work, and only for a connection that is active with the export switched on:
+Buttons, which only queue work, except for **Accept the difference** ([below](#accepting-a-difference)), and only for a connection that is active with the export switched on:
 
 - **Export now** / **Export again** queues the job `azoho.push`, as `azoho:invoice:export` does at once
   ([Invoices](invoices.md#when-an-order-is-invoiced)). Not offered for a void or deleted invoice.
@@ -107,6 +107,50 @@ Buttons, each of which only queues work, and only for a connection that is activ
 
 Scripts use `POST orders/scommerce.order/{order}/void` of the aZoho module with `reason` and `Accept: application/json`, which answers
 `{"ok": true, "delivery": "..."}`, or `azoho.order.void_not_waiting` when there is nothing to run.
+
+### Accepting a difference
+
+Sometimes the invoice is right although it differs from the order. **Accept the difference** says so: the order no longer counts as one
+that needs you, and the list shows who accepted it, when and why. A reason is required.
+
+You accept one pair: the order as the shop has it and the invoice as Zoho has it at that moment. aZoho reads both again first. If either
+no longer has the total the page showed, nothing is accepted; reload the page and look again. This is the only button
+that reads Zoho at once. It changes nothing there.
+
+**It stops nothing but the note.** The invoice still counts as different wherever aZoho decides something:
+
+- aZoho never sends or rewrites an accepted draft. Send it in Zoho by hand.
+- The cancellation of the order, its payments and its refunds go as they would without it.
+
+**When it ends.** It holds while the content of both sides stays the same. Then the note is back with the new amounts, and you can
+accept the new difference:
+
+| What happens | The acceptance |
+| --- | --- |
+| A payment or credit on the invoice, another amount due | holds |
+| The invoice is sent, viewed or becomes overdue; another due date, invoice date, number, note or template | holds |
+| The order is saved without a change, or gets another status or payment status | holds |
+| Another delivery method, delivery address or tracking number, at the same price and in the same country | holds |
+| Another phone number, language or site of the order | holds |
+| The total of the order or of the invoice changes, even by one cent | ends |
+| Other lines: name, SKU or item, quantity, price, discount or, on the invoice, description | ends, also with the same total |
+| Other taxes, delivery price or adjustment | ends, also with the same total |
+| Another buyer: customer, name, company, VAT or company id, or email of the order | ends, also with the same total |
+| Another currency or billing address, or a delivery country that is not the billing one | ends, also with the same total |
+| The totals become equal | ends; there is nothing to accept any more |
+| The invoice is voided or deleted in Zoho | ends; nothing is asked about such an invoice |
+
+An ended acceptance never comes back, also when the old amounts do. A change of the order counts once aFina delivered it; a change in Zoho
+once the [status check](status.md) saw it, so without the check only what an export, a payment or a cancellation finds ends it. The order
+of the lines does not matter.
+
+**Earlier acceptances** on the order lists the ended ones with their amounts, reason, and when and why they ended. They are kept in
+`azoho_accepted_differences`. The content itself is kept as a hash only; do not write personal data into the reason.
+
+Scripts use `POST orders/scommerce.order/{order}/accept-difference` of the aZoho module with `reason`, the totals that were looked at as
+`order_total` and `invoice_total`, and `Accept: application/json`. It answers `{"ok": true, "accepted": 12}`, or with status 409
+`azoho.difference.changed` (other totals by now), `azoho.difference.none` (nothing to accept), `azoho.difference.currency` (the invoice has
+another currency than the order) or `azoho.difference.accepted` (accepted already by somebody else or for another reason).
 
 ## Sync log
 

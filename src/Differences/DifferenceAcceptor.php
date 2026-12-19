@@ -132,7 +132,8 @@ final class DifferenceAcceptor
                 'accepted_by_name' => $name,
                 'reason' => $reason,
             ]);
-        });
+            // Two first acceptances at once can block each other in MySQL.
+        }, 3);
 
         return is_int($accepted) ? $accepted : throw $accepted;
     }

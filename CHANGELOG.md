@@ -36,8 +36,17 @@ accountant. A refund of money Zoho does not show as paid, for example with `paym
 `AZOHO_POLICY_REFUND_UNPAID`. A partly paid order that is cancelled gets all of its invoice credited once the money is refunded. Run the migrations:
 refunds need the new column `azoho_documents.refund_total`.
 
+**Upgrade note for accepted differences:** run the migrations; exports, payments, cancellations and the status check need the new table
+`azoho_accepted_differences`. Nothing is accepted by the update. The Orders list no longer shows a difference on void or deleted invoices.
+
 ### Added
 
+- **Accept the difference** on the Orders list: a manager with `azoho_manage` says with a reason that an invoice may differ from its
+  order. It holds for exactly that content of both and ends when either changes, also at the same total; payments, sending and delivery
+  changes do not end it. aZoho still does not send or rewrite such a draft, and cancellations and refunds go as before. The
+  order shows who accepted what and why, also for ended ones, and the new filter **Differs, accepted** lists them. For scripts
+  `POST orders/{type}/{order}/accept-difference`. The status check reads an accepted invoice by id, at most 10 a run, only after Zoho changed it.
+  See [Accepting a difference](docs/manager.md#accepting-a-difference).
 - **Orders, Sync log and Tasks on the Zoho tab.** Orders lists the exported invoices with their status in Zoho and what each order needs:
   an invoice that differs from its order or was deleted in Zoho, and deliveries that wait or failed, with the reason and a link to
   where it is solved. **Export now** queues an export; **Try the void again** runs the waiting cancellation of an order with all its

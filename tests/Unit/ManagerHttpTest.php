@@ -183,6 +183,7 @@ it('registers the public callback and the manager routes', function () {
             'azoho.manager.organizations' => 'GET|HEAD connections/{id}/organizations',
             'azoho.manager.organization' => 'POST connections/{id}/organization',
             'azoho.manager.metadata_refresh' => 'POST connections/{id}/metadata/refresh',
+            'azoho.manager.metadata_enqueue' => 'POST connections/{id}/metadata/enqueue',
             'azoho.manager.disconnect' => 'POST connections/{id}/disconnect',
         ]);
 });

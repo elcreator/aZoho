@@ -1,0 +1,284 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Readiness;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Mappings\MappingValue;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Mappings\Mappings;
+use Elcreator\aZoho\OAuth\DataCentre;
+use Elcreator\aZoho\OAuth\Scopes;
+use Elcreator\aZoho\OAuth\ZohoGrant;
+use Elcreator\aZoho\Payments\PaymentMethodCodes;
+use Elcreator\aZoho\Support\Clock;
+use Elcreator\aZoho\Support\Lang;
+use Elcreator\aZoho\Support\Settings;
+use Elcreator\aZoho\Tax\MappedTaxResolver;
+use Elcreator\aZoho\Tax\TaxResolverInterface;
+
+/**
+ * Whether a connection may start exporting (§26.3). Reads only what is stored: the connection, its
+ * snapshot, the mappings and the settings. It never calls Zoho and never writes.
+ *
+ * It decides one thing, switching `export_enabled` on ({@see \Elcreator\aZoho\Connections\ZohoConnectionSource});
+ * a running export never asks it. A point that cannot be read counts as missing.
+ */
+final class ReadinessChecker
+{
+    public const SNAPSHOT_MAX_AGE = 86400;
+
+    private const LISTED = 3;
+
+    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    public function __construct(
+        private readonly ZohoConnections $connections,
+        private readonly Mappings $mappings,
+        private readonly TaxResolverInterface $taxes,
+        private readonly PaymentMethodCodes $methods,
+        private readonly array $package,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    /** @param array<string, mixed>|null $fields the settings about to be stored, when they differ from the stored ones */
+    public function check(Connection $connection, ?array $fields = null): Readiness
+    {
+        $fields ??= $connection->config();
+
+        return new Readiness([
+            $this->item('sign_in', ReadinessItem::FIX_CONNECTION, fn () => $this->signIn($connection, $fields)),
+            $this->item('organization', ReadinessItem::FIX_CONNECTION, fn () => $this->organization($connection, $fields)),
+            $this->item('snapshot', ReadinessItem::FIX_REFRESH, fn () => $this->snapshot($connection)),
+            $this->item('currencies', ReadinessItem::FIX_MAPPINGS, fn () => $this->currencies($connection)),
+            $this->item('payment_methods', ReadinessItem::FIX_MAPPINGS, fn () => $this->paymentMethods($connection)),
+            $this->item('taxes', ReadinessItem::FIX_MAPPINGS, fn () => $this->taxes($connection)),
+            $this->item('accounts', ReadinessItem::FIX_MAPPINGS, fn () => $this->accounts($connection)),
+            // Routes are shared rows, which aFina's Mappings tab does not edit: the text names the command.
+            $this->item('routing', null, fn () => $this->routing($connection)),
+            new ReadinessItem('accountant', ReadinessItem::UNCONFIRMED, Lang::get('readiness_accountant_unconfirmed')),
+            new ReadinessItem('deposits', ReadinessItem::UNCONFIRMED, Lang::get('readiness_deposits_unconfirmed')),
+        ]);
+    }
+
+    /** @param \Closure(): array{0: bool, 1: string, 2?: string} $check met, detail and a fix other than the usual one */
+    private function item(string $key, ?string $fix, \Closure $check): ReadinessItem
+    {
+        try {
+            $result = $check();
+        } catch (\Throwable $e) {
+            // The class only: a message may hold what the failing part read.
+            $result = [false, Lang::get('readiness_unreadable', ['error' => (new \ReflectionClass($e))->getShortName()])];
+        }
+
+        return $result[0]
+            ? new ReadinessItem($key, ReadinessItem::OK, $result[1])
+            : new ReadinessItem($key, ReadinessItem::MISSING, $result[1], $result[2] ?? $fix);
+    }
+
+    /** @param array<string, mixed> $fields */
+    private function signIn(Connection $connection, array $fields): array
+    {
+        $credentials = $connection->hasCredentials() ? $this->connections->repository()->credentials($connection->id()) : [];
+
+        if (($credentials[ZohoGrant::REFRESH_TOKEN] ?? '') === '') {
+            return [false, Lang::get('readiness_sign_in_none')];
+        }
+
+        $recorded = (string) ($connection->config()['accounts_server'] ?? '');
+
+        // Scopes Zoho did not list count as granted, as in the connection check.
+        if (Scopes::missing(ZohoGrant::scopes($credentials) ?? Scopes::required()) !== []
+            || ($recorded !== '' && $recorded !== DataCentre::tryFrom((string) ($fields['data_centre'] ?? ''))?->accountsUrl())) {
+            return [false, Lang::get('readiness_sign_in_again')];
+        }
+
+        return in_array($connection->status(), ['active', 'degraded'], true)
+            ? [true, Lang::get('readiness_sign_in_ok')]
+            : [false, Lang::get('readiness_sign_in_status', ['status' => $connection->status()])];
+    }
+
+    /** @param array<string, mixed> $fields */
+    private function organization(Connection $connection, array $fields): array
+    {
+        $chosen = (string) ($fields['organization_id'] ?? '');
+        $config = $connection->config();
+
+        if ($chosen === '') {
+            return [false, Lang::get('readiness_organization_none')];
+        }
+
+        // A choice made in the same save is claimed and read from Zoho only after it.
+        if ($chosen !== (string) ($config['organization_id'] ?? '') || ZohoConnections::organizationPending($connection)) {
+            return [false, Lang::get('readiness_organization_pending')];
+        }
+
+        $name = is_array($config['organization'] ?? null) ? (string) ($config['organization']['name'] ?? '') : '';
+
+        return [true, $name !== '' ? $name : $chosen];
+    }
+
+    private function snapshot(Connection $connection): array
+    {
+        $fetched = $connection->config()['org_snapshot']['fetched_at'] ?? null;
+        $at = is_string($fetched) && $fetched !== '' ? strtotime($fetched) : false;
+
+        if ($at === false) {
+            return [false, Lang::get('readiness_snapshot_none')];
+        }
+
+        $time = gmdate('Y-m-d H:i', $at) . ' UTC';
+
+        return $this->clock->now()->getTimestamp() - $at < self::SNAPSHOT_MAX_AGE
+            ? [true, Lang::get('readiness_snapshot_ok', ['time' => $time])]
+            : [false, Lang::get('readiness_snapshot_old', ['time' => $time])];
+    }
+
+    private function currencies(Connection $connection): array
+    {
+        $configured = Settings::get($connection, $this->package, 'readiness.currencies', 'auto');
+        $base = strtoupper((string) ($connection->config()['organization']['currency_code'] ?? ''));
+        $auto = !is_array($configured);
+
+        if ($auto && $base === '') {
+            return [false, Lang::get('readiness_currencies_unknown'), ReadinessItem::FIX_REFRESH];
+        }
+
+        $wanted = $auto ? [$base] : array_values(array_unique(array_map('strtoupper', array_filter($configured, static fn ($c) => is_string($c) && $c !== ''))));
+        $snapshot = is_array($connection->config()['org_snapshot'] ?? null) ? $connection->config()['org_snapshot'] : null;
+        $missing = array_values(array_filter($wanted, function (string $currency) use ($connection, $snapshot): bool {
+            $id = $this->mappings->resolve(MappingDomains::CURRENCY, $currency, $connection);
+
+            // An id the organization does not have would be refused with the first contact.
+            return !is_scalar($id) || trim((string) $id) === '' || MappingDomains::check(MappingDomains::CURRENCY, $currency, $id, $snapshot)['warning'] !== null;
+        }));
+
+        return match (true) {
+            $missing !== [] => [false, Lang::get('readiness_currencies_missing', ['list' => self::some($missing)])],
+            $auto => [true, Lang::get('readiness_currencies_auto', ['list' => $base])],
+            default => [true, implode(', ', $wanted)],
+        };
+    }
+
+    private function paymentMethods(Connection $connection): array
+    {
+        if (!(bool) Settings::get($connection, $this->package, 'payments.export', true)) {
+            return [true, Lang::get('readiness_payment_methods_off')];
+        }
+
+        $domains = [MappingDomains::PAYMENT_MODE];
+
+        if (!(bool) Settings::get($connection, $this->package, 'payments.allow_default_account', false)) {
+            $domains[] = MappingDomains::DEPOSIT_ACCOUNT;
+        }
+
+        $codes = $this->methods->active($connection->environment());
+        $missing = [];
+
+        foreach ($domains as $domain) {
+            if ($codes === []) {
+                // Nothing names the methods, so one row of the domain is the most that can be asked for.
+                if (!$this->mappings->anyIn($domain, $connection->id(), $connection->environment()) && !$this->mappings->anyIn($domain, '', $connection->environment())) {
+                    $missing[] = $domain . '[*]';
+                }
+
+                continue;
+            }
+
+            foreach ($codes as $code) {
+                $value = $this->mappings->resolve($domain, $code, $connection);
+
+                if (!is_scalar($value) || trim((string) $value) === '') {
+                    $missing[] = "{$domain}[{$code}]";
+                }
+            }
+        }
+
+        return match (true) {
+            $missing !== [] => [false, Lang::get('readiness_payment_methods_missing', ['list' => self::some($missing)])],
+            $codes === [] => [true, Lang::get('readiness_payment_methods_unknown')],
+            default => [true, Lang::get('readiness_payment_methods_ok', ['list' => implode(', ', $codes)])],
+        };
+    }
+
+    private function taxes(Connection $connection): array
+    {
+        $requirements = $this->taxes->describeRequirements($connection);
+
+        // No country to check the mappings for; a project's own resolver may need nothing.
+        if ($requirements === [] && $this->taxes instanceof MappedTaxResolver) {
+            return [false, Lang::get('readiness_taxes_unknown'), ReadinessItem::FIX_REFRESH];
+        }
+
+        $missing = [];
+
+        foreach ($requirements as $row) {
+            if (is_array($row) && ($row['status'] ?? 'ok') !== 'ok') {
+                $missing[] = implode('|', array_map(static fn (string $part) => is_scalar($row[$part] ?? null) && (string) $row[$part] !== '' ? (string) $row[$part] : '*',
+                    ['country', 'tax_class', 'customer_kind', 'line_kind']));
+            }
+        }
+
+        return $missing === [] ? [true, Lang::get('readiness_taxes_ok')] : [false, Lang::get('readiness_taxes_missing', ['list' => self::some(array_values(array_unique($missing)))])];
+    }
+
+    /** The service items the enabled settings put on invoices. `advance` is not asked for: retainers are not built. */
+    private function accounts(Connection $connection): array
+    {
+        $setting = fn (string $key, string $default) => (string) Settings::get($connection, $this->package, $key, $default);
+        $needed = array_keys(array_filter([
+            'shipping' => $setting('shipping.mode', 'line') !== 'shipping_charge',
+            'adjustment' => $setting('cost_mismatch.policy', 'fail') === 'adjustment_line',
+            'adhoc' => $setting('items.mode', 'match_or_create') === 'adhoc',
+        ]));
+        $missing = array_values(array_filter($needed, function (string $purpose) use ($connection): bool {
+            $id = $this->mappings->exact(MappingDomains::ACCOUNT, $purpose, $connection->id(), $connection->environment());
+
+            return !is_scalar($id) || trim((string) $id) === '';
+        }));
+
+        return match (true) {
+            $missing !== [] => [false, Lang::get('readiness_accounts_missing', ['list' => implode(', ', $missing)])],
+            $needed === [] => [true, Lang::get('readiness_accounts_none')],
+            default => [true, implode(', ', $needed)],
+        };
+    }
+
+    /** As ConnectionRouter would decide once this connection exports. */
+    private function routing(Connection $connection): array
+    {
+        $environment = $connection->environment();
+        $others = array_values(array_filter($this->connections->all(), static fn (Connection $c) => $c->environment() === $environment && $c->id() !== $connection->id()));
+        $routes = $this->mappings->list('', $environment, [MappingDomains::ROUTE]);
+
+        if ($routes === []) {
+            $exporting = array_filter($others, static fn (Connection $c) => $c->status() === 'active' && ($c->config()['export_enabled'] ?? false) === true);
+
+            // Two exporting connections without a route stop the orders of both.
+            return $exporting === [] ? [true, Lang::get('readiness_routing_only')]
+                : [false, Lang::get('readiness_routing_several', ['list' => self::some(array_map(static fn (Connection $c) => $c->accountKey(), array_values($exporting)))])];
+        }
+
+        $target = static fn (MappingValue $row) => is_scalar($row->value) ? (string) $row->value : '';
+        $known = [$connection->accountKey(), ...array_map(static fn (Connection $c) => $c->accountKey(), $others)];
+        $dead = array_values(array_map(static fn (MappingValue $row) => $row->sourceKey, array_filter($routes, static fn (MappingValue $row) => !in_array($target($row), $known, true))));
+
+        if ($dead !== []) {
+            return [false, Lang::get('readiness_routing_dead', ['list' => self::some($dead)])];
+        }
+
+        $own = array_values(array_map(static fn (MappingValue $row) => $row->sourceKey, array_filter($routes, static fn (MappingValue $row) => $target($row) === $connection->accountKey())));
+
+        return $own === [] ? [false, Lang::get('readiness_routing_none', ['key' => $connection->accountKey()])] : [true, self::some($own)];
+    }
+
+    /** @param list<string> $names */
+    private static function some(array $names): string
+    {
+        $more = count($names) - self::LISTED;
+
+        return implode(', ', array_slice($names, 0, self::LISTED)) . ($more > 0 ? ' ' . Lang::get('readiness_more', ['n' => $more]) : '');
+    }
+}

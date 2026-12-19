@@ -7,9 +7,9 @@ namespace Elcreator\aZoho\Http;
 use Elcreator\aZoho\Support\Lang;
 
 /**
- * The page a person gets from aZoho's module when it is not sent on to aFina's connections tab:
+ * The page a person gets from aZoho's module when it is not sent on to aFina's module:
  * aFina's manager module is turned off, the legacy OAuth return carries an error, or the person
- * may not view aZoho. aZoho has no screens of its own yet, so it lists the connections read-only
+ * may not view aZoho. aZoho's screens live in aFina's module, so it lists the connections read-only
  * and says where they are managed. Every value is escaped; nothing comes from the request but the
  * whitelisted OAuth outcome.
  */
@@ -58,6 +58,13 @@ final class ModulePage
         }
 
         return self::document($body . '</tbody></table>');
+    }
+
+    /** A refused form of the Zoho tab: why, and the way back. */
+    public static function refused(string $message, string $backUrl): string
+    {
+        return self::document('<h1>' . self::e(Lang::get('module_title')) . '</h1><p class="azoho-error" role="alert">' . self::e($message) . '</p>'
+            . '<p><a class="azoho-btn" href="' . self::e($backUrl) . '">' . self::e(Lang::get('module_back')) . '</a></p>');
     }
 
     private static function document(string $body): string

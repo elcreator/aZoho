@@ -56,7 +56,9 @@ since, nothing is guessed.
 - A refund delivered again finds its credit note. After a timeout or a crash aZoho reads Zoho before it sends a step
   again, and waits for you when Zoho does not give a clear answer.
 - All credit notes of an invoice together never exceed the invoice. One you made by hand counts as far as it is applied
-  to the invoice; one you made and refunded by hand is not seen, so ignore the delivery of that refund.
+  to the invoice; one you made and refunded by hand is not seen, so ignore the delivery of that refund. A credit note
+  of aZoho that you voided or deleted no longer counts. If you undo the application or the refund of one but keep the
+  credit note, the next refund of that invoice waits for you.
 - A credit note whose total, currency or customer differs from the refund is neither applied nor refunded.
 - A refund waits while the payment it belongs to is parked. If you entered that payment by hand, ignore its
   delivery, and the refund goes on.
@@ -83,6 +85,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_REFUND_RATE` | the refund is in a foreign currency and Zoho does not tell the rate of the invoice |
 | `AZOHO_POLICY_SPLIT_REFUND` | the refund covers several orders and does not say how much of it is for each |
 | `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` | the credit notes would be larger than the invoice, for example because you made one by hand |
+| `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone |
 | `AZOHO_CREDITNOTE_MISMATCH`, `AZOHO_CREDITNOTE_DRAFT`, `AZOHO_CREDITNOTE_CHANGED` | Zoho has the credit note, but with other amounts, as a draft, or already used, voided or deleted |
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |

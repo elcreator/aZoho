@@ -43,6 +43,9 @@ final class PolicyException extends AZohoException
     /** The credit notes of an invoice together would be larger than the invoice. */
     public const CREDIT_EXCEEDS_INVOICE = 'azoho.policy.credit_exceeds_invoice';
 
+    /** What Zoho shows as credited on the invoice does not fit the credit notes aZoho applied, so what is left cannot be told. */
+    public const CREDITS_UNCLEAR = 'azoho.policy.credits_unclear';
+
     /** A part of the invoice is refunded without naming lines, and `refund.partial_mode` leaves that to the accountant (§17.2). */
     public const PARTIAL_REFUND = 'azoho.creditnote.partial_needs_decision';
 

@@ -225,25 +225,65 @@ final class RefundExporter
     {
         // Also makes sure of the stored invoice, whose row is the lock.
         $this->invoices->describe($order, $connection);
-        $ids = $this->documents->confirmed($connection, $invoiceId);
-        $applied = '0';
+        $applied = $this->applied($connection, $invoiceId, $label);
 
-        foreach ($ids as $id) {
-            // It may have been voided or deleted in Zoho since.
-            $this->documents->refresh($connection, $id, $this->read($connection, $id));
+        if (!self::covers($invoice, $applied)) {
+            // Another refund may have been applied since the invoice was read.
+            $invoice = $this->invoices->raw($connection, $invoiceId) ?? [];
         }
 
-        foreach ($ids === [] ? [] : $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment()) as $own) {
-            $applied = Decimal::add($applied, (string) ($own->metadata['applied'] ?? '0'));
+        if (!self::covers($invoice, $applied)) {
+            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho does not show the {$applied} aZoho applied to {$label}.", ['order' => $order->localId, 'invoice_id' => $invoiceId]);
         }
 
-        $elsewhere = Decimal::sub(Decimal::of($invoice['credits_applied'] ?? '0'), $applied);
+        $elsewhere = Decimal::sub(Decimal::of($invoice['credits_applied']), $applied);
         $total = Decimal::of($invoice['total'] ?? '0');
 
-        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, Decimal::cmp($elsewhere, '0') > 0 ? $elsewhere : '0', $amount)) {
+        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount)) {
             throw new PolicyException(PolicyException::CREDIT_EXCEEDS_INVOICE, "Less than {$amount} of {$label} is left to credit.",
                 ['order' => $order->localId, 'invoice_id' => $invoiceId, 'amount' => $amount]);
         }
+    }
+
+    /** What aZoho's own credit notes that still stand in Zoho put on the invoice; also stores how Zoho has them now. */
+    private function applied(Connection $connection, string $invoiceId, string $label): string
+    {
+        $ids = $this->documents->confirmed($connection, $invoiceId);
+        $recorded = [];
+
+        // Before Zoho is read, so it can only show more than what is recorded.
+        foreach ($ids === [] ? [] : $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment()) as $own) {
+            $recorded[$own->externalId] = $own->metadata ?? [];
+        }
+
+        $applied = '0';
+
+        foreach ($ids as $id) {
+            $creditNote = $this->read($connection, $id);
+            $this->documents->refresh($connection, $id, $creditNote);
+
+            if ($creditNote === null || $creditNote['status'] === InvoiceDocuments::VOID) {
+                continue;
+            }
+
+            $own = (string) ($recorded[$id]['applied'] ?? '0');
+
+            // Less used than recorded: its application or refund was undone in Zoho, so `applied` no longer tells what is on the invoice.
+            if (Decimal::cmp(Decimal::sub($creditNote['total'], $creditNote['balance']), Decimal::add($own, (string) ($recorded[$id]['refunded'] ?? '0'))) < 0) {
+                throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho credit note {$creditNote['number']} of {$label} is no longer used as aZoho used it.",
+                    ['invoice_id' => $invoiceId, 'creditnote_id' => $id]);
+            }
+
+            $applied = Decimal::add($applied, $own);
+        }
+
+        return $applied;
+    }
+
+    /** @param array<string, mixed> $invoice as Zoho has it */
+    private static function covers(array $invoice, string $applied): bool
+    {
+        return is_numeric($invoice['credits_applied'] ?? null) && Decimal::cmp(Decimal::of($invoice['credits_applied']), $applied) >= 0;
     }
 
     /** Applies the credit note to what is left to pay on the invoice and refunds the rest (§17.2). */

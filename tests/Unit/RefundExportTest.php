@@ -391,6 +391,101 @@ it('never credits more than the invoice', function (Closure $before, string $kin
     }, DeliveryOutcome::PARKED],
 ]);
 
+/** Changes the only invoice in Zoho by hand: what is applied to it, and what is left to pay. */
+function azohoHandCredits(FakeZohoBooks $fake, float $applied): void
+{
+    $invoices = &azohoBooksRecords($fake, 'invoices');
+    $invoice = &$invoices[array_key_first($invoices)];
+    $invoice['credits_applied'] = $applied;
+    $invoice['balance'] = round($invoice['total'] - $invoice['payment_made'] - $applied, 2);
+}
+
+/** Changes the first credit note in Zoho by hand. */
+function azohoHandNote(FakeZohoBooks $fake, array $change): void
+{
+    $notes = &azohoBooksRecords($fake, 'creditnotes');
+    $id = array_key_first($notes);
+    $notes[$id] = $change + $notes[$id];
+}
+
+it('counts credits applied by hand beside the credit notes that still stand', function (int $paid, array $made, Closure $byHand, int $minor, ?string $code) {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    $paid === 0 ? ($this->invoice)() : ($this->pay)(azohoCapture(['813'], ['amount_minor' => $paid, 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => $paid]]]));
+
+    foreach ($made as $n => $amount) {
+        expect(($this->refund)(azohoRefund($amount, ['fact_id' => "made-{$n}"]), $package)->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+    }
+
+    $byHand($this);
+    $sent = ($this->sent)()[0];
+    // Delivered twice: what the first run learned must not change the answer.
+    $outcomes = array_map(fn () => ($this->refund)(azohoRefund($minor, ['fact_id' => 'last']), $package), range(1, 2));
+
+    expect(array_map(fn ($outcome) => $outcome->code, $outcomes))->toBe([$code ?? '', $code ?? ''])
+        ->and($outcomes[0]->kind)->toBe($code === null ? DeliveryOutcome::SUCCEEDED : DeliveryOutcome::PARKED)
+        ->and(($this->sent)()[0] - $sent)->toBe($code === null ? 1 : 0);
+})->with(function () {
+    $exceeds = 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE';
+    $unclear = 'AZOHO_POLICY_CREDITS_UNCLEAR';
+    $void = ['status' => 'void', 'balance' => 0.0];
+    $replace = fn (?array $change, float $applied) => function ($t) use ($change, $applied) {
+        if ($change === null) {
+            $notes = &azohoBooksRecords($t->fake, 'creditnotes');
+            unset($notes[array_key_first($notes)]);
+        } else {
+            azohoHandNote($t->fake, $change);
+        }
+
+        azohoHandCredits($t->fake, $applied);
+    };
+
+    return [
+        // The invoice is of 123.00.
+        'voided, the rest is enough' => [0, [6000], $replace($void, 63.0), 6000, null],
+        'voided, one cent is missing' => [0, [6000], $replace($void, 63.01), 6000, $exceeds],
+        'deleted, the rest is enough' => [0, [6000], $replace(null, 63.0), 6000, null],
+        'deleted, one cent is missing' => [0, [6000], $replace(null, 63.01), 6000, $exceeds],
+        'voided beside one that stands, the rest is enough' => [0, [4000, 3000], $replace($void, 63.0), 6000, null],
+        'voided beside one that stands, one cent is missing' => [0, [4000, 3000], $replace($void, 63.01), 6000, $exceeds],
+        'partly applied, the rest is enough' => [10000, [6000], fn () => null, 6300, null],
+        'partly applied, one cent is missing' => [10000, [6000], fn () => null, 6301, $exceeds],
+        'partly applied beside one by hand, the rest is enough' => [9000, [6000], fn ($t) => azohoHandCredits($t->fake, 36.0), 6000, null],
+        'partly applied beside one by hand, one cent is missing' => [9000, [6000], fn ($t) => azohoHandCredits($t->fake, 36.01), 6000, $exceeds],
+        'application undone, another credit in its place' => [0, [6000], $replace(['status' => 'open', 'balance' => 60.0], 70.0), 5300, $unclear],
+        'partial application undone, another credit in its place' => [10000, [6000], $replace(['status' => 'open', 'balance' => 23.0], 23.0), 6300, $unclear],
+        'less applied than aZoho applied' => [0, [6000], fn ($t) => azohoHandCredits($t->fake, 59.99), 6000, $unclear],
+        'applied credits not told' => [0, [], function ($t) {
+            $invoices = &azohoBooksRecords($t->fake, 'invoices');
+            unset($invoices[array_key_first($invoices)]['credits_applied']);
+        }, 6000, $unclear],
+        'voided, then opened again' => [0, [6000], function ($t) use ($replace, $void) {
+            $replace($void, 0.0)($t);
+            ($t->refund)(azohoRefund(100, ['fact_id' => 'meanwhile']), ['refund' => ['partial_mode' => 'single_line']]);
+            azohoHandNote($t->fake, ['status' => 'open', 'balance' => 60.0]);
+        }, 12200, $unclear],
+    ];
+});
+
+it('reads the invoice again when another refund of it was applied meanwhile', function () {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    ($this->invoice)();
+    $meanwhile = null;
+    DB::listen(function ($query) use (&$meanwhile, $package) {
+        // Between the invoice as read for this refund and the credit notes counted against it.
+        if ($meanwhile === null && str_contains($query->sql, 'azoho_documents') && preg_match('~/invoices/\d+$~', (string) $this->fake->lastCall()?->path) === 1) {
+            $meanwhile = false;
+            $meanwhile = ($this->refund)(azohoRefund(6000, ['fact_id' => 'meanwhile']), $package);
+        }
+    });
+    $outcome = ($this->refund)(azohoRefund(6300), $package);
+
+    expect($meanwhile?->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->code)->toBe('')
+        ->and(($this->records)('invoices')[0]['credits_applied'])->toBe(123.0);
+});
+
 it('waits for the invoice of an order that is invoiced later', function () {
     $outcome = ($this->refund)(azohoRefund(), ['payments' => ['defer_max_days' => 10]]);
 

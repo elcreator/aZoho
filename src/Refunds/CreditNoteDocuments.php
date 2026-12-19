@@ -45,10 +45,10 @@ final class CreditNoteDocuments
     {
     }
 
-    /** @return list<string> ids of the credit notes aZoho made for the invoice that still count */
+    /** @return list<string> ids of the credit notes aZoho made for the invoice; also voided ones, which Zoho can open again */
     public function confirmed(Connection $connection, string $invoiceId): array
     {
-        return array_map('strval', $this->counted($connection, $invoiceId)->where('status', '<>', self::PENDING)->pluck('zoho_id')->all());
+        return array_map('strval', $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereNotIn('status', [self::PENDING, InvoiceDocuments::DELETED])->pluck('zoho_id')->all());
     }
 
     /**

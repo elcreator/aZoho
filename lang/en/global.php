@@ -72,6 +72,7 @@ return [
     'error_azoho_policy_refund_rate' => 'The refund is in a foreign currency and Zoho does not tell the exchange rate of its invoice. Check the invoice in Zoho, then redeliver.',
     'error_azoho_policy_split_refund' => 'One refund covers several orders and does not say how much of it is for each. Create the credit notes in Zoho by hand.',
     'error_azoho_policy_credit_exceeds_invoice' => 'The credit notes of this invoice would be larger than the invoice. If the refund is in Zoho already, ignore this delivery; otherwise correct it in Zoho by hand.',
+    'error_azoho_policy_credits_unclear' => 'The credits on this invoice in Zoho do not match the credit notes aZoho applied to it, so it cannot tell how much is left to credit. Check the credit notes of the invoice in Zoho: correct them and redeliver, or create the credit note by hand and ignore this delivery.',
     'error_azoho_creditnote_partial_needs_decision' => 'Only a part of the invoice was refunded, without naming order lines. Create the credit note in Zoho by hand and ignore this delivery, or set refund.partial_mode to single_line.',
     'error_azoho_creditnote_lines_mismatch' => 'The refunded order lines could not be matched to the lines of the Zoho invoice. Create the credit note in Zoho by hand and ignore this delivery.',
     'error_azoho_creditnote_net_prices' => 'The Zoho invoice has prices without tax, and aZoho does not compute the net amount of a partial refund. Create the credit note in Zoho by hand and ignore this delivery.',

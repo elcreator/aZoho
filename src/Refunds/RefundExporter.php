@@ -227,12 +227,12 @@ final class RefundExporter
         $this->invoices->describe($order, $connection);
         $applied = $this->applied($connection, $invoiceId, $label);
 
-        if (!self::covers($invoice, $applied)) {
-            // Another refund may have been applied since the invoice was read.
+        if (Decimal::cmp($applied, '0') > 0) {
+            // Read before, it may lack one of these and so hide as much of what was credited by hand.
             $invoice = $this->invoices->raw($connection, $invoiceId) ?? [];
         }
 
-        if (!self::covers($invoice, $applied)) {
+        if (!is_numeric($invoice['credits_applied'] ?? null) || Decimal::cmp(Decimal::of($invoice['credits_applied']), $applied) < 0) {
             throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho does not show the {$applied} aZoho applied to {$label}.", ['order' => $order->localId, 'invoice_id' => $invoiceId]);
         }
 
@@ -278,12 +278,6 @@ final class RefundExporter
         }
 
         return $applied;
-    }
-
-    /** @param array<string, mixed> $invoice as Zoho has it */
-    private static function covers(array $invoice, string $applied): bool
-    {
-        return is_numeric($invoice['credits_applied'] ?? null) && Decimal::cmp(Decimal::of($invoice['credits_applied']), $applied) >= 0;
     }
 
     /** Applies the credit note to what is left to pay on the invoice and refunds the rest (§17.2). */

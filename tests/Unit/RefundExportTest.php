@@ -467,24 +467,29 @@ it('counts credits applied by hand beside the credit notes that still stand', fu
     ];
 });
 
-it('reads the invoice again when another refund of it was applied meanwhile', function () {
+it('reads the invoice again when another refund of it was applied meanwhile', function (float $byHand, int $minor, string $code) {
     $package = ['refund' => ['partial_mode' => 'single_line']];
     ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
     ($this->invoice)();
+    azohoHandCredits($this->fake, $byHand);
     $meanwhile = null;
     DB::listen(function ($query) use (&$meanwhile, $package) {
         // Between the invoice as read for this refund and the credit notes counted against it.
         if ($meanwhile === null && str_contains($query->sql, 'azoho_documents') && preg_match('~/invoices/\d+$~', (string) $this->fake->lastCall()?->path) === 1) {
             $meanwhile = false;
-            $meanwhile = ($this->refund)(azohoRefund(6000, ['fact_id' => 'meanwhile']), $package);
+            $meanwhile = ($this->refund)(azohoRefund(3000, ['fact_id' => 'meanwhile']), $package);
         }
     });
-    $outcome = ($this->refund)(azohoRefund(6300), $package);
+    $outcome = ($this->refund)(azohoRefund($minor), $package);
 
     expect($meanwhile?->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and($outcome->code)->toBe('')
-        ->and(($this->records)('invoices')[0]['credits_applied'])->toBe(123.0);
-});
+        ->and($outcome->code)->toBe($code)
+        ->and(($this->records)('creditnotes'))->toHaveCount($code === '' ? 2 : 1);
+})->with([
+    'nothing by hand' => [0.0, 9300, ''],
+    'beside a credit by hand, the rest is enough' => [40.0, 5300, ''],
+    'beside a credit by hand, one cent is missing' => [40.0, 5301, 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE'],
+]);
 
 it('waits for the invoice of an order that is invoiced later', function () {
     $outcome = ($this->refund)(azohoRefund(), ['payments' => ['defer_max_days' => 10]]);

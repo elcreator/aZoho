@@ -75,8 +75,9 @@ final class PaymentExporter
     }
 
     /**
-     * Checks whose the invoices of a payment are while one of them is a draft: exporting its order may send it, or
-     * write its customer anew. Without a draft nothing is asked, as the payment checks all of them before it is sent.
+     * Checks whose the invoices of a payment are before its orders are exported, while that may change something in Zoho:
+     * send or rewrite a draft, or create the invoice an order still lacks. Otherwise nothing is asked, as the payment
+     * checks all of them before it is sent.
      *
      * @param list<OrderSnapshot> $orders
      * @throws AZohoException PolicyException INVOICE_CUSTOMER, or Zoho did not answer
@@ -84,7 +85,7 @@ final class PaymentExporter
     public function assertCustomers(Connection $connection, IntegrationEvent $event, array $orders): void
     {
         if ($this->references->find($this->query(self::fact($event), $connection)) !== null
-            || array_filter($orders, fn (OrderSnapshot $order) => $this->invoices->isDraft($order, $connection)) === []) {
+            || array_filter($orders, fn (OrderSnapshot $order) => $this->invoices->isOpen($order, $connection)) === []) {
             return;
         }
 
@@ -405,10 +406,16 @@ final class PaymentExporter
 
         if ($found === [] && $unknown === []) {
             // Moved to another customer, day or amount in Zoho since: sending it again would double the money.
-            foreach ((array) $client->get('/customerpayments', ['reference_number' => $sent['reference']])->json('customerpayments', []) as $row) {
+            $response = $client->get('/customerpayments', ['reference_number' => $sent['reference']]);
+
+            foreach ((array) $response->json('customerpayments', []) as $row) {
                 if (is_array($row) && str_ends_with(trim((string) ($row['description'] ?? '')), self::mark($fact))) {
                     $changed[] = self::state($row)['zoho_id'];
                 }
+            }
+
+            if ($changed === [] && (bool) $response->json('page_context.has_more_page', false)) {
+                return null;
             }
         }
 

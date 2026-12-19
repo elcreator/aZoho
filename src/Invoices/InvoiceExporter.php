@@ -146,12 +146,12 @@ final class InvoiceExporter
         return $customer;
     }
 
-    /** Whether aZoho last saw the invoice of the order as a draft, so that an export or a payment may mark it as sent. */
-    public function isDraft(OrderSnapshot $order, Connection $connection): bool
+    /** Whether an export or a payment may still create the invoice of the order or mark it as sent, by what aZoho last saw of it. */
+    public function isOpen(OrderSnapshot $order, Connection $connection): bool
     {
         $reference = $this->reference($order, $connection);
 
-        return $reference !== null && $this->row($order, $connection, $reference)->status === InvoiceDocuments::DRAFT;
+        return $reference === null ? self::exportable($order) : $this->row($order, $connection, $reference)->status === InvoiceDocuments::DRAFT;
     }
 
     /**

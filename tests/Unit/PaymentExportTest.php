@@ -600,6 +600,34 @@ describe('an invoice of another customer', function () {
             ->and(($this->payments)())->toHaveCount(1);
     });
 
+    it('holds the invoice another order of the payment still lacks', function () {
+        ($this->export)('on_order', ['814']);
+        $before = ($this->move)(0, $this->contact);
+        $wrote = ($this->wrote)();
+
+        expect(($this->pay)(azohoCapture(['813', '814']))->code)->toBe($this->code)
+            ->and(($this->invoices)())->toHaveCount(1)
+            ->and(($this->wrote)())->toBe($wrote);
+
+        ($this->move)(0, $before);
+        expect(($this->pay)(azohoCapture(['813', '814']))->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+            ->and(array_column(($this->invoices)(), 'status'))->toBe(['paid', 'paid'])
+            ->and(($this->payments)())->toHaveCount(1);
+    });
+
+    it('is not paid when Zoho answers with another invoice or none', function (string $answered, string $trigger) {
+        ($this->export)($trigger, ['813']);
+        $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+        $id = array_key_first($invoices);
+        $invoices[$id]['invoice_id'] = $answered;
+        $wrote = ($this->wrote)();
+        $outcome = ($this->pay)(azohoCapture(), ['invoice' => ['trigger' => $trigger]]);
+
+        expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $this->code])
+            ->and($outcome->error)->toContain((string) $id)
+            ->and(($this->wrote)())->toBe($wrote);
+    })->with(['777', ''])->with(['manual', 'on_order']);
+
     it('is not marked as sent by an export either', function () {
         $this->fake->inject(Fault::serverError(503), 'POST', '/books/v3/invoices/*/status/sent', times: 10);
         azohoCatch(fn () => ($this->export)('on_order', ['813']));
@@ -709,6 +737,19 @@ describe('a payment whose answer was lost', function () {
         'of another customer' => [fn () => ['customer_id' => '42']],
         'of another amount' => [fn () => ['amount' => 122.99]],
     ]);
+});
+
+it('does not send again while Zoho has more payments of the reference than it lists', function () {
+    $this->fake->inject(Fault::timeout(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+    $payments = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'];
+
+    foreach (range(1, 201) as $id) {
+        $payments[(string) $id] = ['payment_id' => (string) $id, 'customer_id' => '42', 'reference_number' => 'ch_demo_1', 'date' => '2026-12-10', 'amount' => 1.0, 'created_time' => '2026-12-10T10:00:00+0000'];
+    }
+
+    expect(($this->pay)(azohoCapture())->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(($this->payments)())->toHaveCount(201);
 });
 
 it('asks Zoho again before it sends a payment that was held after a lost answer', function () {

@@ -77,6 +77,9 @@ final class PaymentImporter
     private const WAIT_SECONDS = 600;
     private const HELD_SECONDS = 86400;
 
+    /** After an answer that tells nothing about the payments of an invoice. */
+    private const RETRY_SECONDS = 21600;
+
     /**
      * @param \Closure(): ?InternalPayments $finance null when aFina Finance cannot record payments of Zoho
      * @param \Closure(OrderSnapshot): list<PaymentRecord> $financePayments the order's payments in Finance, at most {@see self::RECORDS}
@@ -146,10 +149,14 @@ final class PaymentImporter
 
             try {
                 $captured = $this->invoice($connection, $document, $stop);
-            } catch (ValidationException|PolicyException $e) {
-                // Zoho refuses to answer for this one; the others go on.
+            } catch (AZohoException $e) {
+                if (!$e instanceof ValidationException && !$e instanceof PolicyException && !in_array($e->errorCode, [TransientException::UNKNOWN, TransientException::INVALID_RESPONSE], true)) {
+                    throw $e;
+                }
+
+                // Zoho refuses to answer for this one, or not as documented; the others and the rest of the check go on.
                 $this->logger?->warning('aZoho: the payments of an invoice cannot be read', ['connection_id' => $connection->id(), 'invoice_id' => (string) $document->zoho_id, 'code' => $e->errorCode]);
-                $this->rows->postpone($document, $this->clients->clock()->now()->modify('+' . self::HELD_SECONDS . ' seconds'));
+                $this->rows->postpone($document, $this->clients->clock()->now()->modify('+' . self::RETRY_SECONDS . ' seconds'));
 
                 continue;
             }
@@ -199,7 +206,11 @@ final class PaymentImporter
         $invoice = $this->invoices->raw($connection, $id);
 
         if ($listed === null && $invoice !== null) {
-            throw new ValidationException(ValidationException::ZOHO, "Zoho has the invoice {$id}, but no list of its payments.", ['invoice_id' => $id]);
+            throw new ValidationException(ValidationException::ZOHO, "Zoho has the invoice {$id}, but no list of its payments.");
+        }
+
+        if ($invoice !== null && (string) ($invoice['invoice_id'] ?? '') !== $id) {
+            throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the invoice.');
         }
 
         $listed = $invoice === null ? ['payments' => [], 'complete' => true] : $listed;

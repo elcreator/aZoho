@@ -87,6 +87,19 @@ beforeEach(function () {
             return $response;
         });
     };
+    // What Zoho answers to such requests from now on; null for a 404.
+    $this->rewrite = function (string $path, ?Closure $change): void {
+        $asked = false;
+        $this->http->globalRequestMiddleware(function ($request) use (&$asked, $path) {
+            $asked = $request->getMethod() === 'GET' && fnmatch($path, $request->getUri()->getPath());
+
+            return $request;
+        });
+        $this->http->globalResponseMiddleware(function ($response) use (&$asked, $change) {
+            return !$asked ? $response : new GuzzleHttp\Psr7\Response($change === null ? 404 : 200, ['Content-Type' => 'application/json'],
+                json_encode($change === null ? ['code' => 1002, 'message' => 'not found'] : $change(json_decode((string) $response->getBody(), true))));
+        });
+    };
     $this->since = fn (string $at) => DB::table('azoho_payment_imports')->insert(['connection_id' => $this->connection->id(), 'since' => $at]);
 });
 
@@ -454,6 +467,55 @@ it('goes on in the next run after a failure or at the limit of requests', functi
     // The list, the invoice with its payments, and the payment.
     expect($allowed)->toBe(3);
 });
+
+it('records nothing from an answer it cannot read, and goes on with the other invoices', function (string $path, ?Closure $change) {
+    $bad = ($this->export)();
+    $payment = ($this->enter)([$bad => 123.0]);
+    ($this->enter)([($this->export)('900') => 123.0]);
+    ($this->rewrite)(strtr($path, ['{invoice}' => $bad, '{payment}' => $payment]), $change);
+    $result = ($this->poll)();
+
+    expect($result)->toMatchArray(['payments' => 1, 'stopped' => null])->and(($this->captures)())->toBe([])->and(($this->captures)('900'))->toBe([12300])
+        ->and(DB::table('azoho_payments')->where('invoice_id', $bad)->count())->toBe(0)->and(($this->open)())->toBe([])
+        ->and(array_filter($this->services['logger']->records, fn ($record) => str_contains($record['message'], 'payments of an invoice cannot be read')))->toHaveCount(1);
+
+    // Not again with every check, but after some hours.
+    $this->fake->clearJournal();
+    ($this->poll)();
+    expect(($this->reads)())->toBe([]);
+    ($this->poll)(seconds: 22000);
+    expect(($this->reads)())->not->toBe([]);
+})->with([
+    'no list of payments' => ['/books/v3/invoices/{invoice}/payments', fn ($json) => ['code' => 0]],
+    'a 404 for the payments of an invoice that is there' => ['/books/v3/invoices/{invoice}/payments', null],
+    'no invoice' => ['/books/v3/invoices/{invoice}', fn ($json) => ['code' => 0]],
+    'another payment' => ['/books/v3/customerpayments/{payment}', fn ($json) => ['payment' => ['payment_id' => '1'] + $json['payment']] + $json],
+]);
+
+it('records nothing while the list of payments is not whole', function (Closure $change) {
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0]);
+    ($this->rewrite)("/books/v3/invoices/{$invoice}/payments", $change);
+    ($this->poll)();
+
+    expect(($this->captures)())->toBe([])->and(($this->open)())->toBe([[Reviews::PAYMENT_DECISION, 'list']]);
+})->with([
+    'more pages' => [fn ($json) => $json + ['page_context' => ['has_more_page' => true]]],
+    'a row without an id' => [fn ($json) => ['payments' => [...$json['payments'], ['amount' => 1]]] + $json],
+]);
+
+it('does not record a payment deleted while the invoice is read', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->after)('/books/v3/invoices/*/payments', fn () => ($this->delete)($payment));
+
+    expect(($this->poll)())->toMatchArray(['payments' => 0, 'stopped' => null])->and(($this->captures)())->toBe([])->and(($this->open)())->toBe([]);
+});
+
+it('reads an amount exactly or not at all', function (mixed $amount, string $currency, ?int $minor) {
+    expect(Elcreator\aZoho\Support\Minor::of($amount, $currency))->toBe($minor);
+})->with([[12.34, 'EUR', 1234], ['0', 'EUR', 0], [0.1, 'EUR', 10], [-5, 'EUR', -500], [1500, 'JPY', 1500], ['1.234', 'KWD', 1234], [0.5, 'JPY', null], ['12.345', 'EUR', null],
+    ['1e3', 'EUR', null], [null, 'EUR', null], ['', 'EUR', null], ['1,5', 'EUR', null], [true, 'EUR', null], [1, 'XXQ', null], [1, '', null]]);
 
 it('reads a limited number of invoices in a run, and quiet ones not at all', function () {
     for ($i = 0; $i < PaymentImporter::READS + 2; $i++) {

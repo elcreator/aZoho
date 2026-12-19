@@ -42,7 +42,7 @@ check waits or runs, no second one is queued.
    so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
 3. It reads the [payments](payments.md#payments-entered-in-zoho) of up to 10 changed invoices: the invoice, the list of its payments and each
    payment aZoho did not send. An invoice whose paid amount is exactly what aZoho sent needs no request. One with a payment that waits
-   for a person is read again once a day.
+   for a person is read again once a day, one whose payments Zoho did not tell after 6 hours; the log names it.
 4. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
    changed since they were last compared, as the list does not show their lines. One whose total changed is not read: the list says enough.
    The others wait for the next run, where those not tried for the longest time come first. Without accepted differences this costs nothing.

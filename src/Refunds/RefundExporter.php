@@ -264,7 +264,7 @@ final class RefundExporter
 
         $currency = strtoupper((string) ($invoice['currency_code'] ?? ''));
 
-        $refunded = $share->currency ?? strtoupper($order->currency);
+        $refunded = $share?->currency ?? strtoupper($order->currency);
 
         if ($currency !== $refunded || strtoupper($order->currency) !== $currency) {
             throw new ValidationException(ValidationException::REFUND_CURRENCY, "The refund is in {$refunded}, {$label} in {$currency}.", $context);

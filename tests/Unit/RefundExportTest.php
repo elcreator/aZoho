@@ -190,6 +190,18 @@ it('credits only what earlier refunds left of the invoice of a cancelled order',
         ->and(array_map(fn ($line) => [$line['name'], $line['quantity'], $line['rate']], $rest['line_items']))->toEqual([['Water filter RO 500', 1.0, 50.0], ['Hose', 1.0, 20.0], ['Shipping', 1.0, 3.0]]);
 });
 
+it('credits the lines a refund names when earlier credit notes do not tell what is left of a cancelled order', function (int $minor, string $code) {
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    $this->shop->orders['813'] = azohoTwoLineOrder();
+    ($this->pay)(azohoCapture());
+    ($this->refund)(azohoRefund(12300 - $minor), ['refund' => ['partial_mode' => 'single_line']]);
+    $this->shop->orders['813'] = azohoTwoLineOrder(['status' => 9]);
+    $outcome = ($this->refund)(azohoRefund($minor, ['fact_id' => 'rest', 'lines' => [['line_key' => 'l2', 'amount_minor' => 2000]]]));
+
+    expect($outcome->code)->toBe($code)
+        ->and(array_column(array_merge(...array_column(($this->records)('creditnotes'), 'line_items')), 'name'))->toBe($code === '' ? ['Refund', 'Hose'] : ['Refund']);
+})->with([[2000, ''], [2100, 'AZOHO_CREDITNOTE_PARTIAL_NEEDS_DECISION']]);
+
 it('takes a refund for a part of a cancelled order while the shop keeps some of the money', function (int $paid, int $minor, string $code) {
     ($this->partlyPaid)($paid, ['status' => 9]);
     $outcome = ($this->refund)(azohoRefund($minor));
@@ -318,6 +330,16 @@ it('leaves the invoice of a cancelled order to a person when its balance is not 
     'no balance told' => [['balance' => null], 'AZOHO_POLICY_CREDITS_UNCLEAR'],
     'credits by hand' => [['credits_applied' => 3.0, 'balance' => 70.0], 'AZOHO_CREDITNOTE_PARTIAL_NEEDS_DECISION'],
 ]);
+
+it('finishes the credit note an older version made for all that was paid the old way', function () {
+    $this->shop->orders['813'] = azohoTwoLineOrder();
+    ($this->partlyPaid)(5000);
+    $outcome = ($this->legacy)(azohoRefund(5000, ['lines' => [['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']]]));
+
+    expect($outcome->receipt)->toMatchArray(['amount' => '50.00', 'applied' => '50.00', 'refunded' => null])
+        ->and(($this->records)('invoices')[0]['balance'])->toEqual(23.0)
+        ->and(($this->sent)())->toBe([1, 1, 0]);
+});
 
 it('finishes a credit note of an older version the old way', function (bool $applied) {
     $package = ['refund' => ['partial_mode' => 'single_line']];

@@ -59,7 +59,7 @@ final class CreditNoteBuilder
             $lines = $this->all($invoice);
         } elseif ($credited !== null && ($rest = $this->rest($invoice, $credited, $share, $inclusive, InvoiceBuilder::precision($connection, $order->currency))) !== null) {
             $lines = $rest;
-        } elseif ($credited === null && $named !== []) {
+        } elseif ($named !== [] && ($credited === null || Decimal::cmp(self::sum($named, $order->currency), $share) === 0)) {
             $precision = InvoiceBuilder::precision($connection, $order->currency);
             $lines = $this->named($invoice, $order, $share, $named, $single, $inclusive, $precision);
         } else {
@@ -83,6 +83,12 @@ final class CreditNoteBuilder
     private function all(array $invoice): array
     {
         return array_map(self::copy(...), $this->copyable($invoice));
+    }
+
+    /** @param list<array<string, mixed>> $named */
+    private static function sum(array $named, string $currency): string
+    {
+        return (new Money((int) array_sum(array_map(static fn (array $row) => (int) ($row['amount_minor'] ?? 0), $named)), $currency))->toDecimalString();
     }
 
     /**

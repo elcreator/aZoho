@@ -58,6 +58,9 @@ final class InvoiceDocuments
     public const DELETED = 'deleted_remote';
     public const VOID = 'void';
 
+    /** Statuses of an invoice that surely is issued; a draft waiting for an approval in Zoho has others. */
+    private const ISSUED = ['sent', 'viewed', 'overdue', 'unpaid', 'partially_paid', 'paid'];
+
     /** `drift_note` of an order changed after its invoice could not follow any more. */
     public const ORDER_CHANGED = 'order_changed';
 
@@ -102,6 +105,7 @@ final class InvoiceDocuments
             'finalized' => $invoice['status'] !== self::DRAFT,
             'currency' => strtoupper($order->currency),
             'total' => $invoice['total'],
+            'exported_total' => null,
             'balance' => $invoice['balance'],
             'local_total' => $orderTotal,
             'drift_amount' => $drift,
@@ -124,6 +128,112 @@ final class InvoiceDocuments
         $now = Carbon::instance($this->clock->now());
         DB::table(self::TABLE)->where('id', $row->id)->update(['status' => $status, 'finalized' => $status !== self::DRAFT, 'last_seen_at' => $now, 'updated_at' => $now]
             + ($balance === null ? [] : ['balance' => $balance]));
+    }
+
+    /** The total aZoho last exported or took over itself; `total` may be a later one the status check found in Zoho. */
+    public static function exportedTotal(object $row): string
+    {
+        return Decimal::of((string) ($row->exported_total ?? $row->total));
+    }
+
+    /**
+     * Stores what the status check (§19.1) read of the invoice. It only tells: the total aZoho exported is kept beside a
+     * new one, so an edit in Zoho is still recognised by the export and the cancellation, and a flagged order change stays flagged.
+     *
+     * @param array{status: ?string, number: ?string, total: ?string, balance: ?string, modified: ?\DateTimeImmutable} $seen null for what Zoho did not tell
+     * @param \DateTimeImmutable $readAt when the reading began; a row stored since is newer and stays as it is
+     * @param string $tolerance the largest gap to the order the export accepts
+     * @return array{before: object, after: object}|null null when the row is newer
+     */
+    public function observe(Connection $connection, object $row, array $seen, \DateTimeImmutable $readAt, string $tolerance, ?ExternalReference $reference): ?array
+    {
+        return DB::connection()->transaction(function () use ($connection, $row, $seen, $readAt, $tolerance, $reference): ?array {
+            $before = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first();
+
+            if ($before === null || self::seenSince($before, $readAt)) {
+                return null;
+            }
+
+            $status = $seen['status'] ?? (string) $before->status;
+            $values = [
+                'status' => $status,
+                'finalized' => $status !== self::DRAFT,
+                'zoho_number' => $seen['number'] ?? $before->zoho_number,
+                'balance' => $seen['balance'] ?? $before->balance,
+                'zoho_last_modified_at' => $seen['modified']?->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s') ?? $before->zoho_last_modified_at,
+                'last_seen_at' => $readAt->format('Y-m-d H:i:s'),
+                'updated_at' => Carbon::instance($this->clock->now()),
+            ];
+
+            if ($seen['total'] !== null && Decimal::cmp($seen['total'], (string) $before->total) !== 0) {
+                $values += $this->otherTotal($before, $seen['total'], $tolerance);
+            }
+
+            DB::table(self::TABLE)->where('id', $before->id)->update($values);
+            $after = DB::table(self::TABLE)->where('id', $before->id)->first();
+
+            // Also what an export or payment stored before without telling aFina.
+            if ($this->registry !== null && $reference !== null) {
+                $this->follow($connection, $reference, $after);
+            }
+
+            return ['before' => $before, 'after' => $after];
+        });
+    }
+
+    /**
+     * Stores that Zoho no longer has the invoice.
+     *
+     * @return bool whether that is new; false also when the row is newer than the reading
+     */
+    public function missing(object $row, \DateTimeImmutable $readAt): bool
+    {
+        return DB::connection()->transaction(function () use ($row, $readAt): bool {
+            $current = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first();
+
+            if ($current === null || self::seenSince($current, $readAt) || $current->status === self::DELETED) {
+                return false;
+            }
+
+            DB::table(self::TABLE)->where('id', $current->id)->update(['status' => self::DELETED, 'finalized' => true,
+                'last_seen_at' => $readAt->format('Y-m-d H:i:s'), 'updated_at' => Carbon::instance($this->clock->now())]);
+
+            return true;
+        });
+    }
+
+    /** Times are kept in whole seconds, so the same second counts as later. */
+    private static function seenSince(object $row, \DateTimeImmutable $readAt): bool
+    {
+        return $row->last_seen_at !== null && (string) $row->last_seen_at >= $readAt->format('Y-m-d H:i:s');
+    }
+
+    /** @return array<string, mixed> */
+    private function otherTotal(object $before, string $total, string $tolerance): array
+    {
+        $exported = self::exportedTotal($before);
+        $drift = Decimal::sub($total, Decimal::of((string) ($before->local_total ?? $exported)));
+        $values = ['total' => $total, 'exported_total' => Decimal::cmp($total, $exported) === 0 ? null : $exported, 'drift_amount' => $drift];
+
+        $flags = static fn (string $amount): bool => Decimal::cmp(Decimal::abs($amount), $tolerance) > 0;
+
+        // In between, only the export knows the tolerance of this order: a flag it set stays, one for more than `$tolerance` is over.
+        return $before->drift_note === self::ORDER_CHANGED ? $values : $values + match (true) {
+            Decimal::cmp($drift, '0') === 0 => ['drift_flag' => false, 'drift_note' => null],
+            $flags($drift) => ['drift_flag' => true, 'drift_note' => $values['exported_total'] === null ? null : self::EDITED],
+            $before->drift_note === self::EDITED && $flags(Decimal::of((string) $before->drift_amount)) => ['drift_flag' => false, 'drift_note' => null],
+            default => [],
+        };
+    }
+
+    /** Moves the document in aFina after Zoho: a draft that was finalized is issued, a void one cancelled. Nothing is registered anew. */
+    private function follow(Connection $connection, ExternalReference $reference, object $row): void
+    {
+        if ($row->status === self::VOID) {
+            $this->cancelDocument($connection, $row);
+        } elseif (in_array($row->status, self::ISSUED, true) && $this->document($connection, $row)?->status() === DocumentStatus::DRAFT) {
+            $this->record($connection, preg_replace('/\.order$/D', '', (string) $row->local_type), (string) $row->local_id, $reference, $row);
+        }
     }
 
     /**
@@ -191,6 +301,7 @@ final class InvoiceDocuments
         $now = Carbon::instance($this->clock->now());
         DB::table(self::TABLE)->where('id', $row->id)->update([
             'total' => $invoice['total'],
+            'exported_total' => null,
             'balance' => $invoice['balance'],
             'local_total' => $orderTotal,
             'drift_amount' => Decimal::sub($invoice['total'], $orderTotal),
@@ -228,16 +339,25 @@ final class InvoiceDocuments
             return;
         }
 
-        if ($row->status === self::VOID) {
-            $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $row->zoho_id);
+        $row->status === self::VOID ? $this->cancelDocument($connection, $row) : $this->record($connection, $order->source, $order->localId, $reference, $row);
+    }
 
-            if ($document !== null && $document->status() !== DocumentStatus::CANCELLED) {
-                $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: 'void', source: ZohoConnections::PROVIDER));
-            }
+    private function document(Connection $connection, object $row): ?LegalDocument
+    {
+        return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $row->zoho_id);
+    }
 
-            return;
+    private function cancelDocument(Connection $connection, object $row): void
+    {
+        $document = $this->document($connection, $row);
+
+        if ($document !== null && $document->status() !== DocumentStatus::CANCELLED) {
+            $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: 'void', source: ZohoConnections::PROVIDER));
         }
+    }
 
+    private function record(Connection $connection, string $source, string $localId, ExternalReference $reference, object $row): void
+    {
         $country = strtoupper((string) ($connection->config()['organization']['country_code'] ?? ''));
         $total = self::money((string) $row->total, (string) $row->currency);
         $contact = (string) ($reference->metadata['contact_id'] ?? '');
@@ -254,7 +374,7 @@ final class InvoiceDocuments
                 number: (string) $row->zoho_number !== '' ? (string) $row->zoho_number : null,
                 dates: new DocumentDates(InvoiceBuilder::zone($connection)->getName(), $reference->metadata['date'] ?? null),
                 totals: $total !== null && $total->amount_minor >= 0 ? new DocumentTotals($total) : null,
-                links: [DocumentLink::order($order->source, $order->localId)],
+                links: [DocumentLink::order($source, $localId)],
                 identifiers: $contact !== '' ? [self::CONTACT_IDENTIFIER => $contact] : [],
                 lifecycle: (bool) $row->finalized ? DocumentStatus::ISSUED : DocumentStatus::DRAFT,
             ));

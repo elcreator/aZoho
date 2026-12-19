@@ -24,4 +24,6 @@ Route::post('/connections/{id}/organization', [ConnectionsController::class, 'se
 Route::post('/connections/{id}/metadata/refresh', [ConnectionsController::class, 'refreshMetadata'])->where('id', $uuid)->name('azoho.manager.metadata_refresh');
 // The form of the Zoho tab: queues the refresh that metadata/refresh does at once.
 Route::post('/connections/{id}/metadata/enqueue', [TabActionsController::class, 'refreshMetadata'])->where('id', $uuid)->name('azoho.manager.metadata_enqueue');
+// Queues the export of one order, as `azoho:invoice:export` does at once; {type} is e.g. scommerce.order.
+Route::post('/orders/{type}/{order}/push', [TabActionsController::class, 'pushOrder'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_push');
 Route::post('/connections/{id}/disconnect', [ConnectionsController::class, 'disconnect'])->where('id', $uuid)->name('azoho.manager.disconnect');

@@ -33,6 +33,10 @@ Never exported: deleted, cancelled and failed orders, the old orders aFina impor
 payments a provider imports.
 `azoho:invoice:export` works for any other order, whatever its trigger.
 
+Scripts can queue the same export with `POST orders/scommerce.order/{order}/push` of the aZoho module
+(`azoho_manage`, `Accept: application/json`), which answers `{"ok": true, "job": "..."}`. It uses the keys of an event, so
+the order never gets a second invoice; payments and other deliveries that wait for the order run again afterwards.
+
 ## What the invoice holds
 
 - **Lines**: the order lines at the prices the shop stored, gross or net as the tax mapping says. A line discount is
@@ -161,6 +165,10 @@ to run it at once.
 With an aFina that shows links, the Connections tab links the organization, and the Documents tab links each exported
 invoice and its Zoho contact. They open Zoho Books in a new tab with your own Zoho login.
 `azoho:invoice:export` prints the link of the invoice.
+
+## What happens to the invoice in Zoho later
+
+aZoho looks every 15 minutes what became of its invoices. See [Status of exported invoices](status.md).
 
 ## For developers
 

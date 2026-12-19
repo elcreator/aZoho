@@ -70,6 +70,14 @@ final class ZohoHttpClient
         return $this->config;
     }
 
+    /** The used share of the organization's daily budget, 1.0 when it is spent. */
+    public function dayBudgetUsed(): float
+    {
+        $usage = $this->limiter->usage($this->config);
+
+        return $usage['per_day'] < 1 ? 1.0 : $usage['day'] / $usage['per_day'];
+    }
+
     /** @param array<string, scalar|null> $query */
     public function get(string $path, array $query = []): ZohoResponse
     {

@@ -48,6 +48,11 @@ An export that is on already is never switched off by the check, and its other s
 tab says. The tab then shows a warning, except when only the reference data is old: no export waits for that. Once you switch such an export off, it can be switched on again only
 when every point is met.
 
+## Status of exported invoices
+
+For a connection that exports: when its invoices were last checked in Zoho, why a check waits or failed, and the
+invoices that were deleted in Zoho. See [Status of exported invoices](status.md).
+
 ## Organization
 
 The details of the organization, when they were read, what Zoho did not make available, and a link into Zoho Books.

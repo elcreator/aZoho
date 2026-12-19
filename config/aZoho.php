@@ -179,7 +179,10 @@ return [
         'update_draft' => true,
     ],
 
+    // The check in Zoho of what became of exported invoices. It only reads Zoho.
     'poll' => [
+        'enabled' => true,
+        // 1 to 60; 0 leaves it out of the scheduler, `azoho:poll` still runs it.
         'interval_minutes' => 15,
         'overlap_seconds' => 300,
         'max_pages' => 25,
@@ -187,6 +190,7 @@ return [
     ],
 
     'reconcile' => [
+        // An open invoice not seen for so long is read by id, which finds a deleted one; 0 is off.
         'stale_days' => 7,
     ],
 

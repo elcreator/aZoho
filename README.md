@@ -5,7 +5,7 @@ aZoho helps Evolution CMS shop owners keep their Zoho Books accounting in step w
 > **Status: early development.** Connecting a Zoho Books organization works (OAuth, organization choice,
 > metadata snapshot), and so do routing, contacts, items, mappings and the export of invoices and payments. Invoices in
 > euro and their full payments are checked against a real EU organization, the rest only against a fake of Zoho Books.
-> Credit notes for refunds are built but off by default until they are checked there too. Reading statuses back follows.
+> Credit notes for refunds are built but off by default until they are checked there too. Reading the status of invoices back is tested against the fake only; that of payments and credit notes follows.
 > Nothing here is ready for production use yet.
 
 ## What it does
@@ -21,6 +21,7 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 - **Taxes**: mapped rows or your own resolver; aZoho never decides a tax. See [Taxes](docs/taxes.md).
 - **Invoices**: one invoice per order, on payment, on order or by hand; never a second one after a lost answer; links to it, its contact and the organization in aFina. See [Invoices](docs/invoices.md).
 - **Cancellations**: a cancelled order voids its unpaid invoice; one with payments or credits waits for you. See [When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
+- **Status**: aZoho reads back when an invoice was sent, paid, voided or deleted in Zoho; aFina's document follows a sent and a void one. See [Status of exported invoices](docs/status.md).
 - **Payments**: a captured payment is recorded on the invoice of its order with your payment mode and account, so the invoice closes by itself. See [Payments](docs/payments.md).
 - **Refunds** (off by default): a refund becomes a credit note of the invoice, applied and refunded in Zoho once. See [Refunds and credit notes](docs/refunds.md).
 - **Mappings**: currencies, countries, items, accounts, routes and tax rows, with JSON import and export. See [Mappings](docs/mappings.md).
@@ -81,6 +82,7 @@ To pause temporarily, pause the package consumer in Manager (Deliveries): the qu
 - [Contacts and items](docs/contacts-and-items.md)
 - [Taxes](docs/taxes.md)
 - [Invoices](docs/invoices.md)
+- [Status of exported invoices](docs/status.md)
 - [Mappings](docs/mappings.md)
 - [Zoho API limits](docs/rate-limits.md)
 - [Development and testing](docs/development.md)

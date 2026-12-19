@@ -199,18 +199,21 @@ it('never drops exported documents to change the id columns', function () {
         ->and(DB::table('azoho_documents')->count())->toBe(1);
 });
 
-it('adds and drops the void marker of an invoice without touching its row', function () {
+it('adds and drops the column :dataset of an invoice without touching its row', function (string $file, string $column) {
     ($this->tables)()->up();
     DB::table('azoho_documents')->insert(azohoDocument());
-    $migration = require azohoPath('database/migrations/2026_12_19_100006_documents_voiding_until.php');
+    $migration = require azohoPath("database/migrations/{$file}.php");
     $migration->up();
     $migration->up();
 
-    expect(DB::table('azoho_documents')->first())->toMatchObject(['voiding_until' => null, 'zoho_id' => '460000000000001']);
+    expect(DB::table('azoho_documents')->first())->toMatchObject([$column => null, 'zoho_id' => '460000000000001']);
 
     $migration->down();
     $migration->down();
 
-    expect(Schema::hasColumn('azoho_documents', 'voiding_until'))->toBeFalse()
+    expect(Schema::hasColumn('azoho_documents', $column))->toBeFalse()
         ->and(DB::table('azoho_documents')->count())->toBe(1);
-});
+})->with([
+    'voiding_until' => ['2026_12_19_100006_documents_voiding_until', 'voiding_until'],
+    'exported_total' => ['2026_12_19_100007_documents_exported_total', 'exported_total'],
+]);

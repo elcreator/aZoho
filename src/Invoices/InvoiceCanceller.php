@@ -209,7 +209,7 @@ final class InvoiceCanceller
         $total = Decimal::of($invoice['total']);
         $same = static fn (string $now, string $known): bool => $now === '' || $known === '' || $now === $known;
 
-        return Decimal::cmp($total, Decimal::of((string) $row->total)) !== 0
+        return Decimal::cmp($total, InvoiceDocuments::exportedTotal($row)) !== 0
             || !$this->invoices->agrees($order, $connection, $total)
             || !$same(strtoupper((string) ($invoice['currency_code'] ?? '')), strtoupper($order->currency))
             || !$same((string) ($invoice['customer_id'] ?? ''), (string) ($reference->metadata['contact_id'] ?? ''))

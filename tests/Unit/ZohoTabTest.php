@@ -15,13 +15,16 @@ use Elcreator\aZoho\aZohoServiceProvider;
 use Elcreator\aZoho\Http\Controllers\ConnectionsController;
 use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Elcreator\aZoho\Jobs\MetadataJob;
+use Elcreator\aZoho\Jobs\StatusJob;
 use Elcreator\aZoho\Manager\ZohoTab;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\SiteUrls;
+use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -50,8 +53,10 @@ beforeEach(function () {
     $this->registry = new JobHandlerRegistry();
     $this->registry->register(MetadataJob::TYPE, new MetadataJob($this->services['organizations'], $this->services['clients']));
     $this->jobs = new DatabaseTaskQueue($this->registry);
+    $this->poller = azohoPoller($this->services, azohoShop([azohoSimpleOrder()]));
+    $this->registry->register(StatusJob::TYPE, new StatusJob($this->services['connections'], $this->poller, $this->services['clients']));
     $this->afina = '/manager/modules/' . md5('aFina');
-    $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs))
+    $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $this->poller))
         ->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
     $this->urls = new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true);
     $this->post = fn (string $id, int $user = 7, string $accept = 'text/html') => (new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), $this->urls, $this->jobs))
@@ -181,6 +186,35 @@ it('refuses a refresh without the permission, of an unknown connection, or befor
         ->and(DB::table(JobTable::TABLE)->count())->toBe(0);
 });
 
+it('says when the exported invoices were checked, why a check waits and which were deleted', function () {
+    expect(($this->html)())->toContain('Not checked in Zoho yet.');
+
+    $connection = azohoConnections()->get($this->id);
+    azohoInvoiceMappings($connection);
+    $shop = azohoShop(array_map(fn (int $n) => azohoSimpleOrder(['localId' => (string) $n, 'reference' => "SK-{$n}"]), range(1, 11)));
+    array_map(fn ($order) => azohoInvoices($this->services, $shop)['exporter']->export($order, $connection, 'on_order'), $shop->orders);
+    $this->fake->advance(600);
+    $this->poller->poll($connection);
+    DB::table('azoho_documents')->update(['status' => 'deleted_remote']);
+    DB::table('azoho_documents')->where('local_id', '11')->update(['zoho_number' => '<b>11</b>']);
+    $this->fake->inject(Fault::serverError(), 'GET', '/books/v3/invoices');
+    $this->jobs->enqueue(StatusJob::request($connection));
+    ($this->work)();
+    $this->fake->clearJournal();
+    $html = ($this->html)();
+
+    expect($html)->toContain('Last checked in Zoho on ')
+        ->toContain('The check could not finish and will go on: ')
+        ->toContain('&lt;b&gt;11&lt;/b&gt; (order 11)')
+        ->toContain('INV-000002 (order 2), …')
+        ->not->toContain('(order 1)')
+        ->not->toContain('aZoho::global')
+        ->and($this->fake->calls())->toBe([]);
+
+    $this->services['connections']->updateSettings($connection, fn (array $s) => ['export_enabled' => false] + $s);
+    expect(($this->html)())->toContain('The check is off now')->not->toContain('will go on');
+});
+
 describe('the place of the tab', function () {
     beforeEach(function () {
         $this->boot = function (bool $tabs): void {
@@ -190,6 +224,9 @@ describe('the place of the tab', function () {
 
             $this->app->singleton(JobHandlerRegistry::class);
             $this->app->singleton(TaskQueue::class, fn () => $this->jobs);
+            // What aFina's own provider binds.
+            $this->app->singleton(\Elcreator\aFina\Events\EventPublisher::class, fn () => new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu'));
+            $this->app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, \Elcreator\aFina\Operations\DatabaseOperationRunner::class);
             $provider = new aZohoServiceProvider($this->app);
             $provider->register();
             $provider->boot();
@@ -211,6 +248,45 @@ describe('the place of the tab', function () {
             ->and(($this->open)(['oauth' => 'ok'])->headers->get('Location'))->toBe('https://shop.example.test' . $this->afina . '?tab=connections&oauth=connected')
             ->and(json_decode((string) ($this->open)([], 'application/json')->getContent(), true)['connections_screen'])->toBe('https://shop.example.test' . $this->afina . '?tab=connections');
     });
+
+    it('puts the status check in the CMS scheduler once, unless its interval is 0', function (mixed $minutes, array $expected) {
+        $this->app['config']->set('cms.settings.aZoho.poll.interval_minutes', $minutes);
+        ($this->boot)(true);
+        $added = [];
+        $this->app->bind(Schedule::class, function () use (&$added) {
+            return new class ($added) extends Schedule {
+                public function __construct(private array &$added)
+                {
+                }
+
+                public function events()
+                {
+                    return [];
+                }
+
+                public function command($command, array $parameters = [])
+                {
+                    return new class ($this->added, $command) {
+                        public function __construct(private array &$added, private string $command)
+                        {
+                        }
+
+                        public function __call(string $name, array $arguments): self
+                        {
+                            $name !== 'cron' || $this->added[$this->command] = $arguments[0];
+
+                            return $this;
+                        }
+                    };
+                }
+            };
+        });
+        $this->app->make(Schedule::class);
+
+        expect($added)->toBe($expected)
+            ->and($this->app->make(JobHandlerRegistry::class)->has(StatusJob::TYPE))->toBeTrue()
+            ->and($this->app->make(StatusPoller::class)->wanted(azohoConnections()->get($this->id)))->toBeFalse();
+    })->with(['default' => [15, ['azoho:poll' => '*/15 * * * *']], 'off' => [0, []]]);
 
     it('is not there on an aFina without package tabs, and the module page leads to the connections', function () {
         ($this->boot)(false);

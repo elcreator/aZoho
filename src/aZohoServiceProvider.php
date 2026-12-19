@@ -6,7 +6,9 @@ namespace Elcreator\aZoho;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\EventPublisher;
@@ -25,6 +27,7 @@ use Elcreator\aZoho\Console\InvoiceExportCommand;
 use Elcreator\aZoho\Console\MappingsExportCommand;
 use Elcreator\aZoho\Console\MappingsImportCommand;
 use Elcreator\aZoho\Console\MetadataCommand;
+use Elcreator\aZoho\Console\PollCommand;
 use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
@@ -38,6 +41,8 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Items\ItemResolver;
 use Elcreator\aZoho\Jobs\MetadataJob;
+use Elcreator\aZoho\Jobs\PushJob;
+use Elcreator\aZoho\Jobs\StatusJob;
 use Elcreator\aZoho\Manager\ZohoTab;
 use Elcreator\aZoho\Mappings\MappingExporter;
 use Elcreator\aZoho\Mappings\MappingImporter;
@@ -60,6 +65,7 @@ use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Support\SoftEvents;
+use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Tax\MappedTaxResolver;
 use Elcreator\aZoho\Tax\OrderTaxes;
 use Elcreator\aZoho\Tax\TaxContextFactory;
@@ -164,10 +170,17 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoClientFactory::class)->clock(),
         ));
         if (self::enabled($this->app)) {
-            $this->whenResolved(JobHandlerRegistry::class, static fn (JobHandlerRegistry $jobs) => $jobs->register(MetadataJob::TYPE, MetadataJob::class));
+            $this->whenResolved(JobHandlerRegistry::class, static fn (JobHandlerRegistry $jobs) => self::registerJobs($jobs));
         }
         $this->app->singleton(MappingExporter::class, static fn ($app) => new MappingExporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
         $this->app->singleton(MappingImporter::class, static fn ($app) => new MappingImporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
+    }
+
+    private static function registerJobs(JobHandlerRegistry $jobs): void
+    {
+        $jobs->register(MetadataJob::TYPE, MetadataJob::class);
+        $jobs->register(StatusJob::TYPE, StatusJob::class);
+        $jobs->register(PushJob::TYPE, PushJob::class);
     }
 
     /** Invoice export (§14): lazy services, and the consumers of the connections that export. */
@@ -227,6 +240,15 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoOperations::class),
             self::package($app),
         ));
+        $this->app->singleton(StatusPoller::class, static fn ($app) => new StatusPoller(
+            $app->make(InvoiceDocuments::class),
+            $app->make(InvoiceExporter::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(CheckpointRepository::class),
+            self::package($app),
+            $app->bound('log') ? $app->make('log') : null,
+        ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
             $app->make(OrderSource::class),
@@ -280,7 +302,8 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
-            InvoiceExportCommand::class]);
+            InvoiceExportCommand::class, PollCommand::class]);
+        $this->schedulePoll();
 
         if ($this->app->bound('events')) {
             $this->app->make('events')->listen(SoftEvents::COLLECT_BYPASS, new EdgeBypass());
@@ -295,6 +318,16 @@ class aZohoServiceProvider extends ServiceProvider
         // Refuses outside the backend; wraps the routes in `mgr` (session, CSRF) and the module ACL.
         if (method_exists($this->app, 'registerRoutingModule')) {
             $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', $this->moduleIcon());
+        }
+    }
+
+    /** The status check of exported invoices (§19.1) in the CMS scheduler; `poll.interval_minutes` = 0 leaves it out. */
+    private function schedulePoll(): void
+    {
+        $minutes = (int) (self::package($this->app)['poll']['interval_minutes'] ?? 15);
+
+        if ($minutes > 0) {
+            Schedules::every($this->app, PollCommand::NAME, $minutes);
         }
     }
 

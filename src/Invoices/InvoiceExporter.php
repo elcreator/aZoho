@@ -292,7 +292,7 @@ final class InvoiceExporter
             return false;
         }
 
-        if (!$edited && !$differs(Decimal::of((string) $row->total))) {
+        if (!$edited && !$differs(InvoiceDocuments::exportedTotal($row))) {
             return false;
         }
 

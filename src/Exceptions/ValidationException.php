@@ -34,6 +34,9 @@ final class ValidationException extends AZohoException
     /** The refunded money is in another currency than the invoice. */
     public const REFUND_CURRENCY = 'azoho.refund.currency_mismatch';
 
+    /** The shop has no such order, or it comes from another source. */
+    public const ORDER_NOT_FOUND = 'azoho.order.not_found';
+
     /** A listener of `aZoho.InvoicePayload` failed or changed a field it must not. */
     public const PAYLOAD_HOOK = 'azoho.invoice.payload_hook';
 

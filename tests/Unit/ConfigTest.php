@@ -90,6 +90,7 @@ it('ships the documented default for :dataset', function (string $key, mixed $ex
     ['cancel.unpaid', 'void'],
     ['cancel.fallback_credit_note', false],
     ['policy.update_draft', true],
+    ['poll.enabled', true],
     ['poll.interval_minutes', 15],
     ['poll.overlap_seconds', 300],
     ['poll.max_pages', 25],

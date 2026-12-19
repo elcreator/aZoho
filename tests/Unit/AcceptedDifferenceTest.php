@@ -404,6 +404,7 @@ it('keeps an acceptance of the draft as it was just rewritten, and ends one of t
 
     expect($state)->not->toBe('waiting')->and(($this->all)())->toHaveCount(1)->and(($this->ended)())->toBe($ended)
         ->and($this->fake->calls('PUT'))->toHaveCount(1)
+        ->and(($this->row)($id)->drift_flag)->toBe((int) ($ended !== 'equal'))
         // Only a draft that differs no more is sent.
         ->and(($this->remote)($id)['status'])->toBe($total === 123.0 ? 'sent' : 'draft');
 })->with([

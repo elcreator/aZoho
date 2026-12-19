@@ -52,7 +52,7 @@ sCommerce (the table `s_delivery_methods`) to see whether that can happen:
 | --- | --- |
 | None is active: everything is delivered electronically | not asked for |
 | Every one is free: sCommerce's pickup, or its courier without a cost and without a charge for a city | not asked for |
-| One has a cost, a minimum or a formula, or the courier charges for a city | asked for |
+| One has a cost (pickup aside), sCommerce's courier charges for a city, or a method of another class has a minimum or a formula | asked for |
 | A method of another class without a cost, whose price only its own code knows, or sCommerce's table cannot be read | **Not confirmed**, which does not block |
 
 With `shipping.mode` = `shipping_charge` the item is asked for only when a tax mapping of shipping is an exemption or has a

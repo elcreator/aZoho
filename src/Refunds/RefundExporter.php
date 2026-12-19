@@ -54,7 +54,7 @@ final class RefundExporter
 
     /** Shop payment statuses. */
     private const PAID = 3;
-    private const PARTLY_REFUNDED = 7;
+    private const REFUNDED = 6;
     private const DISPUTED = 8;
 
     /**
@@ -369,7 +369,7 @@ final class RefundExporter
         }
 
         if (Decimal::cmp($apply, '0') > 0 && $this->unrecorded($order, $paid, $return === null)) {
-            throw new PolicyException(PolicyException::REFUND_UNPAID, "The shop received money for order {$order->localId} that Zoho does not show on the invoice, or keeps some of it.", $context);
+            throw new PolicyException(PolicyException::REFUND_UNPAID, "The shop received money for order {$order->localId} that Zoho does not show on the invoice, keeps some of it, or does not tell that all of it was returned.", $context);
         }
 
         return ['amount' => PaymentExporter::plain($left, $currency), 'apply' => PaymentExporter::plain($apply, $currency), 'rest' => true];
@@ -388,7 +388,7 @@ final class RefundExporter
     }
 
     /**
-     * Whether the shop took money for the order that is not on the Zoho invoice, so its open part is not unpaid.
+     * Whether the shop took, or may have taken, money for the order that is not on the Zoho invoice, so its open part is not unpaid.
      *
      * @param bool $returned whether the shop must have given everything back, too
      */
@@ -401,9 +401,10 @@ final class RefundExporter
         $captured = $kept = '0';
         $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: PaymentQueries::MAX_LIMIT), static fn ($payment) => $payment->capturedMinor > 0);
 
-        // Without a payment of its own, e.g. when one paid several orders, only the shop's status tells.
+        // Without a payment of its own, e.g. when one paid several orders, only the shop's status tells. No other one proves
+        // that nothing is held: even "pending" or "failed" contradicts the money that was paid and returned here.
         if ($payments === []) {
-            return $order->paymentStatus === self::PARTLY_REFUNDED;
+            return $order->paymentStatus !== self::REFUNDED;
         }
 
         foreach ($payments as $payment) {

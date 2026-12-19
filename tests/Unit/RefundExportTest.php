@@ -45,7 +45,7 @@ beforeEach(function () {
     $this->partlyPaid = function (int $minor, array $order = []): void {
         ($this->invoice)();
         ($this->pay)(($this->capture)($minor));
-        $this->shop->orders['813'] = azohoTwoLineOrder($order);
+        $this->shop->orders['813'] = azohoTwoLineOrder($order + ['paymentStatus' => 6]);
     };
     // Settles a credit note the way aZoho did before it kept a plan; $between runs once Zoho has it.
     $this->legacy = function ($event, array $package = [], ?Closure $between = null) {
@@ -243,6 +243,7 @@ it('pays out no more than Zoho shows as paid', function (Closure $before, array 
         }, [], [1, 0, 0]],
         'the shop has the cancelled order as paid in full' => [fn ($t) => $paid($t, 5000, ['status' => 9, 'paymentStatus' => 3]), [], [0, 0, 0]],
         'the shop has it as refunded in part and knows no payment' => [fn ($t) => $paid($t, 5000, ['status' => 9, 'paymentStatus' => 7]), [], [0, 0, 0]],
+        'the shop has it as paid in part and knows no payment' => [fn ($t) => $paid($t, 5000, ['status' => 9, 'paymentStatus' => 2]), [], [0, 0, 0]],
         'the shop took another payment for the cancelled order' => [function ($t) use ($paid) {
             $paid($t, 5000, ['status' => 9, 'paymentStatus' => 7]);
             azohoShopPayment(5000, 5000);

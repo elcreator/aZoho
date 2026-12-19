@@ -26,6 +26,7 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Minimisation\PanScanner;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Differences\AcceptedDifferences;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\PolicyException;
@@ -72,12 +73,16 @@ final class InvoiceDocuments
     /** Longer than one request to Zoho can take with a token refresh; also what ends the hold of a void that never ended. */
     private const VOIDING_SECONDS = 600;
 
+    /** Every change of an invoice stored here ends an acceptance made for another one. */
+    public readonly AcceptedDifferences $accepted;
+
     public function __construct(
         private readonly EventPublisher $publisher,
         private readonly ?DocumentRegistry $registry,
         private readonly Clock $clock,
         private readonly ?LoggerInterface $logger = null,
     ) {
+        $this->accepted = new AcceptedDifferences($clock);
     }
 
     public function find(Connection $connection, string $invoiceId): ?object
@@ -120,7 +125,10 @@ final class InvoiceDocuments
             DB::table(self::TABLE)->insertOrIgnore($identity + $values + ['created_at' => $now]);
         }
 
-        return $this->find($connection, $invoice['zoho_id']);
+        $row = $this->find($connection, $invoice['zoho_id']);
+        $this->accepted->invoiceStored($row);
+
+        return $row;
     }
 
     public function status(object $row, string $status, ?string $balance = null): void
@@ -128,6 +136,10 @@ final class InvoiceDocuments
         $now = Carbon::instance($this->clock->now());
         DB::table(self::TABLE)->where('id', $row->id)->update(['status' => $status, 'finalized' => $status !== self::DRAFT, 'last_seen_at' => $now, 'updated_at' => $now]
             + ($balance === null ? [] : ['balance' => $balance]));
+
+        if (in_array($status, [self::VOID, self::DELETED], true)) {
+            $this->accepted->invoiceStored((object) (['status' => $status] + (array) $row));
+        }
     }
 
     /** The total aZoho last exported or took over itself; `total` may be a later one the status check found in Zoho. */
@@ -171,6 +183,7 @@ final class InvoiceDocuments
 
             DB::table(self::TABLE)->where('id', $before->id)->update($values);
             $after = DB::table(self::TABLE)->where('id', $before->id)->first();
+            $this->accepted->invoiceStored($after);
 
             // Also what an export or payment stored before without telling aFina.
             if ($this->registry !== null && $reference !== null) {
@@ -197,6 +210,7 @@ final class InvoiceDocuments
 
             DB::table(self::TABLE)->where('id', $current->id)->update(['status' => self::DELETED, 'finalized' => true,
                 'last_seen_at' => $readAt->format('Y-m-d H:i:s'), 'updated_at' => Carbon::instance($this->clock->now())]);
+            $this->accepted->invoiceStored((object) (['status' => self::DELETED] + (array) $current));
 
             return true;
         });
@@ -309,6 +323,17 @@ final class InvoiceDocuments
             'drift_note' => self::EDITED,
             'last_seen_at' => $now,
             'updated_at' => $now,
+        ]);
+        $this->accepted->invoiceStored((object) (['total' => $invoice['total']] + (array) $row));
+    }
+
+    /** Corrects the amounts of a flagged invoice whose order has another total by now; the flag and the note stay for the export to decide. */
+    public function orderTotal(object $row, string $orderTotal): void
+    {
+        DB::table(self::TABLE)->where(['id' => $row->id, 'drift_flag' => true])->update([
+            'local_total' => $orderTotal,
+            'drift_amount' => DB::raw('total - ' . Decimal::of($orderTotal)),
+            'updated_at' => Carbon::instance($this->clock->now()),
         ]);
     }
 

@@ -197,14 +197,25 @@ final class InvoiceExporter
         if (($reference->metadata['order_hash'] ?? null) !== self::hash($order)) {
             $this->orderChanged($order, $connection, $cause);
             $reference = $this->reference($order, $connection) ?? $reference;
+        } else {
+            $this->accepted($order, $connection);
         }
 
         return $this->finish($order, $connection, $reference, $cause);
     }
 
+    /** The accepted difference of the order and its invoice, when it still holds for the order as it is; one made for another content of the order ends here. */
+    public function accepted(OrderSnapshot $order, Connection $connection): ?object
+    {
+        $reference = $this->reference($order, $connection);
+        $row = $reference === null ? null : $this->documents->find($connection, $reference->externalId);
+
+        return $row === null ? null : $this->documents->accepted->orderSeen($row, $order, $this->agrees($order, $connection, (string) $row->total));
+    }
+
     /**
      * An order changed after its export (§9.2): a draft follows it while `policy.update_draft`; an
-     * invoice finalized in Zoho is never rewritten, only flagged.
+     * invoice finalized in Zoho is never rewritten, only flagged. An accepted difference stays as it was accepted.
      *
      * @return array<string, mixed>
      * @throws AZohoException
@@ -212,6 +223,7 @@ final class InvoiceExporter
     public function orderChanged(OrderSnapshot $order, Connection $connection, ?IntegrationEvent $cause = null): array
     {
         $reference = $this->reference($order, $connection);
+        $accepted = $this->accepted($order, $connection);
 
         if ($reference === null || !self::exportable($order)) {
             return ['skipped' => $reference === null ? 'no_invoice' : self::SKIPPED_STATUS, 'order' => $order->localId];
@@ -224,6 +236,10 @@ final class InvoiceExporter
             $this->documents->current($row, $total, $this->tolerance($order, $connection));
 
             return ['skipped' => 'unchanged', 'order' => $order->localId];
+        }
+
+        if ($accepted !== null) {
+            return $this->receipt($reference, $row);
         }
 
         if (!(bool) $row->finalized && (bool) $this->setting($connection, 'policy.update_draft', true)) {
@@ -524,7 +540,8 @@ final class InvoiceExporter
 
     /**
      * Rewrites a draft from the order as it is now; the date and number stay. Null when the answer was
-     * lost and the invoice is no draft any more: whether it got the change cannot be known.
+     * lost and the invoice is no draft any more: whether it got the change cannot be known. Null also when
+     * somebody accepted the difference meanwhile.
      */
     private function revise(OrderSnapshot $order, Connection $connection, ExternalReference $reference): ?ExternalReference
     {
@@ -536,15 +553,21 @@ final class InvoiceExporter
         $path = '/invoices/' . rawurlencode($reference->externalId);
         // The revision tells A→B from a later A→B again, which the runner would otherwise replay without sending.
         $revision = (int) ($metadata['revision'] ?? 0) + 1;
-        $invoice = $this->operations->write($connection, 'invoice.update_draft', $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($hash, 0, 16)),
-            ['invoice_id' => $reference->externalId, 'order_hash' => $hash],
-            static fn () => self::state($client->put($path, $payload)->json('invoice', [])),
-            function () use ($connection, $reference): Recovery {
-                $current = $this->read($connection, $reference->externalId);
+        $accepted = new PolicyException(PolicyException::DIFFERENCE_ACCEPTED, 'The difference of the draft was accepted.');
 
-                // The same full update is safe to send again while the invoice is a draft.
-                return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current + ['unproven' => true]);
-            });
+        try {
+            $invoice = $this->operations->write($connection, 'invoice.update_draft', $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($hash, 0, 16)),
+                ['invoice_id' => $reference->externalId, 'order_hash' => $hash],
+                fn () => $this->accepted($order, $connection) !== null ? throw $accepted : self::state($client->put($path, $payload)->json('invoice', [])),
+                function () use ($connection, $reference): Recovery {
+                    $current = $this->read($connection, $reference->externalId);
+
+                    // The same full update is safe to send again while the invoice is a draft.
+                    return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current + ['unproven' => true]);
+                });
+        } catch (PolicyException $e) {
+            return $e === $accepted ? null : throw $e;
+        }
 
         // Before the reference: its new hash says the change is done, and a crash in between is repeated from the stored result.
         $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);

@@ -186,6 +186,7 @@ it('registers the public callback and the manager routes', function () {
             'azoho.manager.metadata_enqueue' => 'POST connections/{id}/metadata/enqueue',
             'azoho.manager.order_push' => 'POST orders/{type}/{order}/push',
             'azoho.manager.order_void' => 'POST orders/{type}/{order}/void',
+            'azoho.manager.order_accept_difference' => 'POST orders/{type}/{order}/accept-difference',
             'azoho.manager.disconnect' => 'POST connections/{id}/disconnect',
         ]);
 });

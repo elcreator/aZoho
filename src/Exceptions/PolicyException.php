@@ -85,6 +85,9 @@ final class PolicyException extends AZohoException
     /** The invoice of a cancelled order has a status in Zoho aZoho does not know as unpaid. */
     public const CANCEL_STATUS = 'azoho.policy.cancel_invoice_status';
 
+    /** A person accepted the difference between the order and its invoice, so neither is accepted again nor the draft rewritten. */
+    public const DIFFERENCE_ACCEPTED = 'azoho.difference.accepted';
+
     /** The order is cancelled, but nothing tells that this event cancelled it. */
     public const CANCEL_UNCONFIRMED = 'azoho.policy.cancel_unconfirmed';
 

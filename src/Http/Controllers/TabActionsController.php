@@ -12,6 +12,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\WaitingDeliveries;
+use Elcreator\aZoho\Differences\DifferenceAcceptor;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
@@ -23,6 +24,7 @@ use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\SiteUrls;
@@ -80,13 +82,7 @@ final class TabActionsController
     public function voidOrder(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router, WaitingDeliveries $waiting): HttpResponse
     {
         return $this->act($request, $this->urls->zohoOrder($order), function (int $user) use ($request, $type, $order, $orders, $router, $waiting) {
-            $reason = $request->input('reason');
-            $reason = is_string($reason) ? trim(mb_substr($reason, 0, 500)) : '';
-
-            if ($reason === '') {
-                throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required.');
-            }
-
+            $reason = self::reason($request);
             $found = self::order($orders, $type, $order);
             $delivery = $found->status === InvoiceCanceller::CANCELLED && !$found->deleted ? $waiting->cancellation($router->forOrder($found), $found->source, $order) : null;
 
@@ -99,6 +95,29 @@ final class TabActionsController
             return $delivery !== null ? ['delivery' => $delivery->id]
                 : throw new ValidationException(ValidationException::VOID_NOT_WAITING, "No cancellation of order {$order} waits.");
         });
+    }
+
+    /**
+     * Accepts the difference between an order and its invoice as they are now, when they have the totals the form showed (`order_total`,
+     * `invoice_total`). Reads the invoice in Zoho, so it answers only after Zoho did; it changes nothing there and sends nothing.
+     */
+    public function acceptDifference(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router, DifferenceAcceptor $differences): HttpResponse
+    {
+        return $this->act($request, $this->urls->zohoOrder($order), function (int $user) use ($request, $type, $order, $orders, $router, $differences) {
+            $reason = self::reason($request);
+            $found = self::order($orders, $type, $order);
+            $total = static fn (string $name): string => is_scalar($value = $request->input($name)) ? trim((string) $value) : '';
+
+            return ['accepted' => $differences->accept($found, $router->forOrder($found), $total('order_total'), $total('invoice_total'), $user, $this->access->name($user), $reason)];
+        });
+    }
+
+    private static function reason(Request $request): string
+    {
+        $reason = $request->input('reason');
+        $reason = is_string($reason) ? trim(mb_substr($reason, 0, 500)) : '';
+
+        return $reason !== '' ? $reason : throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required.');
     }
 
     private static function order(OrderSource $orders, string $type, string $order): OrderSnapshot
@@ -136,9 +155,13 @@ final class TabActionsController
                 default => 409,
             };
 
+            // Nothing tries an action again, so a text that promises it is replaced by the one that does not.
+            $final = Lang::get($key = 'stopped_' . str_replace('.', '_', $e->errorCode));
+            $message = str_ends_with($final, $key) ? $e->userMessage() : $final;
+
             return $request->expectsJson()
-                ? new JsonResponse(['ok' => false, 'error' => $e->errorCode, 'message' => $e->userMessage()], $status)
-                : new Response(ModulePage::refused($e->userMessage(), $back), $status, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private']);
+                ? new JsonResponse(['ok' => false, 'error' => $e->errorCode, 'message' => $message], $status)
+                : new Response(ModulePage::refused($message, $back), $status, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private']);
         }
 
         return $request->expectsJson()

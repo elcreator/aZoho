@@ -27,7 +27,8 @@ use Psr\Log\LoggerInterface;
 /**
  * Learns what became in Zoho of the invoices aZoho exported (§19.1): lists the invoices changed since the last check,
  * then reads a few open ones by id that no list named for long, which finds the deleted ones. It only reads Zoho,
- * ignores invoices aZoho does not know, and makes no document, payment or delivery.
+ * ignores invoices aZoho does not know, and makes no document, payment or delivery. An invoice whose difference to its order was
+ * accepted is also read by id once it changed, as a list does not show the content.
  *
  * The cursor belongs to a window: `since` stays until the last page of the list, however many runs that takes, so
  * it needs no certain order of the list. What changes meanwhile is in the next window. An invoice deleted in Zoho between two
@@ -42,6 +43,9 @@ final class StatusPoller
 
     /** Invoices read by id in one run. */
     public const REREADS = 5;
+
+    /** Invoices with an accepted difference read by id in one run because Zoho changed them. The others wait for the next run. */
+    public const COMPARES = 10;
 
     /** Share of the daily request budget (`rate.per_day`) after which the check stops and leaves the rest to the exports. */
     public const BUDGET_SHARE = 0.75;
@@ -105,7 +109,11 @@ final class StatusPoller
         $result = $this->changed($connection, $client, $stop, $result);
 
         // Only after a list Zoho answered: a wrong address would answer 404 for every invoice.
-        return in_array($result['stopped'], [null, 'max_pages', 'filter_ignored'], true) ? $this->stale($connection, $stop, $result) : $result;
+        foreach ([$this->compare(...), $this->stale(...)] as $step) {
+            $result = in_array($result['stopped'], [null, 'max_pages', 'filter_ignored'], true) ? $step($connection, $stop, $result) : $result;
+        }
+
+        return $result;
     }
 
     public function checkpoint(Connection $connection): ?Checkpoint
@@ -202,6 +210,18 @@ final class StatusPoller
     }
 
     /**
+     * Reads the accepted invoices Zoho changed since they were last compared.
+     *
+     * @param \Closure(): ?string $stop
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    private function compare(Connection $connection, \Closure $stop, array $result): array
+    {
+        return $this->reread($connection, $this->documents->accepted->changed($connection->id(), self::COMPARES), $stop, $result);
+    }
+
+    /**
      * @param \Closure(): ?string $stop
      * @param array<string, mixed> $result
      * @return array<string, mixed>
@@ -217,19 +237,33 @@ final class StatusPoller
         $before = $this->clients->clock()->now()->modify("-{$days} days")->format('Y-m-d H:i:s');
         $rows = $this->known($connection)->whereNotIn('status', self::SETTLED)
             ->where(static fn (Builder $q) => $q->whereNull('last_seen_at')->orWhere('last_seen_at', '<', $before))
-            ->orderBy('last_seen_at')->orderBy('id')->limit(self::REREADS)->get();
+            ->orderBy('last_seen_at')->orderBy('id')->limit(self::REREADS)->get()->all();
 
+        return $this->reread($connection, $rows, $stop, $result);
+    }
+
+    /**
+     * @param list<object> $rows
+     * @param \Closure(): ?string $stop
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    private function reread(Connection $connection, array $rows, \Closure $stop, array $result): array
+    {
         foreach ($rows as $row) {
             if (($why = $stop()) !== null) {
                 return ['stopped' => $result['stopped'] ?? $why] + $result;
             }
 
             $readAt = $this->clients->clock()->now();
+            $accepted = $this->documents->accepted->open((int) $row->id);
             $invoice = $this->invoices->raw($connection, (string) $row->zoho_id);
             $result['reread']++;
 
             if ($invoice !== null) {
-                $result['changed'] += (int) $this->observe($connection, $row, self::seen($invoice), $readAt);
+                $seen = self::seen($invoice);
+                $result['changed'] += (int) $this->observe($connection, $row, $seen, $readAt);
+                $accepted === null || $this->documents->accepted->invoiceRead($accepted, $invoice, $seen['modified'] ?? self::stored($row->zoho_last_modified_at), $readAt);
             } elseif ($this->documents->missing($row, $readAt)) {
                 $result['deleted']++;
                 $this->logger?->warning('aZoho: an exported invoice was deleted in Zoho; it is not created again', self::context($connection, $row));
@@ -299,7 +333,7 @@ final class StatusPoller
      * @param array<string, mixed> $invoice
      * @return array{status: ?string, number: ?string, total: ?string, balance: ?string, modified: ?\DateTimeImmutable}
      */
-    private static function seen(array $invoice): array
+    public static function seen(array $invoice): array
     {
         $status = is_string($invoice['status'] ?? null) && preg_match('/^[a-z_]{1,32}$/D', $invoice['status']) === 1 ? $invoice['status'] : null;
         $number = is_scalar($invoice['invoice_number'] ?? null) ? trim((string) $invoice['invoice_number']) : '';
@@ -330,6 +364,11 @@ final class StatusPoller
         } catch (\Exception) {
             return null;
         }
+    }
+
+    private static function stored(?string $time): ?\DateTimeImmutable
+    {
+        return $time === null ? null : new \DateTimeImmutable($time, new \DateTimeZone('UTC'));
     }
 
     private static function text(?\DateTimeImmutable $time): ?string

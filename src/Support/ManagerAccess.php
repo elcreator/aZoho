@@ -36,6 +36,20 @@ final class ManagerAccess
         return max(0, (int) ($this->currentUser)());
     }
 
+    /** The name of a manager to keep with what they decided; null when the CMS has none. */
+    public function name(int $userId): ?string
+    {
+        foreach (['user_attributes' => ['internalKey', 'fullname'], 'users' => ['id', 'username']] as $table => [$key, $column]) {
+            $name = Schema::hasColumn($table, $column) ? trim((string) DB::table($table)->where($key, $userId)->value($column)) : '';
+
+            if ($name !== '') {
+                return mb_substr($name, 0, 100);
+            }
+        }
+
+        return null;
+    }
+
     public function allows(int $userId, string $permission): bool
     {
         if ($userId <= 0 || !Schema::hasTable('user_attributes') || !Schema::hasTable('role_permissions')) {

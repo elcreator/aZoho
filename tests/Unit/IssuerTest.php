@@ -255,6 +255,23 @@ describe('what Zoho holds', function () {
             ->and(($this->holds)())->toEqual(IssuerHolding::unfinished($this->connection->id()));
     });
 
+    it('sends a create that may have reached Zoho again to the same connection, whatever the routes say by then', function (?OperationState $state, string $to) {
+        $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/invoices');
+        ($this->pay)();
+        $state === null ? DB::table('afina_operations')->where('target', 'invoice.create')->delete() : ($this->operation)('invoice.create', $state);
+        ($this->second)();
+        ($this->route)('default', 'shop-us');
+
+        expect(DB::table('azoho_documents')->count())->toBe(0)
+            ->and(azohoResolvers($this->services)['router']->forOrder($this->shop->orders['813'])->accountKey())->toBe($to);
+    })->with([
+        'being sent' => [OperationState::RUNNING, 'shop-new'],
+        'without an answer' => [OperationState::UNKNOWN, 'shop-new'],
+        'created, not linked yet' => [OperationState::SUCCEEDED, 'shop-new'],
+        'sent, its operation gone' => [null, 'shop-new'],
+        'refused' => [OperationState::PENDING, 'shop-us'],
+    ]);
+
     it('holds an order with a void invoice while a payment of it is on its way', function (OperationState $state, bool $held) {
         $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
         ($this->pay)();

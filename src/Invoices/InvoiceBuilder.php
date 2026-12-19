@@ -58,6 +58,15 @@ final class InvoiceBuilder
     }
 
     /**
+     * @see ContactResolver::known()
+     * @return list<string>
+     */
+    public function knownContacts(OrderSnapshot $order, Connection $connection): array
+    {
+        return $this->contacts->known($order, $connection);
+    }
+
+    /**
      * @param \DateTimeImmutable $at when the export was triggered
      * @param \DateTimeImmutable|null $paidAt when the payment that triggered it was captured
      * @param string|null $date the date of an invoice that exists already; it never moves

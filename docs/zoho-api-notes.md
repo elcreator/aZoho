@@ -138,7 +138,9 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | --- | --- | --- |
 | `reference_number` of a customer payment takes 50 characters | to verify | Uses aFina's payment id for a longer one |
 | The list filters `reference_number` and `customer_id`; rows have `date`, `amount`, `customer_id` | verified | Compares all of them itself |
-| `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment |
+| `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment. An answer without `invoice_id` or `customer_id` holds the payment |
+| `GET /customerpayments/{id}` lists `invoices` with `invoice_id` and `amount_applied` | to verify | Compares them with what was sent after a lost answer. Without them the payment waits for a person, and is not sent again |
+| A payment for a customer is refused when an invoice belongs to another one | to verify | Reads the invoices again after a refusal and reports the changed customer |
 
 ## Refunds (`src/Refunds`)
 

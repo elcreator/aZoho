@@ -29,8 +29,16 @@ aFina's usual event once, and deleted ones are named on the Zoho tab. To switch 
 **before updating**. If your Zoho plan allows few requests, set `rate.per_day` to it or raise `poll.interval_minutes`. Run the migrations: exports need
 the new column `azoho_documents.exported_total`.
 
+**Upgrade note: payments check whose the invoice is.** A payment now waits in aFina's Deliveries (`AZOHO_POLICY_INVOICE_CUSTOMER`)
+when its Zoho invoice belongs to another customer than the order. This also covers invoices exported before the update, for example
+one you moved to another customer, or one whose order got another customer afterwards; payments of such invoices were recorded for the customer Zoho showed. Payments
+already recorded are not looked at. There is no setting and no migration. See [Payments](docs/payments.md#whose-invoice-it-is).
+
 ### Added
 
+- **The customer of an invoice is checked** before a payment is put on it and before a draft is marked as sent or mailed, for all
+  invoices of the payment before the first change in Zoho. After a lost answer a payment found in Zoho counts as done only with the
+  invoices and amounts it was sent with (`AZOHO_POLICY_PAYMENT_ALLOCATION` otherwise), and one that was held meanwhile is looked up again before it is sent.
 - **Orders, Sync log and Tasks on the Zoho tab.** Orders lists the exported invoices with their status in Zoho and what each order needs:
   an invoice that differs from its order or was deleted in Zoho, and deliveries that wait or failed, with the reason and a link to
   where it is solved. **Export now** queues an export; **Try the void again** runs the waiting cancellation of an order with all its

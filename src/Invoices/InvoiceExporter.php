@@ -101,6 +101,60 @@ final class InvoiceExporter
     }
 
     /**
+     * That the invoice Zoho returned is the one of the order and belongs to the contact of its customer. Asked before
+     * money is put on it and before a draft is sent; reads only, so no binding follows what Zoho shows.
+     *
+     * The contact aZoho keeps for the customer decides, so an invoice moved to it in Zoho is right again. When it keeps
+     * none, e.g. after an erasure, the contact the invoice was exported for does.
+     *
+     * @param array{zoho_id: string, number: string, status: string, customer_id: string} $current as {@see current()} returned it just now
+     * @return string the Zoho contact id
+     * @throws PolicyException INVOICE_CUSTOMER
+     */
+    public function assertCustomer(OrderSnapshot $order, Connection $connection, array $current): string
+    {
+        // Not the caller's copy: a draft that followed its order has another contact since.
+        $reference = $this->reference($order, $connection);
+        $id = (string) $reference?->externalId;
+        $exported = (string) ($reference?->metadata['contact_id'] ?? '');
+        $contacts = $this->builder->knownContacts($order, $connection) ?: array_filter([$exported], static fn (string $contact) => $contact !== '');
+        $expected = $contacts[0] ?? '';
+        $customer = $current['customer_id'];
+        $label = 'Zoho invoice ' . ($current['number'] !== '' ? $current['number'] : $id) . " of order {$order->localId}";
+        $hold = static fn (string $reason, string $message) => throw new PolicyException(PolicyException::INVOICE_CUSTOMER, $message,
+            ['reason' => $reason, 'order' => $order->localId, 'invoice_id' => $id, 'customer_id' => $customer, 'expected' => $expected]);
+
+        if ($id === '' || $current['zoho_id'] !== $id) {
+            $hold('invoice', "Zoho returned invoice " . ($current['zoho_id'] !== '' ? $current['zoho_id'] : '(no id)') . " instead of {$id} of order {$order->localId}.");
+        }
+
+        if ($customer === '') {
+            $hold('customer_missing', "Zoho does not tell the customer of {$label}.");
+        }
+
+        if ($expected === '') {
+            $hold('contact_unknown', "aZoho keeps no contact for {$label}, which belongs to the Zoho contact {$customer}.");
+        }
+
+        // A draft that has yet to follow its changed order may still be the one of the customer before.
+        $follows = $customer === $exported && $current['status'] === InvoiceDocuments::DRAFT && ($reference->metadata['order_hash'] ?? null) !== self::hash($order);
+
+        if (!in_array($customer, $contacts, true) && !$follows) {
+            $hold($customer === $exported ? 'contact_changed' : 'customer_changed', "{$label} belongs to the Zoho contact {$customer}, the customer of the order is {$expected}.");
+        }
+
+        return $customer;
+    }
+
+    /** Whether aZoho last saw the invoice of the order as a draft, so that an export or a payment may mark it as sent. */
+    public function isDraft(OrderSnapshot $order, Connection $connection): bool
+    {
+        $reference = $this->reference($order, $connection);
+
+        return $reference !== null && $this->row($order, $connection, $reference)->status === InvoiceDocuments::DRAFT;
+    }
+
+    /**
      * Stores the status and balance after a payment.
      *
      * @throws AZohoException when Zoho does not answer; the delivery runs again then, as nothing else would read it
@@ -601,7 +655,7 @@ final class InvoiceExporter
         }
 
         // The accountant may have edited, sent or deleted the draft since it was stored.
-        $current = $this->read($connection, $reference->externalId);
+        $current = $this->current($connection, $reference->externalId);
 
         if ($current === null) {
             $this->documents->status($row, InvoiceDocuments::DELETED);
@@ -614,6 +668,9 @@ final class InvoiceExporter
         if ($open && $this->keepEdited($order, $connection, $reference, $row, $current)) {
             return;
         }
+
+        // A sent invoice cannot be taken back, and the customer may get it by email.
+        !$open || $this->assertCustomer($order, $connection, $current);
 
         $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
 

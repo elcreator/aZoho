@@ -40,13 +40,35 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |
 | `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft whose order changed or whose total you changed in Zoho, or drafts are left to you (`payments.finalize_draft_on_payment`). Other edits of a draft, such as its texts, are kept and do not stop the payment |
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
+| `AZOHO_POLICY_INVOICE_CUSTOMER` | an invoice belongs to another Zoho customer than the order, or Zoho does not tell whose it is ([below](#whose-invoice-it-is)) |
+| `AZOHO_POLICY_PAYMENT_ALLOCATION` | the answer to a payment was lost, and Zoho has it for another customer, amount or day, or on other invoices, than it was sent |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
 | `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
 | `AZOHO_POLICY_PAYMENT_RATE` | the payment is in a foreign currency and Zoho does not tell the exchange rate of its invoice |
 
+## Whose invoice it is
+
+Before money goes to an invoice, and before a draft is marked as sent or mailed, aZoho reads the invoice and compares its
+id and its customer with what it keeps: the [contact](contacts-and-items.md#contacts) of the order's customer or, when
+it keeps none (for example after an erasure), the contact the invoice was exported for. For a payment of several orders
+all invoices are checked first. If one is held, none is sent or paid, and a missing invoice of the same payment waits too when a draft is among them.
+
+The delivery names the order, the invoice and the ids of both Zoho contacts. To solve it:
+
+- give the invoice back to the customer of the order in Zoho; or
+- correct the customer of the order in the shop, if the invoice is right. That helps when aZoho already keeps that
+  customer's contact; or
+- if neither fits, record the payment in Zoho by hand and ignore the delivery.
+
+aFina looks again by itself after a growing pause; redeliver to check at once. aZoho never changes which contact belongs
+to a customer because of what an invoice in Zoho shows. A contact you merged into another in Zoho is not followed either.
+
+## No second payment
+
 A payment is never sent twice: after a timeout or a crash aZoho looks in Zoho for a payment with the same
-reference, customer, day, amount and mark before it sends again, and waits when it cannot tell.
+reference, customer, day, amount and mark before it sends again, and waits when it cannot tell. It takes the payment it finds as done only if Zoho has it
+on the same invoices with the same amounts. If you changed the payment in Zoho on purpose, ignore the delivery.
 
 Orders paid before this was installed are not recorded by themselves, and aFina does not repeat a delivery that has
 succeeded. Record those payments in Zoho by hand.

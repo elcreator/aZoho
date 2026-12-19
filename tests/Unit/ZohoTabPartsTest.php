@@ -1,0 +1,349 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\DatabaseTaskQueue;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\JobTable;
+use Elcreator\aFina\Manager\Ui;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aZoho\Delivery\Consumers;
+use Elcreator\aZoho\Delivery\OrdersSubscriber;
+use Elcreator\aZoho\Delivery\PaymentsSubscriber;
+use Elcreator\aZoho\Delivery\WaitingDeliveries;
+use Elcreator\aZoho\Http\Controllers\TabActionsController;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Jobs\PushJob;
+use Elcreator\aZoho\Jobs\StatusJob;
+use Elcreator\aZoho\Manager\LogPanel;
+use Elcreator\aZoho\Manager\OrdersPanel;
+use Elcreator\aZoho\Manager\TasksPanel;
+use Elcreator\aZoho\Manager\ZohoTab;
+use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Readiness\ReadinessChecker;
+use Elcreator\aZoho\Support\ManagerAccess;
+use Elcreator\aZoho\Support\Permissions;
+use Elcreator\aZoho\Support\SiteUrls;
+use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+beforeEach(function () {
+    $this->app = azohoBoot();
+    $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
+    $this->services = azohoServices($this->fake, azohoHttp($this->fake));
+    $this->connection = azohoConnected($this->services, $this->fake);
+    azohoInvoiceMappings($this->connection);
+    // The connection every test starts with has no part here.
+    azohoConnections()->transitionStatus($GLOBALS['azohoConnectionId'], 'disabled');
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    Schema::create('user_attributes', function ($t) { $t->unsignedInteger('internalKey'); $t->unsignedInteger('role'); $t->unsignedInteger('blocked')->default(0); });
+    Schema::create('role_permissions', function ($t) { $t->string('permission'); $t->unsignedInteger('role_id'); });
+    DB::table('user_attributes')->insert([['internalKey' => 7, 'role' => 1], ['internalKey' => 8, 'role' => 2]]);
+    DB::table('role_permissions')->insert([['role_id' => 1, 'permission' => Permissions::MANAGE], ['role_id' => 2, 'permission' => Permissions::VIEW]]);
+
+    $handlers = new JobHandlerRegistry();
+    $handlers->register(PushJob::TYPE, new PushJob(azohoDelivery($this->services, $this->shop), new Parking()));
+    $handlers->register(StatusJob::TYPE, new StatusJob($this->services['connections'], $poller = azohoPoller($this->services, $this->shop), $this->services['clients']));
+    $this->jobs = new DatabaseTaskQueue($handlers);
+    $this->afina = '/manager/modules/' . md5('aFina');
+    $this->html = fn (array $filters, int $user = 7): string => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $poller,
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop)), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
+    $this->act = function (string $action, string $order = '813', int $user = 7, array $body = ['reason' => 'Checked it'], string $accept = 'application/json', string $type = 'scommerce.order') {
+        $controller = new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true), $this->jobs);
+        $arguments = [Request::create('/x', 'POST', $body, [], [], ['HTTP_ACCEPT' => $accept]), $type, $order, new OrderSource($this->shop), azohoResolvers($this->services)['router']];
+
+        return $action === 'void' ? $controller->voidOrder(...[...$arguments, new WaitingDeliveries()]) : $controller->pushOrder(...$arguments);
+    };
+    $this->invoice = fn (string $order = '813', string $trigger = 'on_order') => azohoInvoices($this->services, $this->shop)['exporter']->export($this->shop->orders[$order], $this->connection, $trigger);
+    $this->orders = function (int $count): void {
+        foreach (range(1, $count) as $n) {
+            $this->shop->orders[(string) $n] = azohoSimpleOrder(['localId' => (string) $n, 'reference' => "SK-{$n}"]);
+            ($this->invoice)((string) $n);
+        }
+    };
+
+    // The consumers of the connection over aFina's own outbox and worker.
+    $package = ['cancel' => ['draft' => 'void', 'unpaid' => 'void']];
+    $this->package = &$package;
+    $subscriptions = new SubscriptionRegistry();
+    $delivery = fn () => azohoDelivery($this->services, $this->shop, $this->package);
+    $subscriptions->register(new OrdersSubscriber($this->connection->id(), $delivery), $this->connection->id(), 'live');
+    $subscriptions->register(new PaymentsSubscriber($this->connection->id(), $delivery), $this->connection->id(), 'live');
+    $policies = new Minimiser([OrdersSubscriber::consumer($this->connection->id()) => ['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::ORDERS_ALLOW],
+        PaymentsSubscriber::consumer($this->connection->id()) => ['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW]]);
+    $this->app->instance(Minimiser::class, $this->policies = $policies);
+    $this->publish = fn (IntegrationEvent $event) => (new OutboxPublisher($subscriptions, 'eu'))->publish($event);
+    $this->deliver = fn () => (new DeliveryWorker($subscriptions, new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50, minimiser: $policies))->run(20);
+    $this->cancel = function (array $order = [], bool $known = true): void {
+        $event = azohoOrderEvent();
+        $this->shop->orders['813'] = azohoSimpleOrder($order + ['status' => 9]);
+        !$known ?: DB::table('afina_source_journal')->insert(['source' => 'scommerce', 'environment' => 'live', 'aggregate_key' => 'order:813', 'revision' => 1, 'mutation_key' => 'scommerce:live:order:813:1',
+            'event_id' => $event->event_id, 'fingerprint' => 'f1', 'before' => json_encode(['status' => 3]), 'after' => json_encode(['status' => 9])]);
+        ($this->publish)($event);
+        ($this->deliver)();
+    };
+    $this->remote = function (array $values): void {
+        $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+        $id = array_key_first($invoices);
+        $invoices[$id] = $values + $invoices[$id];
+    };
+    $this->voids = fn (): int => count(array_filter($this->fake->calls('POST'), fn ($call) => str_ends_with($call->path, '/status/void')));
+});
+
+describe('orders', function () {
+    it('shows the exported invoices with what is to do, escaped and without calling Zoho', function () {
+        ($this->orders)(4);
+        $row = fn (string $order) => DB::table(InvoiceDocuments::TABLE)->where('local_id', $order);
+        $row('1')->update(['status' => InvoiceDocuments::DELETED]);
+        $row('2')->update(['drift_flag' => true, 'drift_note' => InvoiceDocuments::ORDER_CHANGED, 'local_total' => '99.5', 'zoho_number' => '<b>2</b>']);
+        $row('3')->update(['drift_flag' => true, 'drift_note' => InvoiceDocuments::EDITED, 'status' => '<i>odd</i>']);
+        $this->fake->clearJournal();
+        $html = ($this->html)(['view' => 'orders']);
+        $cells = explode('<tr>', $html);
+
+        expect($html)->not->toContain('aZoho::global')->not->toContain('<b>2')->not->toContain('<i>odd')
+            ->and($cells[1])->toContain('<th')
+            ->and($cells[2])->toContain('INV-000004')->toContain('Sent')->toContain('123.00 EUR')->toContain('Seen 2026-12-10 10:00:00 UTC')->toContain('/orders/scommerce.order/4/push"')
+                ->toContain('#/invoices/')->toContain(htmlspecialchars('?tab=deliveries&order=4'))->not->toContain('Check the invoice')
+            ->and($cells[3])->toContain('&lt;i&gt;odd')->toContain('The total was changed in Zoho')
+            ->and($cells[4])->toContain('&lt;b&gt;2')->toContain('The order changed and its invoice did not follow: invoice 123.00 EUR, order 99.50 EUR')->toContain('Open in Zoho')
+            ->and($cells[5])->toContain('The invoice was deleted in Zoho')->not->toContain('<form')
+            ->and($this->fake->calls())->toBe([]);
+    });
+
+    it('filters by status and difference, pages, and takes no nonsense for a filter', function () {
+        ($this->orders)(22);
+        DB::table(InvoiceDocuments::TABLE)->where('local_id', '5')->update(['status' => 'void']);
+        DB::table(InvoiceDocuments::TABLE)->where('local_id', '6')->update(['drift_flag' => true]);
+        $rows = fn (array $filters): int => max(0, substr_count(($this->html)($filters + ['view' => 'orders']), '<tr>') - 1);
+        $first = ($this->html)(['view' => 'orders']);
+
+        expect($rows([]))->toBe(20)
+            ->and($first)->toContain('Next')->not->toContain('Previous')
+            ->and($rows(['page' => '2']))->toBe(2)
+            ->and(($this->html)(['view' => 'orders', 'page' => '2']))->toContain('Previous')->not->toContain('Next')
+            ->and($rows(['page' => '-1; drop']))->toBe(20)
+            ->and($rows(['status' => 'void']))->toBe(1)
+            ->and($rows(['status' => 'differs']))->toBe(1)
+            ->and($rows(['status' => "x' or 1"]))->toBe(20)
+            ->and(($this->html)(['view' => 'orders', 'status' => 'overdue']))->toContain('Nothing found.');
+    });
+
+    it('asks the database as often for a full page as for one row', function () {
+        ($this->orders)(1);
+        $count = function (): int {
+            DB::connection()->flushQueryLog();
+            DB::connection()->enableQueryLog();
+            ($this->html)(['view' => 'orders']);
+
+            return count(DB::connection()->getQueryLog());
+        };
+        $one = $count();
+        ($this->orders)(20);
+
+        expect($count())->toBe($one);
+    });
+
+    it('lists one connection at a time, and finds an order in all of them', function () {
+        ($this->invoice)();
+        $other = azohoConnection('shop-cz', ['label' => 'Czech shop', 'organization_id' => '9'])->id();
+        $mine = (array) DB::table(InvoiceDocuments::TABLE)->first();
+        DB::table(InvoiceDocuments::TABLE)->insert(['id' => null, 'connection_id' => $other, 'zoho_number' => 'CZ-1'] + $mine);
+
+        expect(($this->html)(['view' => 'orders', 'connection' => $other]))->toContain('CZ-1')->not->toContain('INV-000001')
+            ->and(($this->html)(['view' => 'orders', 'connection' => $this->connection->id()]))->toContain('INV-000001')->not->toContain('CZ-1')
+            ->and(($this->html)(['q' => '813']))->toContain('CZ-1')->toContain('INV-000001')
+            ->and(($this->html)(['q' => '81']))->not->toContain('INV-000001')->toContain('The shop has no order 81');
+    });
+
+    it('offers the export of an order without an invoice, and shows that it waits', function () {
+        $before = ($this->html)(['q' => '813']);
+        $response = ($this->act)('push', accept: 'text/html');
+        $after = ($this->html)(['q' => '813']);
+
+        expect($before)->toContain('aZoho knows no Zoho invoice of order 813')->toContain('action="/manager/modules/' . md5('aZoho') . '/orders/scommerce.order/813/push"')->toContain('csrf-of-the-session')
+            ->and($response->getStatusCode())->toBe(303)
+            ->and($response->headers->get('Location'))->toBe('https://shop.example.test' . $this->afina . '?tab=zoho&view=orders&q=813')
+            ->and($after)->toContain('An export is waiting or running')->not->toContain('/push"')
+            ->and(($this->html)(['q' => '813'], 8))->not->toContain('method="post"');
+    });
+
+    it('names the reason an order without an invoice waits for', function () {
+        DB::table('afina_mappings')->where('domain', 'azoho.tax')->delete();
+        ($this->publish)(azohoCapture(payload: ['ledger_kind' => 'final', 'fees' => []]));
+        ($this->deliver)();
+        $html = ($this->html)(['q' => '813']);
+
+        expect(DB::table('afina_deliveries')->value('status'))->toBe(DeliveryStatus::PARKED)
+            ->and($html)->toContain('Waits for you')->toContain('<code>AZOHO_TAX_')->toContain('delivery=' . DB::table('afina_deliveries')->value('id'))->not->toContain('without a code');
+
+        // A site that hides the payload: the parked delivery still names its order.
+        $this->app->instance(Minimiser::class, new Minimiser());
+        expect(($this->html)(['q' => '813']))->toContain('<code>AZOHO_TAX_');
+        // One that failed for good names it in the payload only.
+        DB::table('afina_deliveries')->update(['status' => 'dead', 'park_code' => null, 'wake_on' => null, 'error_code' => 'AZOHO_INVOICE_COST_MISMATCH']);
+        $hidden = ($this->html)(['q' => '813']);
+        $this->app->instance(Minimiser::class, $this->policies);
+        expect($hidden)->not->toContain('AZOHO_INVOICE')->and(($this->html)(['q' => '813']))->toContain('<code>AZOHO_INVOICE_COST_MISMATCH');
+    });
+
+    it('never shows the text of a failure', function () {
+        ($this->invoice)();
+        ($this->publish)(azohoOrderEvent());
+        DB::table('afina_deliveries')->update(['status' => 'dead', 'last_error' => 'Foo: jane@example.test said <no>', 'error_code' => null, 'remedy' => 'jane@example.test']);
+
+        expect(($this->html)(['view' => 'orders']))->toContain('Failed')->toContain('It stopped without a code')->not->toContain('jane');
+    });
+});
+
+describe('the void of a cancelled order', function () {
+    it('goes through the waiting cancellation, once and only when nothing was paid', function () {
+        ($this->invoice)();
+        ($this->remote)(['balance' => 100.0, 'payment_made' => 23.0, 'status' => 'partially_paid']);
+        ($this->cancel)();
+        $html = ($this->html)(['view' => 'orders']);
+        $paid = ($this->act)('void');
+        ($this->deliver)();
+        $refused = ($this->voids)();
+        $waits = DB::table('afina_deliveries')->first(['status', 'park_code']);
+        ($this->remote)(['balance' => 123.0, 'payment_made' => 0, 'status' => 'sent']);
+        $again = ($this->act)('void', accept: 'text/html');
+        $queued = ($this->voids)();
+        ($this->deliver)();
+        ($this->deliver)();
+
+        expect($html)->toContain('<code>AZOHO_POLICY_CANCEL_WITH_PAYMENTS</code>')->toContain('/orders/scommerce.order/813/void"')->toContain('name="reason" required')
+            ->and($paid->getStatusCode())->toBe(200)
+            ->and([$refused, $waits->status, strtoupper($waits->park_code)])->toBe([0, 'parked', 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'])
+            ->and([$again->getStatusCode(), $queued])->toBe([303, 0])
+            ->and(($this->voids)())->toBe(1)
+            ->and(DB::table('afina_operations')->where('target', 'invoice.void')->count())->toBe(1)
+            ->and(DB::table('afina_deliveries')->value('status'))->toBe('succeeded')
+            ->and(DB::table(InvoiceDocuments::TABLE)->value('voiding_until'))->not->toBeNull()
+            ->and(DB::table('afina_delivery_actions')->pluck('actor_id', 'action')->all())->toBe(['retry_now' => 'manager:7'])
+            ->and(DB::table('afina_delivery_actions')->value('reason'))->toBe('Checked it')
+            ->and(($this->html)(['view' => 'orders']))->not->toContain('/void"');
+    });
+
+    it('does not override the settings or an unconfirmed cancellation', function (array $cancel, bool $known, string $code) {
+        ($this->invoice)();
+        $this->package = ['cancel' => $cancel];
+        ($this->cancel)([], $known);
+        ($this->act)('void');
+        ($this->deliver)();
+
+        expect(($this->voids)())->toBe(0)
+            ->and(strtolower(DB::table('afina_deliveries')->value('park_code')))->toBe($code);
+    })->with(['manual' => [['unpaid' => 'manual'], true, 'azoho_policy_cancel_manual'], 'unconfirmed' => [[], false, 'azoho_policy_cancel_unconfirmed']]);
+
+    it('is refused without the permission, a reason, a cancelled order or a waiting cancellation', function () {
+        ($this->invoice)();
+        $status = fn (...$arguments) => [($response = ($this->act)('void', ...$arguments))->getStatusCode(), json_decode((string) $response->getContent(), true)['error']];
+        $open = $status();
+        $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9]);
+        $idle = $status();
+        $this->package = ['cancel' => ['unpaid' => 'manual']];
+        ($this->cancel)();
+        $next = DB::table('afina_deliveries')->value('next_at');
+        $refused = [$status(user: 8), $status(body: []), $status(body: ['reason' => ['x']]), $status(order: '999'), $status(type: 'other.order')];
+        $view = ($this->html)(['view' => 'orders'], 8);
+        // Another reason than its cancellation.
+        DB::table('afina_deliveries')->update(['park_code' => 'AZOHO_INVOICE_COST_MISMATCH']);
+        $other = [$status(), ($this->html)(['view' => 'orders'])];
+        $this->shop->orders['813'] = azohoSimpleOrder(['status' => 3]);
+
+        expect($open)->toBe([409, 'azoho.order.void_not_waiting'])
+            ->and($idle)->toBe([409, 'azoho.order.void_not_waiting'])
+            ->and($refused)->toBe([[403, 'azoho.access.forbidden'], [422, 'azoho.order.reason_missing'], [422, 'azoho.order.reason_missing'], [404, 'azoho.order.not_found'], [404, 'azoho.order.not_found']])
+            ->and($status())->toBe([409, 'azoho.order.void_not_waiting'])
+            ->and($other[0])->toBe([409, 'azoho.order.void_not_waiting'])
+            ->and($other[1])->toContain('AZOHO_INVOICE_COST_MISMATCH')->not->toContain('/void"')
+            ->and($view)->toContain('AZOHO_POLICY_CANCEL_MANUAL')->not->toContain('method="post"')
+            ->and(DB::table('afina_deliveries')->value('next_at'))->toBe($next)
+            ->and(DB::table('afina_delivery_actions')->count())->toBe(0)
+            ->and(($this->voids)())->toBe(0);
+    });
+});
+
+describe('the sync log', function () {
+    it('shows the writes without names, requests, answers or tokens', function () {
+        ($this->invoice)();
+        $grant = azohoConnections()->credentials($this->connection->id());
+        $base = ['class' => 'NORMAL_WRITE', 'scope' => ZohoOperations::SCOPE, 'connection_id' => $this->connection->id(), 'created_at' => '2026-12-10 11:00:00', 'updated_at' => '2026-12-10 11:00:02'];
+        $key = fn (string $operation, string $subject) => ZohoOperations::key($this->connection->id(), $operation, $subject);
+        DB::table('afina_operations')->insert([
+            $base + ['id' => 'a', 'idempotency_key' => $key('contact.create', 'user-5'), 'target' => 'contact.create', 'state' => 'succeeded', 'attempts' => 1, 'last_error' => null,
+                'request' => '{"email":"jane@example.test"}', 'result' => '{"zoho_id":"777","name":"Jane"}', 'finished_at' => '2026-12-10 11:00:02'],
+            $base + ['id' => 'b', 'idempotency_key' => $key('invoice.void', 'scommerce.order-9'), 'target' => 'invoice.void', 'state' => 'pending', 'attempts' => 3, 'result' => null, 'request' => null, 'finished_at' => null,
+                'last_error' => 'OperationNotSentException: AZOHO_POLICY_CANCEL_REFUSED: Jane Doe <img> ' . $grant['access_token']],
+            $base + ['id' => 'c', 'idempotency_key' => $key('item.create', 'sku-1'), 'target' => 'item.create', 'state' => 'succeeded', 'attempts' => 1, 'last_error' => null, 'request' => null, 'result' => '{"zoho_id":"<b>x</b>"}', 'finished_at' => null],
+            ['connection_id' => $GLOBALS['azohoConnectionId']] + $base + ['id' => 'd', 'idempotency_key' => 'other', 'target' => 'other.write', 'state' => 'succeeded', 'attempts' => 1, 'last_error' => null, 'request' => null, 'result' => null, 'finished_at' => null],
+        ]);
+        $this->fake->clearJournal();
+        $html = ($this->html)(['view' => 'log', 'connection' => $this->connection->id()], 8);
+
+        expect($html)->toContain('Create contact')->toContain('777')->toContain('2.0 s')->toContain('user-5')->toContain('Create invoice')->toContain('INV-000001')
+            ->toContain('<code>AZOHO_POLICY_CANCEL_REFUSED</code> Zoho refused to void')->toContain('order 9')
+            ->not->toContain('Jane')->not->toContain('jane@')->not->toContain($grant['access_token'])->not->toContain('<b>')->not->toContain('<img')->not->toContain('other.write')->not->toContain('aZoho::global')
+            ->and($this->fake->calls())->toBe([]);
+    });
+
+    it('finds the writes of one order only, and filters by state', function () {
+        foreach (['81', '813', '8130'] as $order) {
+            $this->shop->orders[$order] = azohoSimpleOrder(['localId' => $order, 'reference' => "SK-{$order}"]);
+            ($this->invoice)($order);
+        }
+
+        $of = fn (array $filters) => ($this->html)($filters + ['view' => 'log', 'connection' => $this->connection->id()]);
+        $found = $of(['q' => '813']);
+
+        expect($found)->toContain('order 813<')->toContain('Create invoice')->toContain('Mark invoice as sent')->not->toContain('order 81<')->not->toContain('order 8130<')
+            ->and($of(['q' => '8%']))->toContain('Nothing found.')
+            ->and($of(['status' => 'unknown']))->toContain('Nothing found.')
+            ->and($of(['status' => 'succeeded']))->toContain('order 8130<');
+    });
+
+    it('pages', function () {
+        $row = ['class' => 'NORMAL_WRITE', 'scope' => ZohoOperations::SCOPE, 'connection_id' => $this->connection->id(), 'target' => 'item.create', 'state' => 'succeeded', 'created_at' => '2026-12-10 11:00:00'];
+        DB::table('afina_operations')->insert(array_map(fn (int $n) => $row + ['id' => (string) $n, 'idempotency_key' => "k{$n}"], range(1, 51)));
+        $of = fn (string $page) => ($this->html)(['view' => 'log', 'connection' => $this->connection->id(), 'page' => $page]);
+
+        expect(substr_count($of('1'), '<tr>'))->toBe(51)->and($of('1'))->toContain('Next')
+            ->and(substr_count($of('2'), '<tr>'))->toBe(2);
+    });
+});
+
+it('lists the tasks that wait or failed with their reason, and offers a failed export again', function () {
+    $none = ($this->html)(['view' => 'tasks']);
+    ($this->act)('push');
+    $this->jobs->enqueue(StatusJob::request($this->connection));
+    DB::table(JobTable::TABLE)->where('job_type', PushJob::TYPE)->update(['status' => 'dead', 'attempts' => 1, 'last_error' => 'AZOHO_TAX_UNMAPPED: Jane <b>Doe</b>']);
+    $html = ($this->html)(['view' => 'tasks']);
+    $view = ($this->html)(['view' => 'tasks'], 8);
+    DB::table(JobTable::TABLE)->update(['status' => 'succeeded']);
+
+    expect($none)->toContain('No task waits or failed.')
+        ->and($html)->toContain('Status check of the invoices')->toContain('Waiting')->toContain('<code>AZOHO_TAX_UNMAPPED</code>')->toContain('order 813<')->toContain('/orders/scommerce.order/813/push"')
+            ->not->toContain('Jane')->not->toContain('aZoho::global')
+        ->and($view)->toContain('AZOHO_TAX_UNMAPPED')->not->toContain('method="post"')
+        ->and(($this->html)(['view' => 'tasks']))->toContain('No task waits or failed.')
+        ->and($this->fake->calls())->toBe([]);
+});
+
+it('says that a list cannot be read instead of breaking the module', function () {
+    Schema::drop('afina_operations');
+
+    expect(($this->html)(['view' => 'log']))->toContain('This list could not be read (QueryException).')->toContain('af-tabs');
+});

@@ -37,6 +37,12 @@ final class ValidationException extends AZohoException
     /** The shop has no such order, or it comes from another source. */
     public const ORDER_NOT_FOUND = 'azoho.order.not_found';
 
+    /** No cancellation of the order waits that could void its invoice, or the order is not cancelled. */
+    public const VOID_NOT_WAITING = 'azoho.order.void_not_waiting';
+
+    /** An action a person has to give a reason for came without one. */
+    public const REASON_MISSING = 'azoho.order.reason_missing';
+
     /** A listener of `aZoho.InvoicePayload` failed or changed a field it must not. */
     public const PAYLOAD_HOOK = 'azoho.invoice.payload_hook';
 

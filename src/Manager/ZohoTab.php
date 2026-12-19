@@ -9,7 +9,6 @@ use Elcreator\aFina\Jobs\JobStatus;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Manager\PackageTabs;
 use Elcreator\aFina\Manager\Ui;
-use Elcreator\aZoho\aZohoServiceProvider;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Elcreator\aZoho\Jobs\MetadataJob;
@@ -26,14 +25,19 @@ use Illuminate\Container\Container;
 
 /**
  * The Zoho tab of aFina's manager module (§26): per connection, whether it is ready to export and the
- * organization it uses. Shows only what is stored; nothing here calls Zoho. aFina prints the
- * HTML as it is, so every value goes through `e()`.
+ * organization it uses; and the orders, the sync log and the tasks. Shows only what is stored; nothing here calls Zoho.
  */
 final class ZohoTab
 {
+    use RendersHtml;
+
     public const KEY = 'zoho';
     public const LABEL = 'aZoho::global.tab_zoho';
-    public const FILTERS = ['connection'];
+    public const FILTERS = ['connection', 'view', 'q', 'status', 'page'];
+
+    public const ORDERS = 'orders';
+    public const LOG = 'log';
+    public const TASKS = 'tasks';
 
     private const DELETED_SHOWN = 10;
 
@@ -43,6 +47,9 @@ final class ZohoTab
         private readonly ManagerAccess $access,
         private readonly TaskQueue $jobs,
         private readonly StatusPoller $poller,
+        private readonly OrdersPanel $orders,
+        private readonly LogPanel $log,
+        private readonly TasksPanel $tasks,
     ) {
     }
 
@@ -62,12 +69,27 @@ final class ZohoTab
         $wanted = (string) ($filters['connection'] ?? '');
         $shown = $wanted === '' ? $all : array_values(array_filter($all, static fn (Connection $c) => $c->id() === $wanted));
         $manage = $this->access->allows($this->access->currentUserId(), Permissions::MANAGE);
-        $html = $this->filter($all, $wanted, $ui);
+        $view = self::view($filters);
+        $html = self::nav($view, $ui);
 
         if ($shown === []) {
             return $html . '<p class="af-muted">' . self::t('module_no_connections') . ' <a href="' . self::e($ui->url(['tab' => 'connections'])) . '">'
                 . self::t('module_open_afina') . '</a></p>';
         }
+
+        if ($view !== '') {
+            try {
+                return $html . match ($view) {
+                    self::ORDERS => $this->orders->render($all, $filters, $manage, $ui),
+                    self::LOG => $this->log->render($all, $filters, $ui),
+                    self::TASKS => $this->tasks->render($all, $filters, $manage, $ui),
+                };
+            } catch (\Throwable $e) {
+                return $html . '<p class="af-alert af-error">' . self::t('list_unreadable', ['error' => (new \ReflectionClass($e))->getShortName()]) . '</p>';
+            }
+        }
+
+        $html .= self::picker($all, $wanted, true, $ui);
 
         foreach ($shown as $connection) {
             try {
@@ -82,20 +104,28 @@ final class ZohoTab
         return $html;
     }
 
-    /** @param list<Connection> $all */
-    private function filter(array $all, string $wanted, Ui $ui): string
+    /**
+     * The part of the tab to show, '' for the connections. A link with an order id alone leads to the orders.
+     *
+     * @param array<string, string> $filters
+     */
+    private static function view(array $filters): string
     {
-        if (count($all) < 2) {
-            return '';
+        $view = (string) ($filters['view'] ?? '');
+
+        return in_array($view, [self::ORDERS, self::LOG, self::TASKS], true) ? $view : (($filters['q'] ?? '') !== '' ? self::ORDERS : '');
+    }
+
+    private static function nav(string $view, Ui $ui): string
+    {
+        $links = [];
+
+        foreach (['' => 'view_connections', self::ORDERS => 'view_orders', self::LOG => 'view_log', self::TASKS => 'view_tasks'] as $key => $label) {
+            $links[] = '<a class="af-tab" href="' . self::e($ui->url(['view' => $key === '' ? null : $key, 'q' => null, 'status' => null, 'page' => null])) . '"'
+                . ($view === $key ? ' aria-current="page"' : '') . '>' . self::t($label) . '</a>';
         }
 
-        $link = static fn (?string $id, string $html) => '<a href="' . self::e($ui->url(['connection' => $id])) . '"'
-            . ($wanted === (string) $id ? ' aria-current="true"' : '') . '>' . $html . '</a>';
-
-        return '<p>' . implode(' · ', [
-            $link(null, self::t('tab_all_connections')),
-            ...array_map(static fn (Connection $c) => $link($c->id(), self::e(self::name($c))), $all),
-        ]) . '</p>';
+        return '<nav class="af-tabs">' . implode('', $links) . '</nav>';
     }
 
     private function connection(Connection $connection, bool $manage, Ui $ui): string
@@ -235,39 +265,7 @@ final class ZohoTab
             return $html;
         }
 
-        // aZoho's module is mounted next to aFina's, whose address the page was opened with.
-        $action = substr($ui->moduleUrl, 0, (int) strrpos($ui->moduleUrl, '/') + 1) . md5(aZohoServiceProvider::NAME) . '/connections/' . $connection->id() . '/metadata/enqueue';
-
-        return $html . '<form class="af-form" method="post" action="' . self::e($action) . '"><input type="hidden" name="_token" value="' . self::e($ui->csrf) . '">'
-            . '<button type="submit" class="af-btn">' . self::t('organization_refresh') . '</button> <span class="af-muted">' . self::t('organization_refresh_help') . '</span></form>';
-    }
-
-    private static function name(Connection $connection): string
-    {
-        $label = self::text($connection->config()['label'] ?? null);
-
-        return $label === '' || $label === $connection->accountKey() ? $connection->accountKey() : $label . ' (' . $connection->accountKey() . ')';
-    }
-
-    /** @param string $html escaped */
-    private static function badge(string $html, string $class = ''): string
-    {
-        return '<span class="af-badge' . ($class === '' ? '' : ' ' . $class) . '">' . $html . '</span>';
-    }
-
-    private static function text(mixed $value): string
-    {
-        return is_scalar($value) ? trim((string) $value) : '';
-    }
-
-    /** @param array<string, scalar> $replace */
-    private static function t(string $key, array $replace = []): string
-    {
-        return self::e(Lang::get($key, $replace));
-    }
-
-    private static function e(string $text): string
-    {
-        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        return $html . self::post('connections/' . $connection->id() . '/metadata/enqueue', '', 'organization_refresh', $ui)
+            . '<p class="af-muted">' . self::t('organization_refresh_help') . '</p>';
     }
 }

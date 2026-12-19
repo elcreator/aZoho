@@ -1,9 +1,13 @@
 # The Zoho tab
 
 aZoho has no module of its own: opening **aZoho** in the manager leads to the **Zoho** tab of aFina's module. The tab
-needs the permission `azoho_view` (and `afina_view` for the module itself); its button needs `azoho_manage`. It shows
+needs the permission `azoho_view` (and `afina_view` for the module itself); its buttons need `azoho_manage`, and who lacks it
+sees the data without them. The tab shows
 what aZoho has stored and never calls Zoho while it opens. Connections, mappings, deliveries and documents stay on
 aFina's own tabs, and the Zoho tab links to them.
+
+It has four parts: **Connections** (readiness, status check and organization, below), [Orders](#orders), [Sync log](#sync-log) and
+[Tasks](#tasks).
 
 On an aFina without package tabs there is no Zoho tab, and the module leads to aFina's Connections tab.
 
@@ -65,4 +69,49 @@ snapshot by itself.
 Scripts can queue it with `POST connections/{id}/metadata/enqueue` of the aZoho module and
 `Accept: application/json`, which answers `{"ok": true, "job": "..."}`.
 
-> The check and the refresh are tested against the fake of Zoho Books only, not against a real organization.
+## Orders
+
+The invoices aZoho exported over a connection, newest first, 20 a page: status, total and amount due as aZoho last saw them,
+with links to the invoice in Zoho and to the deliveries, documents and log of the order. Filter by status, or by **Differs from the
+order**. The list shows one connection at a time; an order id is looked up in all of them, also when the order has no invoice yet.
+A link to one order is `?tab=zoho&q={order id}` of aFina's module.
+
+**To do** says what an order needs and leads to where it is solved:
+
+| Shown | Solved in |
+| --- | --- |
+| The order changed after its invoice, the total was changed in Zoho, or the two differ | Zoho. A draft that differs is not sent by aZoho. The note goes once an export or the status check finds them equal, not always at once |
+| The invoice was deleted in Zoho | your accountant decides; aZoho creates no second one ([Status](status.md)) |
+| **Waits for you** or **Failed**, with the code of an order change, payment or refund | the delivery in aFina, which the link opens |
+
+Only the latest 200 waiting or failed payments and refunds of a connection are matched to orders; the list says so when there are
+more. aFina's Deliveries shows all.
+
+Buttons, each of which only queues work:
+
+- **Export now** / **Export again** queues the job `azoho.push`, as `azoho:invoice:export` does at once
+  ([Invoices](invoices.md#when-an-order-is-invoiced)). Not offered for a void or deleted invoice or on a connection that is not active.
+- **Try the void again** is offered only while the cancellation of an order waits. It asks for a reason and makes that
+  delivery run now, with the same event, checks and refund hold as before, so it voids nothing that the cancellation itself would not: an invoice
+  with money on it, a changed one, one left to you by `cancel.draft` / `cancel.unpaid` = `manual`, or one whose cancellation aFina
+  cannot confirm goes on waiting. aFina keeps the manager and the reason with the delivery. The invoice of an order that is not
+  cancelled can be voided in Zoho only ([When the order is cancelled](invoices.md#when-the-order-is-cancelled)).
+
+Scripts use `POST orders/scommerce.order/{order}/void` of the aZoho module with `reason` and `Accept: application/json`, which answers
+`{"ok": true, "delivery": "..."}`, or `azoho.order.void_not_waiting` when there is nothing to run.
+
+## Sync log
+
+What aZoho wrote to Zoho over one connection, newest first: time, action, what it was for, state, Zoho id and number, attempts and
+duration. An order id finds the writes to the invoice of an sCommerce order; payments, refunds, contacts and items have ids of their own. The log holds no names,
+addresses, request contents or texts Zoho answered, only codes with aZoho's explanation. Reading from Zoho is not logged.
+
+**Outcome not known yet** means that Zoho gave no answer. aZoho looks in Zoho before it sends such a write again.
+
+## Tasks
+
+aZoho's background jobs that wait, run, will be tried again or failed: exports asked for by hand, refreshes of the reference data
+and status checks, of all connections. Finished ones are not listed. A failed export can be queued again here. aFina keeps a failed job, so it stays listed
+also after a later one succeeded; the order shows how things are now.
+
+> The check, the refresh, the exports and the voids are tested against the fake of Zoho Books only, not against a real organization.

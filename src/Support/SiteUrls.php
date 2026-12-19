@@ -5,6 +5,7 @@
 namespace Elcreator\aZoho\Support;
 
 use Elcreator\aZoho\aZohoServiceProvider;
+use Elcreator\aZoho\Manager\ZohoTab;
 
 /**
  * URLs aZoho hands out: the OAuth redirect URI registered in the Zoho API console, and the
@@ -48,6 +49,12 @@ final class SiteUrls
     {
         return substr($this->afinaModule(), 0, -strlen('connections')) . 'zoho'
             . ($connectionId !== null && preg_match('~^[0-9a-f-]{36}$~D', $connectionId) === 1 ? '#connection-' . $connectionId : '');
+    }
+
+    /** The order in the Orders part of aZoho's tab. */
+    public function zohoOrder(string $orderId): string
+    {
+        return $this->zohoTab() . '&' . http_build_query(['view' => ZohoTab::ORDERS, 'q' => $orderId]);
     }
 
     /** Where the callback sends the browser: the module page with the outcome, never input. */

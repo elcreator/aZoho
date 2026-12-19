@@ -24,7 +24,12 @@ final class PaymentsSubscriber implements EventSubscriberInterface
 
     public function id(): string
     {
-        return 'azoho/' . $this->connectionId . '/payments.v1';
+        return self::consumer($this->connectionId);
+    }
+
+    public static function consumer(string $connectionId): string
+    {
+        return 'azoho/' . $connectionId . '/payments.v1';
     }
 
     public function eventTypes(): array

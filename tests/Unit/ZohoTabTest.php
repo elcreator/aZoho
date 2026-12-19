@@ -12,11 +12,16 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Manager\PackageTabs;
 use Elcreator\aFina\Manager\Ui;
 use Elcreator\aZoho\aZohoServiceProvider;
+use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Http\Controllers\ConnectionsController;
 use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\StatusJob;
+use Elcreator\aZoho\Manager\LogPanel;
+use Elcreator\aZoho\Manager\OrdersPanel;
+use Elcreator\aZoho\Manager\TasksPanel;
 use Elcreator\aZoho\Manager\ZohoTab;
+use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
@@ -53,11 +58,12 @@ beforeEach(function () {
     $this->registry = new JobHandlerRegistry();
     $this->registry->register(MetadataJob::TYPE, new MetadataJob($this->services['organizations'], $this->services['clients']));
     $this->jobs = new DatabaseTaskQueue($this->registry);
-    $this->poller = azohoPoller($this->services, azohoShop([azohoSimpleOrder()]));
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    $this->poller = azohoPoller($this->services, $this->shop);
     $this->registry->register(StatusJob::TYPE, new StatusJob($this->services['connections'], $this->poller, $this->services['clients']));
     $this->afina = '/manager/modules/' . md5('aFina');
-    $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $this->poller))
-        ->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
+    $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $this->poller,
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop)), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
     $this->urls = new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true);
     $this->post = fn (string $id, int $user = 7, string $accept = 'text/html') => (new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), $this->urls, $this->jobs))
         ->refreshMetadata(Request::create('/x', 'POST', [], [], [], ['HTTP_ACCEPT' => $accept]), $id);
@@ -240,7 +246,7 @@ describe('the place of the tab', function () {
         $tab = $this->app->make(PackageTabs::class)->get('zoho');
         $html = ($tab->render)([], new Ui(null, $this->afina, 'x', 'zoho', []));
 
-        expect([$tab->permission, $tab->label, $tab->filters])->toBe([Permissions::VIEW, 'aZoho::global.tab_zoho', ['connection']])
+        expect([$tab->permission, $tab->label, $tab->filters])->toBe([Permissions::VIEW, 'aZoho::global.tab_zoho', ['connection', 'view', 'q', 'status', 'page']])
             ->and($html)->toContain('Ready to export')
             ->and($this->app->make(JobHandlerRegistry::class)->has(MetadataJob::TYPE))->toBeTrue()
             ->and(($this->open)()->headers->get('Location'))->toBe('https://shop.example.test' . $this->afina . '?tab=zoho')

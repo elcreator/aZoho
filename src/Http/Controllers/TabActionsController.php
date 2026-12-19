@@ -5,15 +5,20 @@
 namespace Elcreator\aZoho\Http\Controllers;
 
 use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\DeliveryException;
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\Exceptions\ValidationException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\Http\ModulePage;
+use Elcreator\aZoho\Invoices\InvoiceCanceller;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
@@ -45,7 +50,7 @@ final class TabActionsController
     /** Queues the refresh of the organization and its snapshot; a refresh that waits already is not doubled. */
     public function refreshMetadata(Request $request, string $id): HttpResponse
     {
-        return $this->act($request, $id, function () use ($id) {
+        return $this->act($request, $this->urls->zohoTab($id), function () use ($id) {
             $connection = $this->connections->get($id);
 
             if (!self::refreshable($connection)) {
@@ -61,19 +66,51 @@ final class TabActionsController
     /** Queues the export of one order on the connection that takes it; one that waits already is not doubled. */
     public function pushOrder(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router): HttpResponse
     {
-        return $this->act($request, null, function () use ($type, $order, $orders, $router) {
-            try {
-                $found = $orders->get($order);
-            } catch (NotFoundException) {
-                $found = null;
-            }
-
-            if ($found === null || ConnectionRouter::orderType($found) !== $type) {
-                throw new ValidationException(ValidationException::ORDER_NOT_FOUND, "There is no order {$order} of {$type}.");
-            }
+        return $this->act($request, $this->urls->zohoOrder($order), function () use ($type, $order, $orders, $router) {
+            $found = self::order($orders, $type, $order);
 
             return ['job' => (string) $this->jobs->enqueue(PushJob::request($found, $router->forOrder($found)))];
         });
+    }
+
+    /**
+     * Makes the waiting cancellation of an order due now. Its delivery runs as it always does, with its own event, checks,
+     * refund hold and operation key, so this voids nothing that a cancellation would not.
+     */
+    public function voidOrder(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router, WaitingDeliveries $waiting): HttpResponse
+    {
+        return $this->act($request, $this->urls->zohoOrder($order), function (int $user) use ($request, $type, $order, $orders, $router, $waiting) {
+            $reason = $request->input('reason');
+            $reason = is_string($reason) ? trim(mb_substr($reason, 0, 500)) : '';
+
+            if ($reason === '') {
+                throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required.');
+            }
+
+            $found = self::order($orders, $type, $order);
+            $delivery = $found->status === InvoiceCanceller::CANCELLED && !$found->deleted ? $waiting->cancellation($router->forOrder($found), $found->source, $order) : null;
+
+            try {
+                $delivery === null || (new DeliveryOperations())->retryNow($delivery->id, 'manager:' . $user, $reason);
+            } catch (DeliveryException) {
+                $delivery = null; // it ran or was ignored meanwhile
+            }
+
+            return $delivery !== null ? ['delivery' => $delivery->id]
+                : throw new ValidationException(ValidationException::VOID_NOT_WAITING, "No cancellation of order {$order} waits.");
+        });
+    }
+
+    private static function order(OrderSource $orders, string $type, string $order): OrderSnapshot
+    {
+        try {
+            $found = $orders->get($order);
+        } catch (NotFoundException) {
+            $found = null;
+        }
+
+        return $found !== null && ConnectionRouter::orderType($found) === $type ? $found
+            : throw new ValidationException(ValidationException::ORDER_NOT_FOUND, "There is no order {$order} of {$type}.");
     }
 
     /** Whether Zoho can be asked for the snapshot now: an organization in use and a connection aZoho may call. */
@@ -83,26 +120,29 @@ final class TabActionsController
             && (string) ($connection->config()['organization_id'] ?? '') !== '' && !ZohoConnections::organizationPending($connection);
     }
 
-    /** @param callable(): array<string, mixed> $action */
-    private function act(Request $request, ?string $id, callable $action): HttpResponse
+    /**
+     * @param string $back where a person is sent afterwards
+     * @param callable(int): array<string, mixed> $action gets the manager's user id
+     */
+    private function act(Request $request, string $back, callable $action): HttpResponse
     {
         try {
-            $this->access->require(Permissions::MANAGE);
-            $result = $action();
+            $result = $action($this->access->require(Permissions::MANAGE));
         } catch (AZohoException $e) {
             $status = match ($e->errorCode) {
                 ConnectionStateException::FORBIDDEN => 403,
                 ConnectionStateException::NOT_FOUND, ValidationException::ORDER_NOT_FOUND => 404,
+                ValidationException::REASON_MISSING => 422,
                 default => 409,
             };
 
             return $request->expectsJson()
                 ? new JsonResponse(['ok' => false, 'error' => $e->errorCode, 'message' => $e->userMessage()], $status)
-                : new Response(ModulePage::refused($e->userMessage(), $this->urls->zohoTab()), $status, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private']);
+                : new Response(ModulePage::refused($e->userMessage(), $back), $status, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private']);
         }
 
         return $request->expectsJson()
             ? new JsonResponse(['ok' => true] + $result)
-            : new RedirectResponse($this->urls->zohoTab($id), 303, ['Cache-Control' => 'no-store, private']);
+            : new RedirectResponse($back, 303, ['Cache-Control' => 'no-store, private']);
     }
 }

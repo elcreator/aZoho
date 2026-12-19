@@ -13,7 +13,7 @@ final class Permissions
     public const GROUP = 'aZoho';
     public const GROUP_LANG_KEY = 'aZoho::global.permissions_group';
 
-    /** Read screens, order status, log and failures; enqueue a poll. */
+    /** Read screens, order status, log and failures. */
     public const VIEW = 'azoho_view';
 
     /** Everything else: connect, disconnect, mappings, exports, retries. */

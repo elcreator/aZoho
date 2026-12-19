@@ -93,10 +93,10 @@ When aFina reports that an order was cancelled, aZoho reads its invoice from Zoh
 | none, deleted or void | nothing to void |
 | a draft | voids it (`cancel.draft` = `void`), or waits for you (`manual`) |
 | sent, viewed, overdue or unpaid, with nothing paid or credited | voids it (`cancel.unpaid` = `void`), or waits for you (`manual`) |
-| with any payment or credit | never touches it: waits for you, or for credit notes that cover the whole invoice |
+| with any payment or credit | never voids it: waits for you, or for credit notes that cover the whole invoice. When refunds already returned all the money, it [credits the unpaid rest](refunds.md#a-partly-paid-invoice) itself (`refund.export` only) |
 | with another status | waits for you |
 
-Void is the only change it makes; it never deletes an invoice. The document in aFina becomes cancelled too. After a lost answer aZoho
+Apart from that credit note, void is the only change it makes; it never deletes an invoice. The document in aFina becomes cancelled too. After a lost answer aZoho
 reads the invoice before it sends anything again.
 
 A cancellation and a [refund](refunds.md) of the same invoice at the same moment exclude each other: once a credit note is on its
@@ -123,7 +123,7 @@ after a growing pause, and ends once the invoice is void in Zoho:
 
 | Code | What happened |
 | --- | --- |
-| `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` | the invoice has payments or credits, or the shop says money was received for the order although Zoho shows none. A [refund](refunds.md) whose credit notes cover the whole invoice ends it, once they are settled in Zoho |
+| `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` | the invoice has payments or credits, or the shop says money was received for the order although Zoho shows none. [Refunds](refunds.md) whose credit notes cover the whole invoice end it, once they are settled in Zoho. When the unpaid rest could not be credited, the details say why |
 | `AZOHO_POLICY_CANCEL_MANUAL` | `cancel.draft` or `cancel.unpaid` is `manual` |
 | `AZOHO_POLICY_CANCEL_INVOICE_CHANGED` | the total, currency, customer or reference was changed in Zoho, the total is not the one of the order, or the invoice was opened again after its void |
 | `AZOHO_POLICY_CANCEL_INVOICE_STATUS` | Zoho shows a status aZoho does not know as unpaid |

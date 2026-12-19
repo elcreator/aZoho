@@ -35,6 +35,13 @@ aFina's usual event once, and deleted ones are named on the Zoho tab. To switch 
 **before updating**. If your Zoho plan allows few requests, set `rate.per_day` to it or raise `poll.interval_minutes`. Run the migrations: exports need
 the new column `azoho_documents.exported_total`.
 
+**Upgrade note for sites that turned `refund.export` on:** a refund of a partly paid invoice is now recorded as money given back. Before,
+the credit note went to the open part of the invoice first, and that part of the money did not show in Zoho. Credit notes begun
+before the update are finished the old way; settled ones are not changed, so check those of partly paid invoices with your
+accountant. A refund of money Zoho does not show as paid, for example with `payments.export` off, now waits under
+`AZOHO_POLICY_REFUND_UNPAID`. A partly paid order that is cancelled gets all of its invoice credited once the money is refunded. Run the migrations:
+refunds need the new column `azoho_documents.refund_total`.
+
 ### Added
 
 - **Orders, Sync log and Tasks on the Zoho tab.** Orders lists the exported invoices with their status in Zoho and what each order needs:
@@ -61,7 +68,9 @@ the new column `azoho_documents.exported_total`.
   answer that left no invoice in Zoho is sent again after 10 minutes, no longer at once. An order taken back from its cancellation gets no second
   invoice. Voiding was checked against the fake only. See [When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
 - **Credit notes for refunds**, off by default (`refund.export`). A refund becomes one Zoho credit note per order, built from
-  the invoice as Zoho has it, applied to what is left to pay and refunded for the rest from your mapped account. Refunds of
+  the invoice as Zoho has it and refunded from your mapped account by exactly what the customer got back, never more than Zoho
+  shows as paid. For a cancelled order it covers all that is left of the invoice, and the unpaid part is applied to it, so the
+  cancellation ends by itself; also when the refund came before the cancellation. Refunds of
   the whole invoice and of named order lines are covered; a partial refund without lines is left to you or becomes one mapped
   line (`refund.partial_mode`). Each step is done once even after a lost answer, and credit notes never exceed their
   invoice. The answers of Zoho were checked against the fake only. See [Refunds and credit notes](docs/refunds.md).

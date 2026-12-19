@@ -8,6 +8,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
@@ -34,9 +35,11 @@ use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Settings;
 
 /**
- * One refund becomes one Zoho credit note per order (§17): created from the order's invoice, applied to what is
- * left to pay on it, and the rest refunded. Each step is an operation of its own. A repeated event walks them
- * again and finds the done ones done; after a lost answer Zoho is read before anything is sent again.
+ * One refund becomes one Zoho credit note per order (§17): created from the order's invoice and refunded by what the
+ * customer got back. Only the refund of a cancelled order credits more: all that is left of the invoice, whose unpaid
+ * part is applied to it. What goes where is decided once, before the credit note is made, and kept with it. Each step
+ * is an operation of its own. A repeated event walks them again and finds the done ones done; after a lost answer Zoho
+ * is read before anything is sent again.
  */
 final class RefundExporter
 {
@@ -48,6 +51,11 @@ final class RefundExporter
     private const LOCAL_TYPE = 'refund_fact';
     private const PREFIX = 'REFUND-';
     private const MAX_REFERENCE = 50;
+
+    /** Shop payment statuses. */
+    private const PAID = 3;
+    private const REFUNDED = 6;
+    private const DISPUTED = 8;
 
     /**
      * @param array<string, mixed> $package `cms.settings.aZoho`
@@ -120,6 +128,43 @@ final class RefundExporter
     }
 
     /**
+     * Credits what is left of the invoice of a cancelled order, once everything paid on it was given back by earlier
+     * refunds: no event of a refund will come for the part nobody paid.
+     *
+     * @param IntegrationEvent $event the cancellation
+     * @return bool false when no refund of the invoice was recorded, or this was done before
+     * @throws AZohoException when it is not certain, or a step failed
+     */
+    public function creditRest(Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $invoiceId): bool
+    {
+        // One for each invoice, so another cancellation of the order never makes a second one.
+        $refund = 'cancel-' . substr(hash('sha256', $connection->id() . "\n" . $invoiceId), 0, 40);
+
+        if (!$this->enabled($connection)) {
+            return false;
+        }
+
+        $reference = $this->references->find($this->query($refund, $connection));
+
+        if ($reference === null) {
+            if ($this->attempt($refund, $connection) === null && Decimal::cmp($this->documents->together($connection, $invoiceId, $refund)['returned'], '0') <= 0) {
+                return false;
+            }
+
+            $reference = $this->create($connection, $event, $order, $refund, null, $invoiceId, true);
+        }
+
+        if (($reference->metadata['settled'] ?? false) === true) {
+            return false;
+        }
+
+        $this->settle($connection, $event, $order, $refund, $reference);
+        $this->invoices->refresh($connection, $invoiceId);
+
+        return true;
+    }
+
+    /**
      * Whether credit notes cover the whole invoice, as Zoho has them now. One aZoho made counts once it is settled and
      * used up, one made by hand as far as it is applied to the invoice.
      *
@@ -157,12 +202,12 @@ final class RefundExporter
     }
 
     /** Creates the credit note, or finds the one an interrupted run created, and keeps its reference. */
-    private function create(Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, Money $share, string $invoiceId, bool $single): ExternalReference
+    private function create(Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, ?Money $share, string $invoiceId, bool $single): ExternalReference
     {
         $client = $this->clients->forConnection($connection);
         $ambiguous = [];
         $result = $this->write($connection, 'creditnote.create', ZohoOperations::key($connection->id(), 'creditnote.create', 'refund-' . $refund),
-            ['refund' => $refund, 'order' => $order->localId, 'amount_minor' => $share->amount_minor, 'currency' => $share->currency],
+            ['refund' => $refund, 'order' => $order->localId] + ($share === null ? ['invoice_id' => $invoiceId] : ['amount_minor' => $share->amount_minor, 'currency' => $share->currency]),
             fn (): array => $this->send($client, $connection, $event, $order, $refund, $share, $invoiceId, $single),
             function () use ($client, $connection, $refund, &$ambiguous): Recovery {
                 $sent = $this->attempt($refund, $connection);
@@ -197,9 +242,10 @@ final class RefundExporter
     /**
      * Checks the invoice as Zoho has it now, keeps the amount of it and sends the credit note.
      *
+     * @param Money|null $share what the customer got back; null to credit the rest of the invoice of a cancelled order
      * @return array{zoho_id: string, number: string}
      */
-    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, Money $share, string $invoiceId, bool $single): array
+    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, ?Money $share, string $invoiceId, bool $single): array
     {
         $seen = $this->clients->clock()->now();
         $invoice = $this->invoices->raw($connection, $invoiceId);
@@ -218,27 +264,41 @@ final class RefundExporter
 
         $currency = strtoupper((string) ($invoice['currency_code'] ?? ''));
 
-        if ($currency !== $share->currency || strtoupper($order->currency) !== $currency) {
-            throw new ValidationException(ValidationException::REFUND_CURRENCY, "The refund is in {$share->currency}, {$label} in {$currency}.", $context);
+        $refunded = $share?->currency ?? strtoupper($order->currency);
+
+        if ($currency !== $refunded || strtoupper($order->currency) !== $currency) {
+            throw new ValidationException(ValidationException::REFUND_CURRENCY, "The refund is in {$refunded}, {$label} in {$currency}.", $context);
         }
 
-        $amount = PaymentExporter::plain($share->toDecimalString(), $currency);
+        $return = PaymentExporter::plain($share?->toDecimalString() ?? '0', $currency);
         $rate = $this->rate($connection, $invoice, $currency);
+        $standing = $this->standing($connection, $order, $invoiceId, $invoice, $label);
+        $invoice = $standing['invoice'];
+        $this->documents->assertNotVoiding($this->documents->invoice($connection, $invoiceId)->first(), $order, $invoiceId, $seen);
+        ['amount' => $amount, 'apply' => $apply, 'rest' => $rest] = $this->plan($connection, $order, $refund, $invoiceId, $standing, $share === null ? null : $return, $label);
         $named = array_values(array_filter((array) ($event->payload['lines'] ?? []), is_array(...)));
-        $payload = $this->builder->build($invoice, $order, $connection, $amount, $named, $single);
+        $payload = $this->builder->build($invoice, $order, $connection, $amount, $named, $single, $rest ? $standing['lines'] : null);
 
-        if (Decimal::cmp($amount, Decimal::of($invoice['balance'] ?? '0')) > 0) {
+        if (Decimal::cmp($return, '0') > 0) {
             // A credit note that could not be refunded for a missing mapping is not made at all.
             $this->account($event, $connection);
         }
 
-        $this->keep($connection, $order, $refund, $invoiceId, $invoice, $amount, $label, $seen);
+        $refused = $this->documents->reserve($connection, $order, $refund, $invoiceId, Decimal::of($invoice['total'] ?? '0'), $standing['elsewhere'], $amount, Decimal::of($invoice['payment_made']), $return, $seen);
+
+        if ($refused !== null) {
+            throw new PolicyException($refused, $refused === PolicyException::REFUND_UNPAID ? "Zoho shows less than {$return} paid and not returned yet on {$label}."
+                : "Less than {$amount} of {$label} is left to credit.", $context + ['amount' => $amount]);
+        }
+
         $sent = [
             'reference' => self::reference($refund),
             'customer_id' => (string) ($invoice['customer_id'] ?? ''),
             'invoice_id' => $invoiceId,
             'date' => $this->payments->date($event, $connection, 'refunded_at'),
             'amount' => $amount,
+            'return' => $return,
+            'apply' => $apply,
             'currency' => $currency,
             'rate' => $rate,
         ];
@@ -264,16 +324,113 @@ final class RefundExporter
     }
 
     /**
-     * All credit notes of an invoice together never exceed it; one made by hand counts as far as it is applied to the invoice.
+     * What a credit note is made of, so that nothing is decided again once Zoho has it. The money of the refund goes back
+     * from it. When the order is cancelled and this returns the last of what was paid, it takes all that is left of the
+     * invoice and the unpaid part is applied; a refund alone never cancels an order.
+     *
+     * @param array{invoice: array<string, mixed>, elsewhere: string, lines: list<list<array<string, mixed>>>, settled: bool} $standing
+     * @param string|null $return what the customer got back; null when earlier refunds returned everything
+     * @return array{amount: string, apply: string, rest: bool}
+     */
+    private function plan(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, array $standing, ?string $return, string $label): array
+    {
+        $invoice = $standing['invoice'];
+        $context = ['order' => $order->localId, 'invoice_id' => $invoiceId];
+        $currency = strtoupper($order->currency);
+        $others = $this->documents->together($connection, $invoiceId, $refund);
+        $left = Decimal::sub(Decimal::of($invoice['total'] ?? '0'), $others['credited']);
+
+        if ($return !== null && Decimal::cmp(Decimal::add($standing['elsewhere'], $return), $left) > 0) {
+            throw new PolicyException(PolicyException::CREDIT_EXCEEDS_INVOICE, "Less than {$return} of {$label} is left to credit.", $context + ['amount' => $return]);
+        }
+
+        $paid = $this->paid($invoice, $label, $context);
+        $over = Decimal::cmp(Decimal::add($others['returned'], $return ?? '0'), $paid);
+
+        if ($over > 0) {
+            throw new PolicyException(PolicyException::REFUND_UNPAID, 'Zoho shows ' . PaymentExporter::plain($paid, $currency) . " paid on {$label}, the shop returned more.", $context);
+        }
+
+        $cancelled = $over === 0 && Decimal::cmp($paid, '0') > 0 && Decimal::cmp($standing['elsewhere'], '0') === 0 && $this->invoices->stillCancelled($order);
+        $apply = Decimal::sub($left, $return ?? '0');
+
+        if (!$cancelled) {
+            return $return !== null ? ['amount' => $return, 'apply' => '0', 'rest' => false]
+                : throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "What is left of {$label} cannot be credited: money is left on it, it has credits made by hand, or the order is no longer cancelled.", $context);
+        }
+
+        if (!$standing['settled'] || $others['pending']) {
+            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Another credit note of {$label} is not settled yet.", $context);
+        }
+
+        // Also when Zoho wrote a part off.
+        if (!is_numeric($invoice['balance'] ?? null) || Decimal::cmp(Decimal::of($invoice['balance']), $apply) !== 0) {
+            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "What is left to pay on {$label} is not what its payments and credit notes leave.", $context);
+        }
+
+        if (Decimal::cmp($apply, '0') > 0 && $this->unrecorded($order, $paid, $return === null)) {
+            throw new PolicyException(PolicyException::REFUND_UNPAID, "The shop received money for order {$order->localId} that Zoho does not show on the invoice, keeps some of it, or does not tell that all of it was returned.", $context);
+        }
+
+        return ['amount' => PaymentExporter::plain($left, $currency), 'apply' => PaymentExporter::plain($apply, $currency), 'rest' => true];
+    }
+
+    /**
+     * What Zoho shows as paid on the invoice; what credit notes gave back does not lower it.
      *
      * @param array<string, mixed> $invoice
-     * @param \DateTimeImmutable $seen when it was read first
+     * @param array<string, mixed> $context
      */
-    private function keep(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, array $invoice, string $amount, string $label, \DateTimeImmutable $seen): void
+    private function paid(array $invoice, string $label, array $context): string
+    {
+        return is_numeric($invoice['payment_made'] ?? null) ? Decimal::of($invoice['payment_made'])
+            : throw new PolicyException(PolicyException::REFUND_UNPAID, "Zoho does not tell what was paid on {$label}.", $context);
+    }
+
+    /**
+     * Whether the shop took, or may have taken, money for the order that is not on the Zoho invoice, so its open part is not unpaid.
+     *
+     * @param bool $returned whether the shop must have given everything back, too
+     */
+    private function unrecorded(OrderSnapshot $order, string $paid, bool $returned): bool
+    {
+        if (in_array($order->paymentStatus, [self::PAID, self::DISPUTED], true)) {
+            return true;
+        }
+
+        $captured = $kept = '0';
+        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: PaymentQueries::MAX_LIMIT), static fn ($payment) => $payment->capturedMinor > 0);
+
+        // Without a payment of its own, e.g. when one paid several orders, only the shop's status tells. No other one proves
+        // that nothing is held: even "pending" or "failed" contradicts the money that was paid and returned here.
+        if ($payments === []) {
+            return $order->paymentStatus !== self::REFUNDED;
+        }
+
+        foreach ($payments as $payment) {
+            if (strcasecmp($payment->currency, $order->currency) !== 0) {
+                return true;
+            }
+
+            $captured = Decimal::add($captured, (new Money($payment->capturedMinor, $payment->currency))->toDecimalString());
+            $kept = Decimal::add($kept, (new Money($payment->capturedMinor - $payment->refundedMinor, $payment->currency))->toDecimalString());
+        }
+
+        return Decimal::cmp($captured, $paid) > 0 || ($returned && Decimal::cmp($kept, '0') > 0);
+    }
+
+    /**
+     * The invoice with the credit notes that stand on it: one made by hand counts as far as it is applied to the invoice.
+     *
+     * @param array<string, mixed> $invoice
+     * @return array{invoice: array<string, mixed>, elsewhere: string, lines: list<list<array<string, mixed>>>, settled: bool}
+     *         what others credited, and the lines of aZoho's credit notes and whether all of those are settled
+     */
+    private function standing(Connection $connection, OrderSnapshot $order, string $invoiceId, array $invoice, string $label): array
     {
         // Also makes sure of the stored invoice, whose row is the lock.
         $this->invoices->describe($order, $connection);
-        $applied = $this->applied($connection, $invoiceId, $label);
+        ['applied' => $applied, 'lines' => $lines, 'settled' => $settled] = $this->applied($connection, $invoiceId, $label);
 
         if (Decimal::cmp($applied, '0') > 0) {
             // Read before, it may lack one of these and so hide as much of what was credited by hand.
@@ -284,17 +441,15 @@ final class RefundExporter
             throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho does not show the {$applied} aZoho applied to {$label}.", ['order' => $order->localId, 'invoice_id' => $invoiceId]);
         }
 
-        $elsewhere = Decimal::sub(Decimal::of($invoice['credits_applied']), $applied);
-        $total = Decimal::of($invoice['total'] ?? '0');
-
-        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount, $seen)) {
-            throw new PolicyException(PolicyException::CREDIT_EXCEEDS_INVOICE, "Less than {$amount} of {$label} is left to credit.",
-                ['order' => $order->localId, 'invoice_id' => $invoiceId, 'amount' => $amount]);
-        }
+        return ['invoice' => $invoice, 'elsewhere' => Decimal::sub(Decimal::of($invoice['credits_applied']), $applied), 'lines' => $lines, 'settled' => $settled];
     }
 
-    /** What aZoho's own credit notes that still stand in Zoho put on the invoice; also stores how Zoho has them now. */
-    private function applied(Connection $connection, string $invoiceId, string $label): string
+    /**
+     * What aZoho's own credit notes that still stand in Zoho put on the invoice; also stores how Zoho has them now.
+     *
+     * @return array{applied: string, lines: list<list<array<string, mixed>>>, settled: bool}
+     */
+    private function applied(Connection $connection, string $invoiceId, string $label): array
     {
         $ids = $this->documents->confirmed($connection, $invoiceId);
         $recorded = [];
@@ -305,9 +460,12 @@ final class RefundExporter
         }
 
         $applied = '0';
+        $lines = [];
+        $settled = true;
 
         foreach ($ids as $id) {
-            $creditNote = $this->read($connection, $id);
+            $raw = $this->raw($connection, $id);
+            $creditNote = $raw === null ? null : self::state($raw);
             $this->documents->refresh($connection, $id, $creditNote);
 
             if ($creditNote === null || $creditNote['status'] === InvoiceDocuments::VOID) {
@@ -323,12 +481,22 @@ final class RefundExporter
             }
 
             $applied = Decimal::add($applied, $own);
+            $lines[] = array_values(array_filter((array) ($raw['line_items'] ?? []), is_array(...)));
+
+            if (($recorded[$id]['settled'] ?? false) === true) {
+                $this->documents->returned($connection, $id, (string) ($recorded[$id]['refunded'] ?? '0'));
+            } else {
+                $settled = false;
+            }
         }
 
-        return $applied;
+        return ['applied' => $applied, 'lines' => $lines, 'settled' => $settled];
     }
 
-    /** Applies the credit note to what is left to pay on the invoice and refunds the rest (§17.2). */
+    /**
+     * Refunds and applies the credit note as it was planned when it was made (§17.2). One of an older version has no plan:
+     * it goes to what is left to pay on the invoice first, and the rest is refunded.
+     */
     private function settle(Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, ExternalReference $reference): ExternalReference
     {
         $creditNote = $this->read($connection, $reference->externalId);
@@ -337,13 +505,23 @@ final class RefundExporter
         $this->documents->register($connection, $order, $reference, $event);
 
         try {
-            $applied = $this->apply($connection, $refund, $reference);
-            $reference = $this->note($refund, $connection, ['applied' => $applied]);
-            $rest = PaymentExporter::plain(Decimal::sub((string) $reference->metadata['amount'], $applied), (string) $reference->metadata['currency']);
+            $planned = isset($reference->metadata['return']);
 
-            if (Decimal::cmp($rest, '0') > 0) {
-                $refundId = $this->refund($connection, $event, $refund, $reference, $rest);
-                $reference = $this->note($refund, $connection, ['refunded' => $rest, 'refund_id' => $refundId]);
+            if (!$planned) {
+                $reference = $this->note($refund, $connection, ['applied' => $this->apply($connection, $refund, $reference)]);
+            }
+
+            $return = $planned ? (string) $reference->metadata['return']
+                : PaymentExporter::plain(Decimal::sub((string) $reference->metadata['amount'], (string) $reference->metadata['applied']), (string) $reference->metadata['currency']);
+
+            if (Decimal::cmp($return, '0') > 0) {
+                $refundId = $this->refund($connection, $event, $refund, $reference, $return);
+                $reference = $this->note($refund, $connection, ['refunded' => $return, 'refund_id' => $refundId]);
+            }
+
+            if ($planned) {
+                $apply = (string) $reference->metadata['apply'];
+                $reference = $this->note($refund, $connection, ['applied' => Decimal::cmp($apply, '0') > 0 ? $this->apply($connection, $refund, $reference) : '0']);
             }
         } catch (PolicyException|ValidationException|TransientException $e) {
             $refused = in_array($e->errorCode, [PolicyException::ZOHO, ValidationException::ZOHO], true)
@@ -375,14 +553,17 @@ final class RefundExporter
         $id = $reference->externalId;
         $invoiceId = (string) $reference->metadata['invoice_id'];
         $currency = (string) $reference->metadata['currency'];
+        $planned = isset($reference->metadata['return']) ? (string) $reference->metadata['apply'] : null;
+        // What was refunded from it before.
+        $used = $planned === null ? '0' : (string) $reference->metadata['return'];
         $ambiguous = [];
 
         return (string) $this->write($connection, 'creditnote.apply', ZohoOperations::key($connection->id(), 'creditnote.apply', $id, $invoiceId),
             ['creditnote_id' => $id, 'invoice_id' => $invoiceId],
-            function () use ($client, $connection, $refund, $reference, $id, $invoiceId, $currency): array {
+            function () use ($client, $connection, $refund, $reference, $id, $invoiceId, $currency, $planned, $used): array {
                 $creditNote = $this->usable($this->read($connection, $id), $reference);
 
-                if (Decimal::cmp($creditNote['balance'], $creditNote['total']) !== 0) {
+                if (Decimal::cmp(Decimal::sub($creditNote['total'], $creditNote['balance']), $used) !== 0) {
                     throw self::changed($reference, 'was used in Zoho already');
                 }
 
@@ -393,7 +574,11 @@ final class RefundExporter
                         'The invoice of the credit note is void or deleted.', ['invoice_id' => $invoiceId, 'creditnote_id' => $id]);
                 }
 
-                $amount = PaymentExporter::plain(PaymentExporter::least($creditNote['balance'], $invoice['balance']), $currency);
+                if ($planned !== null && Decimal::cmp($invoice['balance'], $planned) < 0) {
+                    throw self::changed($reference, "cannot be applied: {$invoice['balance']} is left to pay on the invoice instead of {$planned}");
+                }
+
+                $amount = $planned ?? PaymentExporter::plain(PaymentExporter::least($creditNote['balance'], $invoice['balance']), $currency);
 
                 if (Decimal::cmp($amount, '0') <= 0) {
                     return ['applied' => '0'];
@@ -404,7 +589,7 @@ final class RefundExporter
 
                 return ['applied' => $amount];
             },
-            function () use ($connection, $refund, $id, $invoiceId, &$ambiguous): Recovery {
+            function () use ($connection, $refund, $id, $invoiceId, $used, &$ambiguous): Recovery {
                 $sent = $this->references->find($this->query($refund, $connection))?->metadata ?? [];
 
                 if (!isset($sent['applying'])) {
@@ -413,14 +598,14 @@ final class RefundExporter
 
                 $creditNote = $this->read($connection, $id);
 
-                if ($creditNote !== null && $creditNote['status'] === 'open' && Decimal::cmp($creditNote['balance'], $creditNote['total']) === 0) {
+                if ($creditNote !== null && $creditNote['status'] === 'open' && Decimal::cmp(Decimal::sub($creditNote['total'], $creditNote['balance']), $used) === 0) {
                     return Recovery::absent();
                 }
 
                 $invoice = $creditNote === null ? null : $this->invoices->current($connection, $invoiceId);
 
                 // Found only when both documents moved by exactly what was sent.
-                if ($invoice !== null && Decimal::cmp(Decimal::sub($creditNote['total'], $creditNote['balance']), $sent['applying']) === 0
+                if ($invoice !== null && Decimal::cmp(Decimal::sub($creditNote['total'], $creditNote['balance']), Decimal::add($used, $sent['applying'])) === 0
                     && Decimal::cmp(Decimal::sub($sent['invoice_balance'], $invoice['balance']), $sent['applying']) === 0) {
                     return Recovery::found(['applied' => $sent['applying']]);
                 }
@@ -436,15 +621,22 @@ final class RefundExporter
     {
         $client = $this->clients->forConnection($connection);
         $path = '/creditnotes/' . rawurlencode($reference->externalId) . '/refunds';
+        $planned = isset($reference->metadata['return']);
+        // All of a planned credit note is there before the refund; of one of an older version what was not applied.
+        $left = $planned ? (string) $reference->metadata['amount'] : $amount;
         $ambiguous = [];
 
         return (string) $this->write($connection, 'creditnote.refund', ZohoOperations::key($connection->id(), 'creditnote.refund', 'refund-' . $refund),
             ['creditnote_id' => $reference->externalId, 'refund' => $refund],
-            function () use ($client, $connection, $event, $refund, $reference, $path, $amount): array {
+            function () use ($client, $connection, $event, $refund, $reference, $path, $amount, $planned, $left): array {
                 $creditNote = $this->usable($this->read($connection, $reference->externalId), $reference);
 
-                if (Decimal::cmp($creditNote['balance'], $amount) !== 0) {
-                    throw self::changed($reference, "has {$creditNote['balance']} left instead of {$amount}");
+                if (Decimal::cmp($creditNote['balance'], $left) !== 0) {
+                    throw self::changed($reference, "has {$creditNote['balance']} left instead of {$left}");
+                }
+
+                if ($planned) {
+                    $this->assertPaid($connection, $refund, $reference, $amount);
                 }
 
                 [$mode, $account] = $this->account($event, $connection);
@@ -461,7 +653,7 @@ final class RefundExporter
 
                 return $id !== '' ? ['refund_id' => $id] : throw new InDoubtException('Zoho accepted the refund of the credit note without returning its id.');
             },
-            function () use ($client, $connection, $refund, $reference, $path, $amount, &$ambiguous): Recovery {
+            function () use ($client, $connection, $refund, $reference, $path, $left, &$ambiguous): Recovery {
                 $sent = $this->references->find($this->query($refund, $connection))?->metadata ?? [];
 
                 if (!isset($sent['refunding'])) {
@@ -482,7 +674,7 @@ final class RefundExporter
                     $creditNote = $found === [] ? $this->read($connection, $reference->externalId) : null;
 
                     // An empty list is not enough to send again: the balance must say the same.
-                    if ($creditNote !== null && $creditNote['status'] === 'open' && Decimal::cmp($creditNote['balance'], $amount) === 0) {
+                    if ($creditNote !== null && $creditNote['status'] === 'open' && Decimal::cmp($creditNote['balance'], $left) === 0) {
                         return Recovery::absent();
                     }
                 }
@@ -491,6 +683,24 @@ final class RefundExporter
 
                 return Recovery::inconclusive('Zoho does not tell whether the credit note was refunded.');
             }, $ambiguous)['refund_id'];
+    }
+
+    /** The payment may be gone from Zoho since the credit note was made. */
+    private function assertPaid(Connection $connection, string $refund, ExternalReference $reference, string $amount): void
+    {
+        $invoiceId = (string) $reference->metadata['invoice_id'];
+        $context = ['invoice_id' => $invoiceId, 'creditnote_id' => $reference->externalId];
+        $invoice = $this->invoices->raw($connection, $invoiceId);
+
+        if ($invoice === null || ($invoice['status'] ?? null) === InvoiceDocuments::VOID) {
+            throw new PolicyException($invoice === null ? PolicyException::REFUND_INVOICE_DELETED : PolicyException::REFUND_ON_VOID, 'The invoice of the credit note is void or deleted.', $context);
+        }
+
+        $returned = $this->documents->together($connection, $invoiceId, $refund, $reference->externalId)['returned'];
+
+        if (Decimal::cmp(Decimal::add($returned, $amount), $this->paid($invoice, 'the invoice of the credit note', $context)) > 0) {
+            throw new PolicyException(PolicyException::REFUND_UNPAID, "Zoho no longer shows the {$amount} as paid on the invoice of the credit note.", $context);
+        }
     }
 
     /**
@@ -531,7 +741,7 @@ final class RefundExporter
 
         if (Decimal::cmp($creditNote['total'], (string) $metadata['amount']) !== 0 || $creditNote['currency'] !== $metadata['currency'] || $creditNote['customer_id'] !== $metadata['customer_id']) {
             throw new PolicyException(PolicyException::CREDIT_MISMATCH, "Zoho credit note {$creditNote['number']} is of " . PaymentExporter::plain($creditNote['total'], (string) $metadata['currency'])
-                . " {$creditNote['currency']}, the refund of {$metadata['amount']} {$metadata['currency']}.", ['creditnote_id' => $reference->externalId]);
+                . " {$creditNote['currency']}, aZoho made it of {$metadata['amount']} {$metadata['currency']}.", ['creditnote_id' => $reference->externalId]);
         }
 
         return $creditNote;
@@ -546,8 +756,16 @@ final class RefundExporter
     /** @return array{zoho_id: string, number: string, status: string, total: string, balance: string, currency: string, customer_id: string}|null null when Zoho no longer has it */
     private function read(Connection $connection, string $creditNoteId): ?array
     {
+        $creditNote = $this->raw($connection, $creditNoteId);
+
+        return $creditNote === null ? null : self::state($creditNote);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function raw(Connection $connection, string $creditNoteId): ?array
+    {
         try {
-            return self::state($this->clients->forConnection($connection)->get('/creditnotes/' . rawurlencode($creditNoteId))->json('creditnote', []));
+            return (array) $this->clients->forConnection($connection)->get('/creditnotes/' . rawurlencode($creditNoteId))->json('creditnote', []);
         } catch (AZohoException $e) {
             if (($e->context['http_status'] ?? null) === 404) {
                 return null;

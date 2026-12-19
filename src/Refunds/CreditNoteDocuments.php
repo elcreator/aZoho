@@ -21,6 +21,7 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\DeferredException;
+use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Routing\ConnectionRouter;
@@ -62,39 +63,77 @@ final class CreditNoteDocuments
     }
 
     /**
-     * Keeps `$amount` of the invoice for a refund, so two refunds at once cannot credit more than there is.
+     * What the credit notes of aZoho that stand, or may stand, take from the invoice together.
+     *
+     * @param string $refund the one to leave out
+     * @param string|null $creditNoteId its id, once Zoho has it
+     * @return array{credited: string, returned: string, pending: bool} `returned` is what they give back as money
+     */
+    public function together(Connection $connection, string $invoiceId, string $refund, ?string $creditNoteId = null): array
+    {
+        $sum = ['credited' => '0', 'returned' => '0', 'pending' => false];
+
+        foreach ($this->counted($connection, $invoiceId)->whereNotIn('zoho_id', array_filter([self::pendingId($refund), $creditNoteId]))->get(['status', 'total', 'refund_total']) as $row) {
+            $total = Decimal::of((string) $row->total);
+            $sum['credited'] = Decimal::add($sum['credited'], $total);
+            // One of an older version that is not settled yet may still give back all of it.
+            $sum['returned'] = Decimal::add($sum['returned'], $row->refund_total === null ? $total : Decimal::of((string) $row->refund_total));
+            $sum['pending'] = $sum['pending'] || $row->status === self::PENDING;
+        }
+
+        return $sum;
+    }
+
+    /** Stores what a settled credit note of an older version gave back as money. */
+    public function returned(Connection $connection, string $creditNoteId, string $amount): void
+    {
+        $this->rows($connection)->where('zoho_id', $creditNoteId)->whereNull('refund_total')->update(['refund_total' => $amount]);
+    }
+
+    /**
+     * Keeps `$amount` of the invoice for a refund, and `$returned` of what was paid on it, so two refunds at once can
+     * neither credit nor give back more than there is.
      *
      * @param string $elsewhere what others credited on the invoice in Zoho
      * @param \DateTimeImmutable $seen when reading the invoice began; a void since then may be missing in what was read
-     * @return bool false when the credit notes together would exceed the invoice
+     * @return string|null the code of the PolicyException that forbids it
      * @throws DeferredException REFUND_INVOICE_VOIDING
      */
-    public function reserve(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, string $total, string $elsewhere, string $amount, \DateTimeImmutable $seen): bool
+    public function reserve(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, string $total, string $elsewhere, string $amount, string $paid, string $returned,
+        \DateTimeImmutable $seen): ?string
     {
-        return DB::connection()->transaction(function () use ($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount, $seen): bool {
+        return DB::connection()->transaction(function () use ($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount, $paid, $returned, $seen): ?string {
             // Every refund of the invoice passes here one after another, and so does its void.
-            $invoice = DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => InvoiceDocuments::TYPE, 'zoho_id' => $invoiceId])->lockForUpdate()->first();
+            $invoice = $this->invoice($connection, $invoiceId)->lockForUpdate()->first();
 
-            if (InvoiceDocuments::voidingAfter($invoice, $seen)) {
-                throw new DeferredException(DeferredException::REFUND_INVOICE_VOIDING, "The Zoho invoice of order {$order->localId} is being voided.",
-                    ['order' => $order->localId, 'invoice_id' => $invoiceId], retryAt: $this->clock->now()->modify('+' . self::VOIDING_RETRY_SECONDS . ' seconds'));
+            $this->assertNotVoiding($invoice, $order, $invoiceId, $seen);
+            $others = $this->together($connection, $invoiceId, $refund);
+
+            if (Decimal::cmp(Decimal::add($others['credited'], $elsewhere, $amount), $total) > 0) {
+                return PolicyException::CREDIT_EXCEEDS_INVOICE;
             }
 
-            $pending = self::pendingId($refund);
-            $credited = $elsewhere;
-
-            foreach ($this->counted($connection, $invoiceId)->where('zoho_id', '<>', $pending)->pluck('total') as $other) {
-                $credited = Decimal::add($credited, Decimal::of((string) $other));
+            if (Decimal::cmp(Decimal::add($others['returned'], $returned), $paid) > 0) {
+                return PolicyException::REFUND_UNPAID;
             }
 
-            if (Decimal::cmp(Decimal::add($credited, $amount), $total) > 0) {
-                return false;
-            }
+            $this->save($connection, $order, $invoiceId, self::pendingId($refund),
+                ['status' => self::PENDING, 'total' => $amount, 'balance' => $amount, 'local_total' => $amount, 'refund_total' => $returned]);
 
-            $this->save($connection, $order, $invoiceId, $pending, ['status' => self::PENDING, 'total' => $amount, 'balance' => $amount, 'local_total' => $amount]);
-
-            return true;
+            return null;
         });
+    }
+
+    /**
+     * @param object|null $row the stored invoice
+     * @throws DeferredException REFUND_INVOICE_VOIDING
+     */
+    public function assertNotVoiding(?object $row, OrderSnapshot $order, string $invoiceId, \DateTimeImmutable $seen): void
+    {
+        if (InvoiceDocuments::voidingAfter($row, $seen)) {
+            throw new DeferredException(DeferredException::REFUND_INVOICE_VOIDING, "The Zoho invoice of order {$order->localId} is being voided.",
+                ['order' => $order->localId, 'invoice_id' => $invoiceId], retryAt: $this->clock->now()->modify('+' . self::VOIDING_RETRY_SECONDS . ' seconds'));
+        }
     }
 
     /** Zoho refused the credit note, so the amount is free again. */
@@ -115,7 +154,7 @@ final class CreditNoteDocuments
                 'total' => $creditNote['total'],
                 'balance' => $creditNote['balance'],
                 'local_total' => (string) $reference->metadata['amount'],
-            ]);
+            ] + (isset($reference->metadata['return']) ? ['refund_total' => (string) $reference->metadata['return']] : []));
             $this->release($connection, $reference->local->localId);
         });
     }
@@ -164,6 +203,11 @@ final class CreditNoteDocuments
         } catch (DocumentConflictException $e) {
             $this->logger?->warning('aZoho: the credit note differs from the one recorded as issued', ['creditnote_id' => $reference->externalId, 'fields' => $e->fields]);
         }
+    }
+
+    public function invoice(Connection $connection, string $invoiceId): \Illuminate\Database\Query\Builder
+    {
+        return DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => InvoiceDocuments::TYPE, 'zoho_id' => $invoiceId]);
     }
 
     private function rows(Connection $connection): \Illuminate\Database\Query\Builder

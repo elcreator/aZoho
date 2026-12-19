@@ -16,8 +16,10 @@ entered in sCommerce for money aFina did not take makes no event, so make its cr
 1. Map `payment_mode` and `azoho.deposit_account` as for [payments](payments.md#set-it-up-first). The account is the one the
    money goes back from. Without them no credit note is made that would need a refund.
 2. Set `refund.export` to `true`, for the package or for one connection.
-3. Decide about partial refunds (below).
-4. If your site has its own minimisation policy in aFina for the consumer `azoho/<connection>/payments.v1`, allow
+3. Keep the payments of your orders in Zoho (`payments.export`, on by default, or entered by hand). aZoho pays out no more
+   than Zoho shows as paid on the invoice.
+4. Decide about partial refunds (below).
+5. If your site has its own minimisation policy in aFina for the consumer `azoho/<connection>/payments.v1`, allow
    `/refunded_at` and `/lines` there. Without them the credit note has the day of the event, and the lines a refund names are not seen.
 
 ## What is recorded
@@ -27,20 +29,42 @@ For each order the refund returns money of:
 1. **A credit note** for the customer of the invoice, in its currency and at its exchange rate, dated on the day of the
    refund in the time zone of the organization. Its reference is `REFUND-` and the identity of the refund: leave it
    there, aZoho recognizes the credit note by it after a lost answer.
-2. **Its application to the invoice**, as far as something is left to pay on it.
-3. **A refund of the rest** with your payment mode, your account and the provider's reference of the refund.
+2. **A refund from it** of exactly what the shop gave back, with your payment mode, your account and the provider's
+   reference of the refund.
+3. **Its application to the invoice**, only for a cancelled order: the part nobody paid.
 
 The credit note also appears in aFina's documents, linked to the invoice it corrects and to its place in Zoho Books.
 
-When a partly paid invoice is refunded, the credit note first lowers what is still open. The part that went to the
-invoice is not recorded as money going out, although the customer got it back. If your accountant wants that
-differently, leave partial refunds at `manual`.
+### A partly paid invoice
+
+An invoice of 123, of which 50 was paid, and the shop gives the 50 back:
+
+| | Credit note | Given back | Applied to the invoice | Left to pay |
+| --- | ---: | ---: | ---: | ---: |
+| the order goes on | 50 | 50 | 0 | 73 |
+| the order is cancelled | 123 | 50 | 73 | 0 |
+| refunded first, cancelled later | 50, then 73 | 50 | 73 | 0 |
+
+A refund alone never counts as a cancellation: the shop must have the order as cancelled when the credit note is made, which
+aZoho reads right before. It then credits all that is left of the invoice when this refund returns the last of what was paid,
+whatever lines it names. While the shop still keeps some of the money, the refund is treated like one of an order that goes on.
+
+In the last row no refund comes after the cancellation, so the [cancellation](invoices.md#when-the-order-is-cancelled)
+itself makes the second credit note, dated on its day. It does so only when all money on the invoice was returned by refunds aZoho
+recorded, nothing was credited by hand or written off, and the shop knows of no other money for the order. Otherwise the
+cancellation waits for you. Ask your accountant whether this is how your corrections are booked.
+
+In both cases of a cancelled order the unpaid part is credited only when the shop holds no other money for it. aZoho sees that from
+the payments aFina has for the order. When aFina has none of its own, for example because one payment paid several orders,
+the shop must have the order as refunded: every other payment status, "partially paid" and "pending" too, waits for you. Once the
+shop has it as refunded, this goes on.
 
 ### Which lines
 
 | The refund | Lines of the credit note |
 | --- | --- |
 | the whole invoice | all lines of the invoice as Zoho has them, with their taxes |
+| all that is left for a cancelled order, after earlier credit notes | the lines of the invoice less those of the credit notes; when these are not parts of invoice lines, like a part without lines |
 | a part, naming order lines | those lines with the taxes of the invoice; a part of a line needs its quantity at the invoiced price of a piece, without a discount; not from an invoice with a discount outside its lines |
 | a part, without lines | `refund.partial_mode`: `manual` (default) leaves it to you, `single_line` makes one line |
 
@@ -59,6 +83,10 @@ since, nothing is guessed.
   to the invoice; one you made and refunded by hand is not seen, so ignore the delivery of that refund. A credit note
   of aZoho that you voided or deleted no longer counts. If you undo the application or the refund of one but keep the
   credit note, the next refund of that invoice waits for you.
+- What is given back never exceeds what Zoho shows as paid on the invoice, less what earlier credit notes gave back. If a
+  payment is missing in Zoho, the refund waits and looks again by itself.
+- What goes back and what goes to the invoice is decided before the credit note is made and kept with it. A payment, a
+  cancellation or a setting changed in between does not change it; if it no longer fits, aZoho stops and asks.
 - A credit note whose total, currency or customer differs from the refund is neither applied nor refunded.
 - A refund waits while the payment it belongs to is parked. If you entered that payment by hand, ignore its
   delivery, and the refund goes on.
@@ -85,8 +113,9 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_REFUND_CURRENCY_MISMATCH` | the refund is in another currency than the invoice; aZoho does not convert it |
 | `AZOHO_POLICY_REFUND_RATE` | the refund is in a foreign currency and Zoho does not tell the rate of the invoice |
 | `AZOHO_POLICY_SPLIT_REFUND` | the refund covers several orders and does not say how much of it is for each |
+| `AZOHO_POLICY_REFUND_UNPAID` | Zoho shows less paid on the invoice than the shop returned, for example because `payments.export` is off; or the order is cancelled and the shop has money for it that Zoho does not show, or does not tell that all of it was returned |
 | `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` | the credit notes would be larger than the invoice, for example because you made one by hand |
-| `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone |
+| `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone; or the rest of a cancelled order's invoice is not certain: a part was written off, or another credit note is not settled yet |
 | `AZOHO_CREDITNOTE_MISMATCH`, `AZOHO_CREDITNOTE_DRAFT`, `AZOHO_CREDITNOTE_CHANGED` | Zoho has the credit note, but with other amounts, as a draft, or already used, voided or deleted |
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |
@@ -95,7 +124,15 @@ A refund of an order cancelled before it was invoiced has nothing to correct and
 way, the refund is retried.
 
 When a paid order is cancelled, its invoice is not voided. The [cancellation](invoices.md#when-the-order-is-cancelled) waits and ends by
-itself once settled credit notes cover the whole invoice.
+itself once settled credit notes cover the whole invoice. When the money of a cancelled order goes back in several refunds, each one
+before the last is a part of the invoice: without lines it follows `refund.partial_mode`, so with `manual` it waits for you, and the last
+one with it. An order taken back from its cancellation keeps its credit notes.
+
+## Credit notes of an earlier version
+
+Earlier versions put a credit note on the open part of the invoice first and gave back only the rest. One that was made so and is
+not settled yet is finished that way. Settled ones are not changed: if a refund of a partly paid invoice was booked like
+that, correct it in Zoho with your accountant.
 
 ## Not verified against Zoho
 

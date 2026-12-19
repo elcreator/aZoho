@@ -46,6 +46,9 @@ final class PolicyException extends AZohoException
     /** A refund in a foreign currency goes at the rate of its invoice, and Zoho did not tell that rate. */
     public const REFUND_RATE = 'azoho.policy.refund_rate';
 
+    /** Zoho shows less paid on the invoice than the shop returned or received, so paying it out would be made up. */
+    public const REFUND_UNPAID = 'azoho.policy.refund_unpaid';
+
     /** One refund covers several orders and does not say how much of it is for each. */
     public const SPLIT_REFUND = 'azoho.policy.split_refund';
 

@@ -215,5 +215,6 @@ it('adds and drops the column :dataset of an invoice without touching its row', 
         ->and(DB::table('azoho_documents')->count())->toBe(1);
 })->with([
     'voiding_until' => ['2026_12_19_100006_documents_voiding_until', 'voiding_until'],
+    'refund_total' => ['2026_12_19_100008_documents_refund_total', 'refund_total'],
     'exported_total' => ['2026_12_19_100007_documents_exported_total', 'exported_total'],
 ]);

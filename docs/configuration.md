@@ -134,7 +134,7 @@ Details: [Taxes](taxes.md), [Mappings](mappings.md).
 | `fx.fixed_rates` | map, `[]` | yes | Rate by currency with `fixed`. |
 | `policy.update_draft` | bool, `true` | yes | Rewrite a draft when its order changes. |
 | `cancel.draft` | string, `void` | yes | The draft of a cancelled order: `void` voids it in Zoho, `manual` leaves it to you. |
-| `cancel.unpaid` | string, `void` | yes | The same for a finalized invoice nothing was paid on. One with payments or credits always waits for you. `delete` is not built and is refused. |
+| `cancel.unpaid` | string, `void` | yes | The same for a finalized invoice nothing was paid on. One with payments or credits is never voided, whatever is set here; its credit notes follow `refund.export`. `delete` is not built and is refused. |
 | `dedupe.custom_field_api_name` | string or null, `null` | yes | Zoho custom field that receives aZoho's own key of the invoice. |
 
 Details: [Invoices](invoices.md).

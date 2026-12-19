@@ -168,7 +168,7 @@ return [
     ],
 
     'cancel' => [
-        // void | manual: the invoice of a cancelled order. One with payments or credits always waits for a person.
+        // void | manual: the invoice of a cancelled order. One with payments or credits is never voided.
         'draft' => 'void',
         'unpaid' => 'void',
         // Not built yet.

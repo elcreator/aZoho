@@ -1,0 +1,518 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Connections\LinkingConnectionSource;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aZoho\Connections\ZohoConnectionSource;
+use Elcreator\aZoho\Delivery\Consumers;
+use Elcreator\aZoho\Delivery\PaymentsSubscriber;
+use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Refunds\RefundExporter;
+use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    azohoBoot();
+    $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
+    $this->services = azohoServices($this->fake, azohoHttp($this->fake));
+    $this->connection = azohoConnected($this->services, $this->fake);
+    azohoInvoiceMappings($this->connection);
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    $this->delivery = fn (array $package = []) => azohoDelivery($this->services, $this->shop, array_replace_recursive(['refund' => ['export' => true]], $package));
+    $this->pay = fn ($event, array $package = []) => ($this->delivery)($package)->payment($this->connection->id(), $event);
+    $this->refund = fn ($event, array $package = []) => ($this->delivery)($package)->refund($this->connection->id(), $event);
+    $this->invoice = fn (string $id = '813', array $package = []) => azohoInvoices($this->services, $this->shop, $package)['exporter']->export($this->shop->orders[$id], $this->connection, 'on_order');
+    $this->map = fn (string $domain, string $key, mixed $value) => azohoMapping($domain, $key, $value, $this->connection->id());
+    $this->records = fn (string $collection) => array_values($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID][$collection]);
+    // Every request sent for credit notes, answered or not: [creates, applications, refunds].
+    $this->sent = function (): array {
+        $paths = array_map(fn ($call) => preg_replace('~^/books/v3/creditnotes(/\d+)?~', '', $call->path), array_filter($this->fake->calls('POST'), fn ($call) => str_starts_with($call->path, '/books/v3/creditnotes')));
+        $counts = array_count_values($paths);
+
+        return [$counts[''] ?? 0, $counts['/invoices'] ?? 0, $counts['/refunds'] ?? 0];
+    };
+});
+
+/** The stored records of the fake, to change them as an accountant would. */
+function &azohoBooksRecords(FakeZohoBooks $fake, string $collection): array
+{
+    return $fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID][$collection];
+}
+
+function azohoSubjects(DeliveryOutcome $outcome): array
+{
+    return array_map(static fn ($subject) => $subject->toArray(), $outcome->wakeOn);
+}
+
+/** Two pieces at 50.00, one at 20.00 and shipping of 3.00, gross: 123.00. */
+function azohoTwoLineOrder(array $o = []): Elcreator\aFina\Commerce\OrderSnapshot
+{
+    return azohoSimpleOrder($o + ['shipping' => ['cost' => '3.00'], 'lines' => [
+        azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR')]),
+        azohoLine(['lineKey' => 'l2', 'productId' => 8, 'sku' => 'HOSE', 'productSku' => 'HOSE', 'name' => 'Hose', 'unitPrice' => new Money(2000, 'EUR'), 'lineTotal' => new Money(2000, 'EUR')]),
+    ]]);
+}
+
+it('does nothing with refunds until the owner turns their export on', function () {
+    ($this->pay)(azohoCapture());
+    $outcome = ($this->refund)(azohoRefund(), ['refund' => ['export' => false]]);
+
+    expect((require azohoPath('config/aZoho.php'))['refund']['export'])->toBeFalse()
+        ->and([$outcome->kind, $outcome->receipt])->toBe([DeliveryOutcome::SUCCEEDED, ['skipped' => 'refund_export_off']])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+});
+
+it('takes refunds in the consumer of the payments, so aFina holds one back behind its own capture', function () {
+    $subscriber = new PaymentsSubscriber($this->connection->id(), fn () => ($this->delivery)());
+    $subscriber->handle(azohoCapture());
+    $outcome = $subscriber->handle(azohoRefund());
+
+    expect($subscriber->eventTypes())->toBe(['PaymentCaptured', 'PaymentRefunded'])
+        ->and(Consumers::PAYMENTS_ALLOW)->toContain('/refunded_at', '/lines')
+        ->and($outcome->receipt)->toHaveKey('creditnote_id')
+        ->and(($this->records)('creditnotes'))->toHaveCount(1);
+});
+
+it('turns the refund of a paid order into a credit note of the invoice, refunded from the mapped account', function () {
+    ($this->map)(MappingDomains::PAYMENT_MODE, 'stripe', 'creditcard');
+    ($this->map)(MappingDomains::DEPOSIT_ACCOUNT, 'stripe', '9000000000902');
+    ($this->pay)(azohoCapture());
+    $outcome = ($this->refund)(azohoRefund());
+    [$invoice] = ($this->records)('invoices');
+    [$creditNote] = ($this->records)('creditnotes');
+    [$refund] = ($this->records)('creditnote_refunds');
+    $lines = fn (array $document) => array_map(fn (array $line) => array_intersect_key($line, array_flip(['item_id', 'name', 'quantity', 'rate', 'tax_id', 'item_total', 'item_order'])), $document['line_items']);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($creditNote)->toMatchArray([
+            'customer_id' => $invoice['customer_id'],
+            'reference_number' => 'REFUND-f0c1d2e3-0000-4000-8000-000000000002',
+            // Refunded at 23:30 UTC on the 11th, which is the 12th in Bratislava.
+            'date' => '2026-12-12',
+            'currency_code' => 'EUR',
+            'is_inclusive_tax' => true,
+            'total' => 123.0,
+            'balance' => 0.0,
+            'status' => 'closed',
+            'notes' => 'Corrects invoice ' . $invoice['invoice_number'],
+        ])
+        ->and($lines($creditNote))->toEqual($lines($invoice))
+        ->and($creditNote['taxes'])->toEqual($invoice['taxes'])
+        ->and($creditNote)->not->toHaveKey('exchange_rate')
+        ->and($refund)->toMatchArray(['amount' => 123.0, 'refund_mode' => 'creditcard', 'from_account_id' => '9000000000902', 'reference_number' => 're_demo_1', 'date' => '2026-12-12'])
+        ->and(($this->sent)())->toBe([1, 0, 1])
+        ->and($outcome->receipt)->toMatchArray(['order' => '813', 'creditnote_id' => $creditNote['creditnote_id'], 'amount' => '123.00', 'applied' => null, 'refunded' => '123.00', 'adopted' => false]);
+});
+
+it('applies the credit note to what is left to pay first and refunds the rest', function () {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    // 100 of 123 was paid, so 23 of a refund of 60 only lowers what is open.
+    ($this->pay)(azohoCapture(['813'], ['amount_minor' => 10000, 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => 10000]]]));
+    $outcome = ($this->refund)(azohoRefund(6000), $package);
+    [$invoice] = ($this->records)('invoices');
+
+    expect($outcome->receipt)->toMatchArray(['applied' => '23.00', 'refunded' => '37.00'])
+        ->and([$invoice['status'], $invoice['balance'], $invoice['credits_applied']])->toEqual(['paid', 0.0, 23.0])
+        ->and(($this->records)('creditnote_refunds')[0]['amount'])->toBe(37.0)
+        ->and(($this->records)('creditnotes')[0]['balance'])->toBe(0.0)
+        ->and(DB::table('azoho_documents')->where('doc_type', 'invoice')->value('status'))->toBe('paid')
+        ->and(($this->sent)())->toBe([1, 1, 1]);
+});
+
+it('only applies the credit note when the invoice is open for all of it', function () {
+    DB::table('afina_mappings')->whereIn('domain', [MappingDomains::PAYMENT_MODE, MappingDomains::DEPOSIT_ACCOUNT])->delete();
+    ($this->invoice)();
+    $outcome = ($this->refund)(azohoRefund());
+
+    expect($outcome->receipt)->toMatchArray(['applied' => '123.00', 'refunded' => null])
+        ->and(($this->records)('invoices')[0]['status'])->toBe('paid')
+        ->and(($this->sent)())->toBe([1, 1, 0]);
+});
+
+it('makes one credit note, application and refund however often and however interrupted the refund is delivered', function (Closure $interrupt) {
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->pay)(azohoCapture(['813'], ['amount_minor' => 10000, 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => 10000]]]));
+    $event = azohoRefund(6000);
+    $interrupt($this, $event, $package);
+
+    foreach (range(1, 4) as $_) {
+        $last = ($this->refund)($event, $package);
+    }
+
+    expect($last->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($last->receipt)->toMatchArray(['applied' => '23.00', 'refunded' => '37.00'])
+        ->and(($this->records)('creditnotes'))->toHaveCount(1)
+        ->and(($this->records)('creditnote_refunds'))->toHaveCount(1)
+        ->and(($this->records)('invoices')[0]['credits_applied'])->toBe(23.0)
+        ->and(($this->sent)())->toBe([1, 1, 1])
+        ->and(DB::table('azoho_documents')->where('doc_type', 'credit_note')->pluck('status')->all())->toBe(['closed']);
+})->with([
+    'repeated' => [fn () => null],
+    'answer of the create lost' => [fn ($t) => $t->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes')],
+    'answer of the create unreadable' => [fn ($t) => $t->fake->inject(Fault::invalidJson(), 'POST', '/books/v3/creditnotes')],
+    'answer of the application lost' => [fn ($t) => $t->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes/*/invoices')],
+    'answer of the refund lost' => [fn ($t) => $t->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes/*/refunds')],
+    'the reference lost' => [function ($t, $event, $package) {
+        ($t->refund)($event, $package);
+        DB::table('afina_external_refs')->where('entity_type', RefundExporter::ENTITY)->delete();
+    }],
+    'the run ended before it was marked as done' => [function ($t, $event, $package) {
+        ($t->refund)($event, $package);
+        $row = DB::table('afina_external_refs')->where('entity_type', RefundExporter::ENTITY)->first();
+        DB::table('afina_external_refs')->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['applied' => 1, 'refunded' => 1, 'refund_id' => 1, 'settled' => 1]))]);
+    }],
+]);
+
+it('sends a step again that never reached Zoho', function (string $path, array $sent) {
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->pay)(azohoCapture(['813'], ['amount_minor' => 10000, 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => 10000]]]));
+    $event = azohoRefund(6000);
+    $this->fake->inject(Fault::timeout(), 'POST', $path);
+    $first = ($this->refund)($event, $package);
+    $second = ($this->refund)($event, $package);
+
+    expect([$first->kind, $second->kind])->toBe([DeliveryOutcome::RETRY, DeliveryOutcome::SUCCEEDED])
+        ->and(($this->records)('creditnotes'))->toHaveCount(1)
+        ->and(($this->records)('creditnote_refunds'))->toHaveCount(1)
+        ->and(($this->records)('invoices')[0]['credits_applied'])->toBe(23.0)
+        ->and(($this->sent)())->toBe($sent);
+})->with([
+    'create' => ['/books/v3/creditnotes', [2, 1, 1]],
+    'application' => ['/books/v3/creditnotes/*/invoices', [1, 2, 1]],
+    'refund' => ['/books/v3/creditnotes/*/refunds', [1, 1, 2]],
+]);
+
+it('asks instead of sending again when Zoho does not tell what became of a lost step', function (string $path, Closure $meanwhile, array $sent) {
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->pay)(azohoCapture(['813'], ['amount_minor' => 10000, 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => 10000]]]));
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', $path);
+    $event = azohoRefund(6000);
+    ($this->refund)($event, $package);
+    $meanwhile($this->fake);
+
+    foreach (range(1, 3) as $_) {
+        $outcome = ($this->refund)($event, $package);
+        expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS']);
+    }
+
+    expect(($this->sent)())->toBe($sent);
+})->with([
+    'two credit notes have the reference' => ['/books/v3/creditnotes', function ($fake) {
+        $notes = &azohoBooksRecords($fake, 'creditnotes');
+        $notes['777'] = ['creditnote_id' => '777'] + $notes[array_key_first($notes)];
+    }, [1, 0, 0]],
+    'the invoice was paid meanwhile' => ['/books/v3/creditnotes/*/invoices', function ($fake) {
+        $invoices = &azohoBooksRecords($fake, 'invoices');
+        $notes = &azohoBooksRecords($fake, 'creditnotes');
+        $notes[array_key_first($notes)]['balance'] = 10.0;
+        $invoices[array_key_first($invoices)]['balance'] = 0.0;
+    }, [1, 1, 0]],
+    'the refund was changed by hand' => ['/books/v3/creditnotes/*/refunds', function ($fake) {
+        $refunds = &azohoBooksRecords($fake, 'creditnote_refunds');
+        $refunds[array_key_first($refunds)]['reference_number'] = 'by hand';
+    }, [1, 1, 1]],
+]);
+
+it('copies the currency and the exchange rate of the invoice', function (string $source, bool $refundRate) {
+    $this->shop->orders['813'] = azohoSimpleOrder(['currency' => 'CZK', 'total' => new Money(12300, 'CZK'), 'lines' => [azohoLine(['unitPrice' => new Money(10000, 'CZK'), 'lineTotal' => new Money(10000, 'CZK')])]]);
+    $fx = ['fx' => ['source' => 'fixed', 'fixed_rates' => ['CZK' => 0.04], 'payment_rate_source' => $source]];
+    ($this->pay)(azohoCapture(['813'], ['currency' => 'CZK']), $fx);
+    ($this->refund)(azohoRefund(12300, ['currency' => 'CZK']), $fx);
+
+    expect(($this->records)('creditnotes')[0])->toMatchArray(['currency_code' => 'CZK', 'exchange_rate' => 0.04])
+        ->and(($this->records)('creditnote_refunds')[0]['exchange_rate'] ?? null)->toBe($refundRate ? 0.04 : null);
+})->with([['invoice', true], ['zoho', false]]);
+
+it('makes no credit note in a foreign currency when Zoho does not tell the rate of the invoice', function () {
+    $this->shop->orders['813'] = azohoSimpleOrder(['currency' => 'CZK', 'total' => new Money(12300, 'CZK'), 'lines' => [azohoLine(['unitPrice' => new Money(10000, 'CZK'), 'lineTotal' => new Money(10000, 'CZK')])]]);
+    ($this->invoice)();
+    $invoices = &azohoBooksRecords($this->fake, 'invoices');
+    unset($invoices[array_key_first($invoices)]['exchange_rate']);
+    $outcome = ($this->refund)(azohoRefund(12300, ['currency' => 'CZK']));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_REFUND_RATE'])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+});
+
+it('credits the lines a partial refund names, with the taxes of the invoice', function (array $lines, int $minor, array $expected) {
+    $this->shop->orders['813'] = azohoTwoLineOrder();
+    ($this->pay)(azohoCapture());
+    // The taxes come from Zoho's invoice, not from the mappings as they are now.
+    DB::table('afina_mappings')->where('domain', MappingDomains::TAX)->delete();
+    $outcome = ($this->refund)(azohoRefund($minor, ['lines' => $lines]));
+    [$creditNote] = ($this->records)('creditnotes');
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($creditNote['total'])->toEqual($minor / 100)
+        ->and(array_map(fn ($line) => [$line['name'], $line['quantity'], $line['rate'], $line['discount'] ?? null, $line['tax_id']], $creditNote['line_items']))->toEqual($expected);
+})->with([
+    'a whole line' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2000, [['Hose', 1.0, 20.0, null, '9000000000111']]],
+    'one of two pieces' => [[['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']], 5000, [['Water filter RO 500', 1.0, 50.0, null, '9000000000111']]],
+    'two pieces at a price that does not divide' => [[['line_key' => 'l1', 'amount_minor' => 9999, 'quantity' => '2']], 9999, [['Water filter RO 500', 2.0, 50.0, 0.01, '9000000000111']]],
+    'both lines, in the order of the invoice' => [[['line_key' => 'l2', 'amount_minor' => 2000], ['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']], 7000,
+        [['Water filter RO 500', 1.0, 50.0, null, '9000000000111'], ['Hose', 1.0, 20.0, null, '9000000000111']]],
+]);
+
+it('makes no credit note of lines it cannot tell for sure', function (array $lines, int $minor, ?Closure $change) {
+    $this->shop->orders['813'] = azohoTwoLineOrder();
+    ($this->pay)(azohoCapture());
+    $change === null ?: $change($this);
+    $outcome = ($this->refund)(azohoRefund($minor, ['lines' => $lines]), ['refund' => ['partial_mode' => 'single_line']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_LINES_MISMATCH'])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+})->with([
+    'unknown line' => [[['line_key' => 'l9', 'amount_minor' => 2000]], 2000, null],
+    'less than the refund' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2300, null],
+    'more than the line' => [[['line_key' => 'l2', 'amount_minor' => 2100, 'quantity' => '1']], 2100, null],
+    'more pieces than the line' => [[['line_key' => 'l2', 'amount_minor' => 2000, 'quantity' => '2']], 2000, null],
+    'a part without its quantity' => [[['line_key' => 'l1', 'amount_minor' => 5000]], 5000, null],
+    'the order changed since' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2000, fn ($t) => $t->shop->orders['813'] = azohoSimpleOrder(['lines' => [azohoLine(), azohoLine(['lineKey' => 'l2', 'name' => 'Other'])]])],
+    'the invoice was edited in Zoho' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2000, function ($t) {
+        $invoices = &azohoBooksRecords($t->fake, 'invoices');
+        $invoices[array_key_first($invoices)]['line_items'][1]['rate'] = 21.0;
+    }],
+]);
+
+it('leaves a partial refund without lines to the accountant', function () {
+    ($this->pay)(azohoCapture());
+    $outcome = ($this->refund)(azohoRefund(4000));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_PARTIAL_NEEDS_DECISION'])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+});
+
+it('makes one mapped line with the refund tax of a partial refund when that is chosen', function () {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->pay)(azohoCapture());
+    $unmapped = ($this->refund)(azohoRefund(4000), $package);
+    $item = azohoRefundItem($this->services, $this->connection);
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', $item);
+    ($this->map)(MappingDomains::TAX, 'SK|*|b2c|refund', ['tax_id' => '9000000000112']);
+    ($this->refund)(azohoRefund(4000), $package);
+    [$creditNote] = ($this->records)('creditnotes');
+
+    expect([$unmapped->kind, $unmapped->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_LINE_UNMAPPED'])
+        ->and(azohoSubjects($unmapped))->toContain(Consumers::mappingSubject('live'))
+        ->and($creditNote)->toMatchArray(['total' => 40.0, 'is_inclusive_tax' => true])
+        ->and($creditNote['line_items'])->toHaveCount(1)
+        ->and($creditNote['line_items'][0])->toMatchArray(['item_id' => $item, 'name' => 'Refund', 'quantity' => 1.0, 'rate' => 40.0, 'tax_id' => '9000000000112']);
+});
+
+it('refuses a partial mode it does not build', function () {
+    ($this->pay)(azohoCapture());
+    $outcome = ($this->refund)(azohoRefund(4000), ['refund' => ['partial_mode' => 'proportional']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CONFIG_REFUND_PARTIAL_MODE'])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+});
+
+it('computes no net price for a part of an invoice without tax in its prices', function (array $refund) {
+    $this->shop->orders['813'] = azohoOrder(['lines' => [azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR')])], 'total' => new Money(12300, 'EUR')]);
+    $net = ['prices_include_tax' => false, 'refund' => ['partial_mode' => 'single_line']];
+    ($this->pay)(azohoCapture(), $net);
+    $part = ($this->refund)(azohoRefund(6150, $refund), $net);
+    $before = ($this->sent)();
+    $whole = ($this->refund)(azohoRefund(12300, ['fact_id' => 'whole']), $net);
+
+    expect(($this->records)('invoices')[0])->toMatchArray(['is_inclusive_tax' => false, 'total' => 123.0])
+        ->and([$part->kind, $part->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_NET_PRICES'])
+        ->and($before)->toBe([0, 0, 0])
+        ->and($whole->receipt)->toMatchArray(['refunded' => '123.00']);
+})->with(['with lines' => [['lines' => [['line_key' => 'l1', 'amount_minor' => 6150, 'quantity' => '1']]]], 'without lines' => [[]]]);
+
+it('does not copy an invoice with amounts outside its lines', function (array $outside) {
+    ($this->pay)(azohoCapture());
+    $invoices = &azohoBooksRecords($this->fake, 'invoices');
+    $id = array_key_first($invoices);
+    $invoices[$id] = $outside + $invoices[$id];
+    $outcome = ($this->refund)(azohoRefund());
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_NOT_COPYABLE'])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+})->with([[['shipping_charge' => 5.0]], [['adjustment' => -0.01]], [['discount_type' => 'entity_level', 'discount' => '10%']]]);
+
+it('never credits more than the invoice', function (Closure $before, string $kind) {
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    ($this->pay)(azohoCapture());
+    $before($this);
+    $count = count(($this->records)('creditnotes'));
+    $outcome = ($this->refund)(azohoRefund(6000, ['fact_id' => 'last']), ['refund' => ['partial_mode' => 'single_line']]);
+
+    expect($outcome->kind)->toBe($kind)
+        ->and($outcome->code)->toBe($kind === DeliveryOutcome::PARKED ? 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE' : '')
+        ->and(($this->records)('creditnotes'))->toHaveCount($count + ($kind === DeliveryOutcome::PARKED ? 0 : 1));
+})->with([
+    'the rest is enough' => [fn ($t) => ($t->refund)(azohoRefund(6300), ['refund' => ['partial_mode' => 'single_line']]), DeliveryOutcome::SUCCEEDED],
+    'one cent is missing' => [fn ($t) => ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]), DeliveryOutcome::PARKED],
+    'another credit note may be in Zoho already' => [function ($t) {
+        $t->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
+        ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
+    }, DeliveryOutcome::PARKED],
+    'another one was refused by Zoho' => [function ($t) {
+        $t->fake->inject(Fault::invalidJson(400), 'POST', '/books/v3/creditnotes');
+        ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
+    }, DeliveryOutcome::SUCCEEDED],
+    'the other one was voided in Zoho' => [function ($t) {
+        ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
+        $notes = &azohoBooksRecords($t->fake, 'creditnotes');
+        $notes[array_key_first($notes)]['status'] = 'void';
+    }, DeliveryOutcome::SUCCEEDED],
+    'credits were applied by hand' => [function ($t) {
+        $invoices = &azohoBooksRecords($t->fake, 'invoices');
+        $invoices[array_key_first($invoices)]['credits_applied'] = 63.01;
+    }, DeliveryOutcome::PARKED],
+]);
+
+it('waits for the invoice of an order that is invoiced later', function () {
+    $outcome = ($this->refund)(azohoRefund(), ['payments' => ['defer_max_days' => 10]]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_INVOICE_MISSING'])
+        ->and($outcome->until?->format('Y-m-d'))->toBe('2026-12-20')
+        ->and(azohoSubjects($outcome))->toContain(Consumers::invoiceSubject('scommerce', '813'));
+
+    ($this->invoice)();
+    expect(($this->refund)(azohoRefund())->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+});
+
+it('has nothing to credit for an order cancelled before its invoice', function () {
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9]);
+
+    expect(($this->refund)(azohoRefund())->receipt)->toBe(['skipped' => 'azoho.order.not_exportable', 'order' => '813'])
+        ->and($this->fake->records('invoices'))->toBe([]);
+});
+
+it('makes no credit note of an invoice that is a draft, void or deleted', function (Closure $change, string $code) {
+    ($this->invoice)();
+    $change($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices']);
+    $outcome = ($this->refund)(azohoRefund());
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $code])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+})->with([
+    'draft' => [function (array &$invoices) { $invoices[array_key_first($invoices)]['status'] = 'draft'; }, 'AZOHO_POLICY_REFUND_ON_DRAFT'],
+    'void' => [function (array &$invoices) { $invoices[array_key_first($invoices)]['status'] = 'void'; }, 'AZOHO_POLICY_REFUND_ON_VOID'],
+    'deleted' => [function (array &$invoices) { $invoices = []; }, 'AZOHO_POLICY_REFUND_INVOICE_DELETED'],
+]);
+
+it('makes no credit note in another currency than the invoice, or without the mappings to refund it', function (array $refund, ?string $unmapped, string $code) {
+    ($this->pay)(azohoCapture());
+    $unmapped === null ?: DB::table('afina_mappings')->where('domain', $unmapped)->delete();
+    $outcome = ($this->refund)(azohoRefund(12300, $refund));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $code])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+})->with([
+    'currency' => [['currency' => 'CZK'], null, 'AZOHO_REFUND_CURRENCY_MISMATCH'],
+    'mode' => [[], MappingDomains::PAYMENT_MODE, 'AZOHO_PAYMENT_MODE_UNMAPPED'],
+    'account' => [[], MappingDomains::DEPOSIT_ACCOUNT, 'AZOHO_DEPOSIT_ACCOUNT_UNMAPPED'],
+]);
+
+it('settles no credit note that is not for the money of the refund, and goes on once it is', function (array $change, string $code) {
+    ($this->pay)(azohoCapture());
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
+    ($this->refund)(azohoRefund());
+    $notes = &azohoBooksRecords($this->fake, 'creditnotes');
+    $id = array_key_first($notes);
+    $right = $notes[$id];
+    $notes[$id] = $change + $right;
+    $outcome = ($this->refund)(azohoRefund());
+    $sent = ($this->sent)();
+    $notes[$id] = $right;
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $code])
+        ->and($sent)->toBe([1, 0, 0])
+        ->and(($this->refund)(azohoRefund())->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->sent)())->toBe([1, 0, 1]);
+})->with([
+    'total' => [['total' => 122.99, 'balance' => 122.99], 'AZOHO_CREDITNOTE_MISMATCH'],
+    'customer' => [['customer_id' => '42'], 'AZOHO_CREDITNOTE_MISMATCH'],
+    'draft' => [['status' => 'draft'], 'AZOHO_CREDITNOTE_DRAFT'],
+    'void' => [['status' => 'void'], 'AZOHO_CREDITNOTE_CHANGED'],
+    'used by hand' => [['balance' => 100.0], 'AZOHO_CREDITNOTE_CHANGED'],
+]);
+
+it('keeps the delivery waiting when Zoho has the credit note and refuses to apply it', function () {
+    ($this->invoice)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
+    ($this->refund)(azohoRefund());
+    $invoices = &azohoBooksRecords($this->fake, 'invoices');
+    $id = array_key_first($invoices);
+    $invoices[$id]['status'] = 'draft';
+    $refused = ($this->refund)(azohoRefund());
+    $invoices[$id]['status'] = 'sent';
+
+    expect([$refused->kind, $refused->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SETTLEMENT_REFUSED'])
+        ->and(($this->refund)(azohoRefund())->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->records)('creditnotes'))->toHaveCount(1);
+});
+
+it('credits every order of a refund with its own share', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814', 'customerId' => '99', 'customer' => ['type' => 'person', 'name' => 'Other Buyer', 'email' => 'other.buyer@example.test']]);
+    ($this->invoice)('813');
+    $share = fn (string $id, int $minor = 12300) => ['commerce_source' => 'scommerce', 'order_local_id' => $id, 'amount_minor' => $minor];
+    $event = azohoRefund(24600, ['allocations' => [$share('813'), $share('814')]]);
+    // The second order is invoiced later; the first does not wait for it.
+    $first = ($this->refund)($event);
+    ($this->invoice)('814');
+    $outcome = ($this->refund)($event);
+    $notes = ($this->records)('creditnotes');
+
+    expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_INVOICE_MISSING'])
+        ->and($first->until)->not->toBeNull()
+        ->and(azohoSubjects($first))->toContain(Consumers::invoiceSubject('scommerce', '814'))
+        ->and(array_column($outcome->receipt['orders'], 'order'))->toBe(['813', '814'])
+        ->and(array_column($notes, 'customer_id'))->toBe(array_column(($this->records)('invoices'), 'customer_id'))
+        ->and(array_unique(array_column($notes, 'reference_number')))->toHaveCount(2)
+        ->and(max(array_map(strlen(...), array_column($notes, 'reference_number'))))->toBeLessThanOrEqual(50)
+        ->and(($this->sent)())->toBe([2, 2, 0]);
+});
+
+it('parks a refund that does not say how much is for each of its orders', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
+    ($this->pay)(azohoCapture(['813', '814']));
+    $outcome = ($this->refund)(azohoRefund(12300, ['allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813'], ['commerce_source' => 'scommerce', 'order_local_id' => '814']]]));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_SPLIT_REFUND'])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+});
+
+it('records the credit note in aFina, linked to the invoice it corrects and to Zoho', function () {
+    ($this->pay)(azohoCapture());
+    $receipt = ($this->refund)(azohoRefund())->receipt;
+    $documents = new DocumentQueries();
+    $find = fn (string $id) => $documents->findByExternal('zoho', $this->connection->id(), 'live', $id);
+    $document = $find($receipt['creditnote_id']);
+    $links = array_map(fn ($link) => [$link->type, $link->relation, $link->id], $document->links);
+    $row = DB::table('azoho_documents')->where('doc_type', 'credit_note')->first();
+
+    expect([$document->kind, $document->number, $document->status()])->toBe([LegalDocument::CREDIT_NOTE, $receipt['number'], 'issued'])
+        ->and($document->totals->total->amount_minor)->toBe(12300)
+        ->and($links)->toContain(['document', 'corrects', $find($receipt['invoice_id'])->id], ['order', 'order', '813'], ['payment', 'refund', 'a3f0c1d2-0000-4000-8000-000000000001'])
+        ->and([$row->parent_zoho_id, $row->local_id, $row->role, $row->zoho_number])->toBe([$receipt['invoice_id'], '813', 'refund', $receipt['number']]);
+
+    if (interface_exists(LinkingConnectionSource::class)) {
+        $sources = new ConnectionSources();
+        $sources->add(ZohoConnectionSource::make(azohoConnections(), fn () => $this->services['clients']));
+
+        expect($sources->links($this->connection, $document)[0])->toBe(['label' => 'aZoho::global.link_credit_note',
+            'url' => 'https://books.zoho.eu/app/' . FakeZohoBooks::ORGANIZATION_ID . '#/creditnotes/' . $receipt['creditnote_id']]);
+    }
+});
+
+it('skips a refund that is history, pays no order or was collected by Zoho', function (array $payload, string $reason) {
+    ($this->pay)(azohoCapture());
+
+    expect(($this->refund)(azohoRefund(12300, $payload))->receipt)->toBe(['skipped' => $reason])
+        ->and(($this->sent)())->toBe([0, 0, 0]);
+})->with([[['backfill' => true], 'backfill'], [['allocations' => []], 'no_order'], [['provider' => 'zoho'], 'collected_by_zoho']]);

@@ -68,7 +68,7 @@ final class PaymentExporter
         return (bool) Settings::get($connection, $this->package, 'payments.export', true);
     }
 
-    /** When a payment stops waiting for its invoice (§16.5). */
+    /** When a payment or refund stops waiting for its invoice (§16.5). */
     public function deadline(Connection $connection): \DateTimeImmutable
     {
         return $this->clients->clock()->now()->modify('+' . max(1, (int) Settings::get($connection, $this->package, 'payments.defer_max_days', 60)) . ' days');
@@ -255,12 +255,11 @@ final class PaymentExporter
         }
 
         $method = trim((string) ($event->payload['method_code'] ?? ''));
-        $mode = $this->mapped(MappingDomains::PAYMENT_MODE, $method, $connection)
-            ?? throw new MappingException(MappingException::PAYMENT_MODE, 'No Zoho payment mode is mapped for the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
+        $mode = $this->mode($method, $connection);
         $sent = [
             'customer_id' => (string) array_key_first($customers),
             'reference' => self::reference($event, $fact),
-            'date' => $this->date($event, $connection),
+            'date' => $this->date($event, $connection, 'captured_at'),
             'amount' => self::plain($total, $amount->currency),
             'currency' => $amount->currency,
             'mode' => $mode,
@@ -353,8 +352,15 @@ final class PaymentExporter
         return ['zoho_id' => (string) ($payment['payment_id'] ?? ''), 'number' => (string) ($payment['payment_number'] ?? '')];
     }
 
-    /** Where the money was received; null leaves the choice to Zoho, which the owner has to allow. */
-    private function account(string $method, Connection $connection): ?string
+    /** @throws MappingException */
+    public function mode(string $method, Connection $connection): string
+    {
+        return $this->mapped(MappingDomains::PAYMENT_MODE, $method, $connection)
+            ?? throw new MappingException(MappingException::PAYMENT_MODE, 'No Zoho payment mode is mapped for the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
+    }
+
+    /** Where the money was received or returned from; null leaves the choice to Zoho, which the owner has to allow. */
+    public function account(string $method, Connection $connection): ?string
     {
         $account = $this->mapped(MappingDomains::DEPOSIT_ACCOUNT, $method, $connection);
 
@@ -363,7 +369,7 @@ final class PaymentExporter
         }
 
         if (!(bool) Settings::get($connection, $this->package, 'payments.allow_default_account', false)) {
-            throw new MappingException(MappingException::DEPOSIT_ACCOUNT, 'No Zoho account is mapped for money received by the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
+            throw new MappingException(MappingException::DEPOSIT_ACCOUNT, 'No Zoho account is mapped for money of the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
         }
 
         $default = Settings::get($connection, $this->package, 'payments.default_account_id');
@@ -390,9 +396,10 @@ final class PaymentExporter
         ]));
     }
 
-    private function date(IntegrationEvent $event, Connection $connection): string
+    /** The day of a payload time in the zone of the organization. */
+    public function date(IntegrationEvent $event, Connection $connection, string $member): string
     {
-        $at = Timestamp::parse((string) ($event->payload['captured_at'] ?? '')) ?? Timestamp::parse($event->occurred_at) ?? $this->clients->clock()->now();
+        $at = Timestamp::parse((string) ($event->payload[$member] ?? '')) ?? Timestamp::parse($event->occurred_at) ?? $this->clients->clock()->now();
 
         return \DateTimeImmutable::createFromInterface($at)->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d');
     }
@@ -409,7 +416,7 @@ final class PaymentExporter
      * The identity of the payment (§16.1), at most 64 characters as the reference table takes. Without a fact the
      * event stands for it: a redelivery keeps its id, and two captures may share the provider's reference.
      */
-    private static function fact(IntegrationEvent $event): string
+    public static function fact(IntegrationEvent $event): string
     {
         $fact = trim((string) ($event->payload['fact_id'] ?? ''));
 
@@ -420,7 +427,7 @@ final class PaymentExporter
         return strlen($fact) <= 64 ? $fact : hash('sha256', $fact);
     }
 
-    private static function amount(IntegrationEvent $event): Money
+    public static function amount(IntegrationEvent $event): Money
     {
         return new Money((int) ($event->payload['amount_minor'] ?? 0), strtoupper((string) ($event->payload['currency'] ?? '')));
     }
@@ -450,9 +457,10 @@ final class PaymentExporter
      * What the payment has for each of its orders. An allocation may leave its amount out: the only order gets
      * all of the payment, but for one of several it cannot be known, as a part may be for no order.
      *
+     * @param string $splitCode the PolicyException code of an unknown share
      * @return array<string, int> minor units by self::key()
      */
-    private static function shares(IntegrationEvent $event, Money $amount): array
+    public static function shares(IntegrationEvent $event, Money $amount, string $splitCode = PolicyException::SPLIT_PAYMENT): array
     {
         $shares = [];
         $unknown = [];
@@ -468,23 +476,23 @@ final class PaymentExporter
         }
 
         if ($unknown !== [] && count($shares) > 1) {
-            throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment does not say how much of it is for order ' . implode(', ', $unknown) . '.');
+            throw new PolicyException($splitCode, 'The payment or refund does not say how much of it is for order ' . implode(', ', $unknown) . '.');
         }
 
         return $unknown === [] ? $shares : array_fill_keys(array_keys($shares), $amount->amount_minor);
     }
 
-    private static function key(string $source, string $localId): string
+    public static function key(string $source, string $localId): string
     {
         return $source . "\n" . $localId;
     }
 
-    private static function least(string ...$values): string
+    public static function least(string ...$values): string
     {
         return array_reduce($values, static fn (?string $least, string $value) => $least === null || Decimal::cmp($value, $least) < 0 ? $value : $least);
     }
 
-    private static function plain(string $amount, string $currency): string
+    public static function plain(string $amount, string $currency): string
     {
         return Decimal::round($amount, CurrencyTable::exponent($currency) ?? 2);
     }

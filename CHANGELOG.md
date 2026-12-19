@@ -11,6 +11,11 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Added
 
+- **Credit notes for refunds**, off by default (`refund.export`). A refund becomes one Zoho credit note per order, built from
+  the invoice as Zoho has it, applied to what is left to pay and refunded for the rest from your mapped account. Refunds of
+  the whole invoice and of named order lines are covered; a partial refund without lines is left to you or becomes one mapped
+  line (`refund.partial_mode`). Each step is done once even after a lost answer, and credit notes never exceed their
+  invoice. The answers of Zoho were checked against the fake only. See [Refunds and credit notes](docs/refunds.md).
 - **Payment export.** A captured payment becomes one Zoho customer payment applied to the invoice of its order, so a paid
   order's invoice closes by itself; partial payments, several orders of one customer, excess as credit and foreign currencies
   at the invoice's rate are covered. A payment that comes before its invoice waits for it, and a lost answer is looked up in

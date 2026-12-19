@@ -1,0 +1,177 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Refunds;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\DocumentChange;
+use Elcreator\aFina\Documents\DocumentConflictException;
+use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\References\ExternalReference;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Support\Clock;
+use Elcreator\aZoho\Support\Decimal;
+use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+
+/**
+ * The credit notes of an invoice in `azoho_documents`, which also hold the amount of one about to be sent, and the
+ * credit note in aFina's document registry.
+ */
+final class CreditNoteDocuments
+{
+    public const TYPE = 'credit_note';
+
+    /** `status` of a row that keeps the amount of a credit note Zoho has not confirmed yet. */
+    public const PENDING = 'pending';
+
+    private const ROLE = 'refund';
+
+    public function __construct(private readonly ?DocumentRegistry $registry, private readonly Clock $clock, private readonly ?LoggerInterface $logger = null)
+    {
+    }
+
+    /** @return list<string> ids of the credit notes aZoho made for the invoice that still count */
+    public function confirmed(Connection $connection, string $invoiceId): array
+    {
+        return array_map('strval', $this->counted($connection, $invoiceId)->where('status', '<>', self::PENDING)->pluck('zoho_id')->all());
+    }
+
+    /**
+     * Keeps `$amount` of the invoice for a refund, so two refunds at once cannot credit more than there is.
+     *
+     * @param string $elsewhere what others credited on the invoice in Zoho
+     * @return bool false when the credit notes together would exceed the invoice
+     */
+    public function reserve(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, string $total, string $elsewhere, string $amount): bool
+    {
+        return DB::connection()->transaction(function () use ($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount): bool {
+            // Every refund of the invoice passes here one after another.
+            DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => InvoiceDocuments::TYPE, 'zoho_id' => $invoiceId])->lockForUpdate()->first();
+            $pending = self::pendingId($refund);
+            $credited = $elsewhere;
+
+            foreach ($this->counted($connection, $invoiceId)->where('zoho_id', '<>', $pending)->pluck('total') as $other) {
+                $credited = Decimal::add($credited, Decimal::of((string) $other));
+            }
+
+            if (Decimal::cmp(Decimal::add($credited, $amount), $total) > 0) {
+                return false;
+            }
+
+            $this->save($connection, $order, $invoiceId, $pending, ['status' => self::PENDING, 'total' => $amount, 'balance' => $amount, 'local_total' => $amount]);
+
+            return true;
+        });
+    }
+
+    /** Zoho refused the credit note, so the amount is free again. */
+    public function release(Connection $connection, string $refund): void
+    {
+        $this->rows($connection)->where('zoho_id', self::pendingId($refund))->delete();
+    }
+
+    /** @param array{zoho_id: string, number: string, status: string, total: string, balance: string} $creditNote as Zoho has it */
+    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $creditNote): void
+    {
+        DB::connection()->transaction(function () use ($connection, $order, $reference, $creditNote): void {
+            $this->save($connection, $order, (string) $reference->metadata['invoice_id'], $creditNote['zoho_id'], [
+                'external_ref_id' => $reference->id,
+                'zoho_number' => $creditNote['number'],
+                'status' => $creditNote['status'],
+                'finalized' => $creditNote['status'] !== InvoiceDocuments::DRAFT,
+                'total' => $creditNote['total'],
+                'balance' => $creditNote['balance'],
+                'local_total' => (string) $reference->metadata['amount'],
+            ]);
+            $this->release($connection, $reference->local->localId);
+        });
+    }
+
+    /** @param array{status: string, total: string, balance: string}|null $creditNote as Zoho has it now; null when it was deleted */
+    public function refresh(Connection $connection, string $creditNoteId, ?array $creditNote): void
+    {
+        $now = Carbon::instance($this->clock->now());
+        $this->rows($connection)->where('zoho_id', $creditNoteId)->update(['last_seen_at' => $now, 'updated_at' => $now]
+            + ($creditNote === null ? ['status' => InvoiceDocuments::DELETED] : array_intersect_key($creditNote, ['status' => true, 'total' => true, 'balance' => true])));
+    }
+
+    /** The credit note in aFina's registry, linked to the invoice it corrects, its order and its payment. */
+    public function register(Connection $connection, OrderSnapshot $order, ExternalReference $reference, IntegrationEvent $event): void
+    {
+        if ($this->registry === null) {
+            return;
+        }
+
+        $metadata = $reference->metadata ?? [];
+        $country = strtoupper((string) ($connection->config()['organization']['country_code'] ?? ''));
+        $currency = (string) $metadata['currency'];
+        $exponent = CurrencyTable::exponent($currency);
+        $total = $exponent === null ? null : Money::fromDecimalString(Decimal::round((string) $metadata['amount'], $exponent), $currency);
+        $invoice = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $metadata['invoice_id']);
+
+        try {
+            $this->registry->record(new DocumentChange(
+                provider: ZohoConnections::PROVIDER,
+                environment: $connection->environment(),
+                kind: LegalDocument::CREDIT_NOTE,
+                externalId: $reference->externalId,
+                connectionId: $connection->id(),
+                issuerId: 'zoho:' . ($connection->config()['organization_id'] ?? ''),
+                jurisdiction: preg_match('/^[A-Z]{2}$/D', $country) === 1 ? $country : null,
+                number: (string) $metadata['number'] !== '' ? (string) $metadata['number'] : null,
+                dates: new DocumentDates(InvoiceBuilder::zone($connection)->getName(), (string) $metadata['date']),
+                totals: $total === null ? null : new DocumentTotals($total),
+                links: array_values(array_filter([
+                    DocumentLink::order($order->source, $order->localId),
+                    $invoice === null ? null : DocumentLink::document($invoice->id, 'corrects'),
+                    $event->source_entity_type === 'payment' ? DocumentLink::payment($event->source_entity_id, 'refund') : null,
+                ])),
+                identifiers: (string) $metadata['customer_id'] !== '' ? [InvoiceDocuments::CONTACT_IDENTIFIER => (string) $metadata['customer_id']] : [],
+            ));
+        } catch (DocumentConflictException $e) {
+            $this->logger?->warning('aZoho: the credit note differs from the one recorded as issued', ['creditnote_id' => $reference->externalId, 'fields' => $e->fields]);
+        }
+    }
+
+    private function rows(Connection $connection): \Illuminate\Database\Query\Builder
+    {
+        return DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => self::TYPE]);
+    }
+
+    private function counted(Connection $connection, string $invoiceId): \Illuminate\Database\Query\Builder
+    {
+        return $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED]);
+    }
+
+    /** @param array<string, mixed> $values */
+    private function save(Connection $connection, OrderSnapshot $order, string $invoiceId, string $zohoId, array $values): void
+    {
+        $now = Carbon::instance($this->clock->now());
+        $values += ['role' => self::ROLE, 'parent_zoho_id' => $invoiceId, 'local_type' => ConnectionRouter::orderType($order), 'local_id' => $order->localId,
+            'currency' => strtoupper($order->currency), 'last_seen_at' => $now, 'updated_at' => $now];
+
+        if ($this->rows($connection)->where('zoho_id', $zohoId)->update($values) === 0) {
+            DB::table(InvoiceDocuments::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'doc_type' => self::TYPE, 'zoho_id' => $zohoId, 'created_at' => $now] + $values);
+        }
+    }
+
+    private static function pendingId(string $refund): string
+    {
+        return 'pending-' . substr(hash('sha256', $refund), 0, 40);
+    }
+}

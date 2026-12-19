@@ -17,6 +17,9 @@ final class ConfigurationException extends AZohoException
     /** `fx.source=fixed` without a usable `fx.fixed_rates` entry of the currency (§14.7). */
     public const FX_RATE = 'azoho.fx.rate_missing';
 
+    /** `refund.partial_mode` is not `manual` or `single_line`. */
+    public const REFUND_MODE = 'azoho.config.refund_partial_mode';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

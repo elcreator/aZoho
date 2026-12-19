@@ -23,7 +23,7 @@ final class Consumers
 {
     public const ORDERS_ALLOW = ['/environment', '/backfill'];
     public const PAYMENTS_ALLOW = ['/allocations', '/environment', '/method_code', '/captured_at', '/backfill',
-        '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency'];
+        '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/refunded_at', '/lines'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */
     public function __construct(private readonly \Closure $delivery)
@@ -59,7 +59,7 @@ final class Consumers
         return ['source' => 'azoho', 'entity_type' => 'azoho_mapping', 'entity_id' => $environment];
     }
 
-    /** The subject a payment waits for that came before the invoice of its order. */
+    /** The subject a payment or refund waits for that came before the invoice of its order. */
     public static function invoiceSubject(string $source, string $orderId): array
     {
         $id = $source . '-' . $orderId;

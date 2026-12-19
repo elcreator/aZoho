@@ -140,6 +140,23 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | The list filters `reference_number` and `customer_id`; rows have `date`, `amount`, `customer_id` | verified | Compares all of them itself |
 | `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment |
 
+## Refunds (`src/Refunds`)
+
+Nothing here was sent to a real organization; only the fake confirms it. That is why `refund.export` is off by default.
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| `POST /creditnotes` takes `customer_id, currency_id, date, reference_number, exchange_rate, notes, line_items, is_inclusive_tax, discount_type, is_discount_before_tax, vat_treatment, tax_treatment, place_of_supply` | to verify | Sends them as the invoice has them; compares total, currency and customer of the result before it settles |
+| `GET /invoices/{id}` returns `line_items` with `item_order, name, quantity, rate, discount, tax_id, tax_percentage, account_id`, and `is_inclusive_tax` | to verify | Copies a fixed list of fields, never `line_item_id` |
+| `reference_number` of a credit note takes 50 characters | to verify | Sends 47 or 43 |
+| `GET /creditnotes?reference_number=…` filters by the reference, soon after the create | to verify | Compares the reference itself; more than one page or no list is no answer |
+| A new credit note is `open` and its `balance` is its `total`; Zoho applies it to no invoice by itself | to verify | Parks a draft and one that was used before aZoho applied it |
+| The `invoice_id` of a create links or applies the credit note | to verify | Never sends it; the invoice is named in `notes` |
+| The answer of `POST /creditnotes/{id}/invoices` | to verify | Not read; the balances of both documents tell what happened |
+| `POST /creditnotes/{id}/refunds` takes `date, refund_mode, amount, reference_number, from_account_id, exchange_rate` and answers `creditnote_refund.creditnote_refund_id`; the list is `creditnote_refunds` | to verify | Without an id in the answer it looks in the list, and parks when that does not tell |
+| `credits_applied` of an invoice holds the credit notes applied to it | to verify | Counts what aZoho did not apply itself against the invoice, so at worst a refund is parked |
+| `#/creditnotes/{id}` in the web app | to verify | Link in aFina |
+
 ## Invoices (`src/Invoices`)
 
 Checked with one real draft (EU, global edition, December 2026): three lines with inclusive 23 % VAT, shipping as a line

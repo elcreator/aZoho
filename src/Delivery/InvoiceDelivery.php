@@ -20,10 +20,11 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 
 /**
- * What an event does to the invoices and payments of one connection (§9.2, §14.1, §16). The event only says which
+ * What an event does to the invoices, payments and credit notes of one connection (§9.2, §14.1, §16, §17). The event only says which
  * order; the order is always read from the shop. An order another connection takes is skipped.
  */
 final class InvoiceDelivery
@@ -35,6 +36,7 @@ final class InvoiceDelivery
         private readonly InvoiceTrigger $trigger,
         private readonly InvoiceExporter $exporter,
         private readonly PaymentExporter $payments,
+        private readonly RefundExporter $refunds,
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
     ) {
     }
@@ -72,6 +74,38 @@ final class InvoiceDelivery
             return self::skipped('backfill');
         }
 
+        $orders = self::orders($event);
+        $method = is_string($event->payload['method_code'] ?? null) ? $event->payload['method_code'] : null;
+        $paidAt = Timestamp::parse((string) ($event->payload['captured_at'] ?? $event->occurred_at)) ?? Timestamp::parse($event->occurred_at);
+
+        return $orders === [] ? self::skipped('no_order') : $this->run($connectionId, $orders,
+            fn (OrderSnapshot $order, Connection $connection): array => $this->trigger->for($order, $connection, $method) !== InvoiceTrigger::ON_PAYMENT
+                ? ['skipped' => 'trigger', 'order' => $order->localId]
+                : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event),
+            // Money Zoho collected is in Zoho already; only its order needs an invoice.
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER ? null : $event);
+    }
+
+    /** `PaymentRefunded` corrects the invoice of every order it returns money of with a credit note. It never invoices an order. */
+    public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
+    {
+        $orders = self::orders($event);
+        $skipped = match (true) {
+            $event->source === InvoiceDocuments::SOURCE => 'own_event',
+            ($event->payload['backfill'] ?? false) === true => 'backfill',
+            !$this->refunds->enabled($this->connections->get($connectionId)) => 'refund_export_off',
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER => 'collected_by_zoho',
+            $orders === [] => 'no_order',
+            default => null,
+        };
+
+        return $skipped !== null ? self::skipped($skipped)
+            : $this->run($connectionId, $orders, fn (OrderSnapshot $order, Connection $connection): array => $this->refunds->record($connection, $event, $order));
+    }
+
+    /** @return list<array{0: string, 1: string}> source and local id of the orders of a payment event */
+    private static function orders(IntegrationEvent $event): array
+    {
         $orders = [];
 
         foreach ((array) ($event->payload['allocations'] ?? []) as $allocation) {
@@ -82,15 +116,7 @@ final class InvoiceDelivery
             }
         }
 
-        $method = is_string($event->payload['method_code'] ?? null) ? $event->payload['method_code'] : null;
-        $paidAt = Timestamp::parse((string) ($event->payload['captured_at'] ?? $event->occurred_at)) ?? Timestamp::parse($event->occurred_at);
-
-        return $orders === [] ? self::skipped('no_order') : $this->run($connectionId, array_values($orders),
-            fn (OrderSnapshot $order, Connection $connection): array => $this->trigger->for($order, $connection, $method) !== InvoiceTrigger::ON_PAYMENT
-                ? ['skipped' => 'trigger', 'order' => $order->localId]
-                : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event),
-            // Money Zoho collected is in Zoho already; only its order needs an invoice.
-            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER ? null : $event);
+        return array_values($orders);
     }
 
     /**
@@ -131,7 +157,9 @@ final class InvoiceDelivery
             } catch (NotFoundException) {
                 $receipts[] = ['skipped' => 'order_not_found', 'order' => $id];
             } catch (\Throwable $e) {
-                $failures[] = $this->outcomes->map($e, null, [Consumers::mappingSubject($connection->environment()), ['source' => $source, 'entity_type' => 'order', 'entity_id' => $id]]);
+                $wakeOn = [Consumers::mappingSubject($connection->environment()), ['source' => $source, 'entity_type' => 'order', 'entity_id' => $id]];
+                $failures[] = $this->outcomes->map($e, null, $e instanceof DeferredException && $e->subject !== null ? [...$wakeOn, $e->subject] : $wakeOn,
+                    $this->payments->deadline($connection));
             }
         }
 
@@ -211,7 +239,7 @@ final class InvoiceDelivery
         // Any of the orders being corrected wakes it.
         $subjects = array_map(static fn (Subject $s) => $s->toArray(), array_merge(...array_map(static fn (DeliveryOutcome $o) => $o->wakeOn, $parked)));
 
-        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, remedy: $parked[0]->remedy);
+        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, $parked[0]->until, $parked[0]->remedy);
     }
 
     private static function skipped(string $reason): DeliveryOutcome

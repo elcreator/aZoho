@@ -28,6 +28,11 @@ final class ZohoLinks
         return self::record($connection, 'invoices', $invoiceId);
     }
 
+    public static function creditNote(Connection $connection, string $creditNoteId): ?string
+    {
+        return self::record($connection, 'creditnotes', $creditNoteId);
+    }
+
     public static function contact(Connection $connection, string $contactId): ?string
     {
         return self::record($connection, 'contacts', $contactId);

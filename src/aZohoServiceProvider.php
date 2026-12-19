@@ -43,6 +43,9 @@ use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Refunds\CreditNoteBuilder;
+use Elcreator\aZoho\Refunds\CreditNoteDocuments;
+use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
@@ -184,6 +187,16 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(Mappings::class),
             self::package($app),
         ));
+        $this->app->singleton(RefundExporter::class, static fn ($app) => new RefundExporter(
+            $app->make(InvoiceExporter::class),
+            $app->make(PaymentExporter::class),
+            new CreditNoteBuilder($app->make(OrderTaxes::class), $app->make(Mappings::class), self::package($app)),
+            new CreditNoteDocuments($app->make(DocumentRegistry::class), $app->make(ZohoClientFactory::class)->clock(), $app->bound('log') ? $app->make('log') : null),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(ZohoOperations::class),
+            self::package($app),
+        ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
             $app->make(OrderSource::class),
@@ -191,6 +204,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(InvoiceTrigger::class),
             $app->make(InvoiceExporter::class),
             $app->make(PaymentExporter::class),
+            $app->make(RefundExporter::class),
         ));
 
         if (!self::enabled($this->app)) {

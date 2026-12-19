@@ -170,6 +170,7 @@ it('tells its own invoice by the dedupe field from one made by hand with the sam
 });
 
 it('exports an order corrected after Zoho refused it', function () {
+    azohoUnmap(MappingDomains::ACCOUNT, 'shipping', $this->connection->id());
     azohoMapping(MappingDomains::ACCOUNT, 'shipping', '404', $this->connection->id());
     $refused = azohoCatch(fn () => ($this->export)());
     $this->shop->orders['813'] = azohoOrder(['lines' => [azohoLine()], 'total' => new Money(10000, 'EUR')]);

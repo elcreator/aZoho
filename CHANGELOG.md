@@ -42,11 +42,20 @@ accountant. A refund of money Zoho does not show as paid, for example with `paym
 `AZOHO_POLICY_REFUND_UNPAID`. A partly paid order that is cancelled gets all of its invoice credited once the money is refunded. Run the migrations:
 refunds need the new column `azoho_documents.refund_total`.
 
+**Upgrade note for sites that already export and charge for delivery:** map `azoho.account` `shipping` to a Zoho item **before
+updating**. Until now the shipping line went to Zoho without an item when none was mapped; now such an order, and a change of its
+draft, waits with `AZOHO_SHIPPING_UNMAPPED` until you map one. Finished invoices are not touched.
+
 **Upgrade note for accepted differences:** run the migrations; exports, payments, cancellations and the status check need the new table
 `azoho_accepted_differences`. Nothing is accepted by the update. The Orders list no longer shows a difference on void or deleted invoices.
 
 ### Added
 
+- **The Zoho item for shipping is asked for only when needed.** The readiness check reads the active delivery methods of
+  sCommerce: a shop that delivers only electronically, or always for free, can switch the export on without it. When aZoho
+  cannot tell, it warns and does not block. It now also asks for the item in `shipping_charge` mode when the tax of shipping
+  needs a line. An order with paid delivery and no item mapped (`azoho.account` `shipping`) waits with `AZOHO_SHIPPING_UNMAPPED`
+  instead of getting a line without an item; other orders go on. See [The shipping item](docs/manager.md#the-shipping-item).
 - **Accept the difference** on the Orders list: a manager with `azoho_manage` says with a reason that an invoice may differ from its
   order. It holds for exactly that content of both and ends when either changes, also at the same total; payments, sending and delivery
   changes do not end it. aZoho still does not send or rewrite such a draft, and cancellations and refunds go as before. The

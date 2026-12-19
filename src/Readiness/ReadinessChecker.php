@@ -16,6 +16,7 @@ use Elcreator\aZoho\Payments\PaymentMethodCodes;
 use Elcreator\aZoho\Support\Clock;
 use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Support\Settings;
+use Elcreator\aZoho\Tax\LineKind;
 use Elcreator\aZoho\Tax\MappedTaxResolver;
 use Elcreator\aZoho\Tax\TaxResolverInterface;
 
@@ -24,7 +25,8 @@ use Elcreator\aZoho\Tax\TaxResolverInterface;
  * mappings and the settings, stored or about to be. It never calls Zoho and never writes.
  *
  * It decides one thing, switching `export_enabled` on ({@see \Elcreator\aZoho\Connections\ZohoConnectionSource});
- * a running export never asks it. A point that cannot be read counts as missing.
+ * a running export never asks it. A point that cannot be read counts as missing, except whether the shop can
+ * charge for delivery: that is only a warning, as an order that needs the item stops by itself.
  */
 final class ReadinessChecker
 {
@@ -38,6 +40,7 @@ final class ReadinessChecker
         private readonly Mappings $mappings,
         private readonly TaxResolverInterface $taxes,
         private readonly PaymentMethodCodes $methods,
+        private readonly DeliveryCharges $deliveries,
         private readonly array $package,
         private readonly Clock $clock,
     ) {
@@ -96,7 +99,7 @@ final class ReadinessChecker
         ]);
     }
 
-    /** @param \Closure(): array{0: bool, 1: string, 2?: string} $check met, detail and a fix other than the usual one */
+    /** @param \Closure(): array{0: ?bool, 1: string, 2?: string} $check met (null: cannot be told, a warning), detail and a fix other than the usual one */
     private function item(string $key, ?string $fix, \Closure $check): ReadinessItem
     {
         try {
@@ -108,7 +111,7 @@ final class ReadinessChecker
 
         return $result[0]
             ? new ReadinessItem($key, ReadinessItem::OK, $result[1])
-            : new ReadinessItem($key, ReadinessItem::MISSING, $result[1], $result[2] ?? $fix);
+            : new ReadinessItem($key, $result[0] === null ? ReadinessItem::UNCONFIRMED : ReadinessItem::MISSING, $result[1], $result[2] ?? $fix);
     }
 
     /** @param array<string, mixed> $fields */
@@ -258,26 +261,83 @@ final class ReadinessChecker
         return $missing === [] ? [true, Lang::get('readiness_taxes_ok')] : [false, Lang::get('readiness_taxes_missing', ['list' => self::some(array_values(array_unique($missing)))])];
     }
 
-    /** The service items the enabled settings put on invoices. `advance` is not asked for: retainers are not built. */
+    /** The service items the enabled settings and the shop's delivery methods put on invoices. `advance` is not asked for: retainers are not built. */
     private function accounts(Connection $connection): array
     {
         $setting = fn (string $key, string $default) => (string) Settings::get($connection, $this->package, $key, $default);
         $needed = array_keys(array_filter([
-            'shipping' => $setting('shipping.mode', 'line') !== 'shipping_charge',
             'adjustment' => $setting('cost_mismatch.policy', 'fail') === 'adjustment_line',
             'adhoc' => $setting('items.mode', 'match_or_create') === 'adhoc',
         ]));
-        $missing = array_values(array_filter($needed, function (string $purpose) use ($connection): bool {
+        $unmapped = function (string $purpose) use ($connection): bool {
             $id = $this->mappings->exact(MappingDomains::ACCOUNT, $purpose, $connection->id(), $connection->environment());
 
             return !is_scalar($id) || trim((string) $id) === '';
-        }));
+        };
+        $shipping = $this->shippingLine($connection);
+
+        if ($shipping === true || ($shipping === null && !$unmapped('shipping'))) {
+            array_unshift($needed, 'shipping');
+            $shipping = true;
+        }
+
+        $missing = array_values(array_filter($needed, $unmapped));
 
         return match (true) {
             $missing !== [] => [false, Lang::get('readiness_accounts_missing', ['list' => implode(', ', $missing)])],
+            $shipping === null => [null, Lang::get('readiness_accounts_shipping_unknown')],
             $needed === [] => [true, Lang::get('readiness_accounts_none')],
             default => [true, implode(', ', $needed)],
         };
+    }
+
+    /** Whether an invoice may get a shipping line, as InvoiceBuilder::shipping() makes it; null when that cannot be told. */
+    private function shippingLine(Connection $connection): ?bool
+    {
+        $charges = $this->deliveries->possible();
+
+        if ($charges === false || (string) Settings::get($connection, $this->package, 'shipping.mode', 'line') !== 'shipping_charge') {
+            return $charges;
+        }
+
+        $taxed = $this->shippingTaxNeedsLine($connection);
+
+        return $taxed === true ? $charges : $taxed;
+    }
+
+    /** Whether a tax of shipping is an exemption or a treatment, which Zoho's shipping charge cannot hold; null when that cannot be told. */
+    private function shippingTaxNeedsLine(Connection $connection): ?bool
+    {
+        // Only the mappings tell; a project's own resolver decides per order.
+        if (!$this->taxes instanceof MappedTaxResolver) {
+            return null;
+        }
+
+        $needsLine = static fn (mixed $target): bool => is_array($target) && array_filter(['tax_exemption_id', 'tax_treatment_code'],
+            static fn (string $field) => is_scalar($target[$field] ?? null) && trim((string) $target[$field]) !== '') !== [];
+
+        foreach ($this->taxes->describeRequirements($connection) as $row) {
+            if ($row['line_kind'] === LineKind::SHIPPING->value && $row['mapping_key'] !== null) {
+                $key = substr($row['mapping_key'], strlen(MappingDomains::TAX) + 1, -1);
+
+                if ($needsLine($this->mappings->first(MappingDomains::TAX, [$key], $connection)['value'] ?? null)) {
+                    return true;
+                }
+            }
+        }
+
+        // A tax rate stored with the order's shipping may select one of these rows instead.
+        if (Settings::get($connection, $this->package, 'tax.line_data_mode', 'prefer') === 'prefer') {
+            foreach ([$connection->id(), ''] as $scope) {
+                foreach ($this->mappings->list($scope, $connection->environment(), [MappingDomains::TAX_RATE]) as $row) {
+                    if ($needsLine($row->value)) {
+                        return null;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     /** As ConnectionRouter would decide once this connection exports. */

@@ -24,10 +24,10 @@ For each connection the tab lists what the invoice export needs and links to whe
 | Currencies | `azoho.currency` maps the currency of the organization, or every currency in `readiness.currencies`, to a currency the organization has. |
 | Payment methods | `payment_mode` and `azoho.deposit_account` map every payment method aFina can take payments with now, or `*`. Not asked for with `payments.export` = `false`; the account not with `payments.allow_default_account`. |
 | Taxes | Every country, customer kind and line kind in use has a complete `azoho.tax` mapping ([Taxes](taxes.md)). `readiness.countries` sets the countries. |
-| Service items | `azoho.account` maps `shipping`, unless `shipping.mode` is `shipping_charge`; `adjustment` with `cost_mismatch.policy` = `adjustment_line`; `adhoc` with `items.mode` = `adhoc`. |
+| Service items | `azoho.account` maps `shipping` when the shop can charge for delivery ([below](#the-shipping-item)); `adjustment` with `cost_mismatch.policy` = `adjustment_line`; `adhoc` with `items.mode` = `adhoc`. |
 | Order routing | Without `azoho.route` mappings, no other connection of the environment exports. With them, one leads to this connection and none names a connection that does not exist. |
 
-Two more points show as **Not confirmed** and never block, because aZoho has nothing to check them with yet: your
+Two more points always show as **Not confirmed** and never block, because aZoho has nothing to check them with yet: your
 accountant's approval of the tax mappings, and how you handle deposits.
 
 What the check cannot see:
@@ -42,6 +42,25 @@ What the check cannot see:
 
 Routes are shared by all connections, and aFina's Mappings tab edits the mappings of one connection. Add and correct
 routes with `azoho:mappings:import` ([Mappings](mappings.md)).
+
+### The shipping item
+
+An invoice needs a Zoho item for shipping only when the buyer pays for delivery. aZoho reads the active delivery methods of
+sCommerce (the table `s_delivery_methods`) to see whether that can happen:
+
+| Delivery methods | Shipping item |
+| --- | --- |
+| None is active: everything is delivered electronically | not asked for |
+| Every one is free: sCommerce's pickup, or its courier without a cost and without a charge for a city | not asked for |
+| One has a cost (pickup aside), sCommerce's courier charges for a city, or a method of another class has a minimum or a formula | asked for |
+| A method of another class without a cost, whose price only its own code knows, or sCommerce's table cannot be read | **Not confirmed**, which does not block |
+
+With `shipping.mode` = `shipping_charge` the item is asked for only when a tax mapping of shipping is an exemption or has a
+`tax_treatment_code`, because that needs a line. It is **Not confirmed** when only a row of `azoho.tax_rate` is, or when the project
+has its own tax resolver.
+
+The check can miss a method that a package adds in code, without a row in the table. Nothing is lost then: an order that
+needs the item waits with `AZOHO_SHIPPING_UNMAPPED`, and the other orders go on.
 
 ## Switching the export on
 

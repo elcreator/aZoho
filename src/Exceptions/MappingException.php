@@ -19,6 +19,9 @@ class MappingException extends AZohoException
     /** `refund.partial_mode=single_line` without the `refund_line` row of `azoho.account`. */
     public const REFUND_LINE = 'azoho.refund_line.unmapped';
 
+    /** An invoice needs a shipping line and `azoho.account` has no `shipping` row. */
+    public const SHIPPING = 'azoho.shipping.unmapped';
+
     /** Zoho holds more than one active item with the SKU. */
     public const ITEM_AMBIGUOUS = 'azoho.item.ambiguous';
 

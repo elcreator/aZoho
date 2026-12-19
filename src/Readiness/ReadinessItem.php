@@ -10,7 +10,7 @@ final readonly class ReadinessItem
     public const OK = 'ok';
     /** Keeps the export from being switched on. */
     public const MISSING = 'missing';
-    /** Shown to the owner only: nothing records it yet, so it never blocks. */
+    /** Shown to the owner only: aZoho cannot tell, so it never blocks. */
     public const UNCONFIRMED = 'unconfirmed';
 
     /** Where the owner fixes it: aFina's connection form, its Mappings tab or the refresh button. */

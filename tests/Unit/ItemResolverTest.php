@@ -115,7 +115,7 @@ it('looks the item up after a lost answer instead of creating it twice', functio
 
     expect($e)->toBeInstanceOf(InDoubtException::class)
         ->and($resolution->source)->toBe(ItemResolution::SEARCH)
-        ->and($this->fake->records('items'))->toHaveCount(1);
+        ->and(array_filter($this->fake->records('items'), static fn (array $item) => $item['item_id'] !== AZOHO_SHIPPING_ITEM))->toHaveCount(1);
 });
 
 it('uses the income account and the product type of the tax class when creating', function () {

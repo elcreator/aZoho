@@ -36,6 +36,8 @@ beforeEach(function () {
     // The whole form as aFina posts it, with changes.
     $this->save = fn (array $fields) => $this->services['manager']->update($this->id, azohoConnections()->get($this->id)->configRevision(),
         $fields + ['label' => 'Shop', 'data_centre' => 'eu', 'organization_id' => FakeZohoBooks::ORGANIZATION_ID]);
+    // A shop that charges for delivery, unless a test says otherwise.
+    azohoDeliveryMethods([['cost' => 5]]);
     $this->exporting = fn () => azohoConnections()->get($this->id)->config()['export_enabled'] ?? false;
 });
 
@@ -225,6 +227,69 @@ it('asks only for the service items the settings use', function () {
         ->and(($this->item)('accounts', ['cost_mismatch' => ['policy' => 'adjustment_line'], 'items' => ['mode' => 'adhoc']])->detail)->toContain('shipping, adjustment, adhoc');
 });
 
+it('asks for the shipping item only when the shop can charge for delivery', function (?array $methods, string $state) {
+    $methods === null ? Container::getInstance()->make('db.schema')->drop('s_delivery_methods') : azohoDeliveryMethods($methods);
+    $item = ($this->item)('accounts');
+
+    expect($item->state)->toBe($state)
+        ->and(in_array($item, ($this->check)()->missing(), false))->toBe($state === 'missing');
+
+    // A mapped item always settles it.
+    azohoMapping(MappingDomains::ACCOUNT, 'shipping', AZOHO_SHIPPING_ITEM, $this->id);
+    expect(($this->item)('accounts')->state)->toBe('ok');
+})->with([
+    'no method, electronic only' => [[], 'ok'],
+    'paid method switched off' => [[['cost' => 5, 'active' => false]], 'ok'],
+    'pickup, whatever its row says' => [[['class' => 'PickupDelivery', 'cost' => 5]], 'ok'],
+    'free courier' => [[['settings' => '{"cities":[{"city":"Nitra","extra_cost":"0"}]}'], ['class' => 'PickupDelivery']], 'ok'],
+    'paid courier' => [[['class' => 'PickupDelivery'], ['cost' => 5]], 'missing'],
+    'courier charging for a city' => [[['settings' => '{"cities":[{"city":"Nitra","extra_cost":"3.50"}]}']], 'missing'],
+    'courier with unreadable settings' => [[['settings' => '{broken']], 'unconfirmed'],
+    'own class with a cost' => [[['class' => 'Shop\\Parcel', 'cost' => 2]], 'missing'],
+    'own class with a formula' => [[['class' => 'Shop\\Parcel', 'formula' => 'weight * 2']], 'missing'],
+    'own class that says nothing' => [[['class' => 'Shop\\Parcel'], ['class' => 'PickupDelivery']], 'unconfirmed'],
+    'own class that says nothing beside a paid one' => [[['class' => 'Shop\\Parcel'], ['cost' => 5]], 'missing'],
+    'no table' => [null, 'unconfirmed'],
+]);
+
+it('warns without blocking when it cannot tell whether the shop charges for delivery', function () {
+    azohoReadyMappings(azohoConnections()->get($this->id));
+    azohoUnmap(MappingDomains::ACCOUNT, 'shipping', $this->id);
+    azohoDeliveryMethods([['class' => 'Shop\\Parcel']]);
+    $warned = ($this->check)();
+    $other = ($this->item)('accounts', ['items' => ['mode' => 'adhoc']]);
+
+    expect([$warned->ready(), $warned->item('accounts')->state, $warned->item('accounts')->fix])->toBe([true, 'unconfirmed', ReadinessItem::FIX_MAPPINGS])
+        ->and($warned->item('accounts')->detail)->toContain('azoho.account shipping')
+        ->and($other->state)->toBe('missing')
+        ->and($other->detail)->toContain('adhoc')->not->toContain('shipping');
+});
+
+it('asks for the shipping item in shipping_charge mode when a tax of shipping needs a line', function () {
+    $charge = ['shipping' => ['mode' => 'shipping_charge']];
+    $state = fn (array $package = []) => ($this->item)('accounts', $charge + $package)->state;
+    azohoMapping(MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000111'], $this->id);
+    $seen = ['taxed' => $state()];
+
+    azohoMapping(MappingDomains::TAX_RATE, 'SK|0.00', ['tax_exemption_id' => '555'], $this->id);
+    $seen['a rate may be exempt'] = $state();
+    $seen['rates not read'] = $state(['tax' => ['line_data_mode' => 'ignore']]);
+
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|product', ['tax_exemption_id' => '555'], $this->id);
+    $seen['only products exempt'] = $state(['tax' => ['line_data_mode' => 'ignore']]);
+
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_exemption_id' => '555'], $this->id);
+    $seen['shipping exempt'] = $state();
+    azohoUnmap(MappingDomains::TAX, 'SK|*|b2c|shipping', $this->id);
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_id' => '9000000000111', 'tax_treatment_code' => 'uk_x'], $this->id);
+    $seen['shipping with a treatment'] = $state();
+    azohoDeliveryMethods([]);
+    $seen['nothing charged'] = $state();
+
+    expect($seen)->toBe(['taxed' => 'ok', 'a rate may be exempt' => 'unconfirmed', 'rates not read' => 'ok', 'only products exempt' => 'ok',
+        'shipping exempt' => 'missing', 'shipping with a treatment' => 'missing', 'nothing charged' => 'ok']);
+});
+
 it('judges the settings about to be stored, not the stored ones, in both directions', function () {
     $stored = fn (array $azoho) => ($this->change)(static fn (array $s) => ['azoho' => $azoho] + $s);
     // As aFina passes them: the whole settings, where a cleared one is absent.
@@ -234,7 +299,7 @@ it('judges the settings about to be stored, not the stored ones, in both directi
         return ($this->check)([], null, $azoho === null ? $fields : $fields + ['azoho' => $azoho])->item($key)->state;
     };
     azohoMapping(MappingDomains::CURRENCY, 'EUR', '9000000000101', $this->id);
-    azohoMapping(MappingDomains::ACCOUNT, 'shipping', '4600000000001', $this->id);
+    azohoMapping(MappingDomains::ACCOUNT, 'shipping', AZOHO_SHIPPING_ITEM, $this->id);
     azohoMapping(MappingDomains::TAX, 'SK|*|b2c|*', ['tax_id' => '9000000000111'], $this->id);
     $strict = ['items' => ['mode' => 'adhoc'], 'readiness' => ['currencies' => ['CZK'], 'countries' => ['PL']]];
     $keys = ['currencies', 'taxes', 'accounts'];

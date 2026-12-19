@@ -56,6 +56,7 @@ use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentMethodCodes;
+use Elcreator\aZoho\Readiness\DeliveryCharges;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Refunds\CreditNoteBuilder;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
@@ -167,6 +168,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(Mappings::class),
             $app->make(TaxResolverInterface::class),
             new PaymentMethodCodes($app),
+            new DeliveryCharges(),
             self::package($app),
             $app->make(ZohoClientFactory::class)->clock(),
         ));

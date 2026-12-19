@@ -15,6 +15,7 @@ in the aFina connection store. Orders are read through the aFina order provider,
 Zoho contacts and items, and taxed only by rules your accountant approves.
 
 - **Connect**: OAuth with a server-based or self client, organization choice, metadata snapshot, reconnect and disconnect. See [Connecting Zoho Books](docs/connecting.md).
+- **Check before you start**: the Zoho tab in aFina's manager module shows what a connection still lacks; the export cannot be switched on before. See [The Zoho tab](docs/manager.md).
 - **Route**: one order, one connection, per environment (`live` or `test`). See [Environments and routing](docs/routing.md).
 - **Contacts and items**: found or adopted in Zoho, never merged or deleted. See [Contacts and items](docs/contacts-and-items.md).
 - **Taxes**: mapped rows or your own resolver; aZoho never decides a tax. See [Taxes](docs/taxes.md).
@@ -50,15 +51,17 @@ Administrator role.
 
 ## Quick start
 
-1. In the Zoho API Console add a **Server-based Applications** client with the redirect URI
-   `https://your-site/azoho/oauth/callback`.
-2. `POST connections` with `key`, `label`, `data_centre`, `client_type` (`server`) and the client credentials (or set
-   `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET`).
-3. `POST connections/{id}/oauth/start`, open the returned `authorize_url` and accept.
-4. `GET connections/{id}/organizations`, then `POST connections/{id}/organization` with the `organization_id`.
+1. In the manager open **Modules → aFina → Connections** and add a **Zoho Books** connection: a key, your Zoho data
+   centre and the client id and secret of a **Server-based Applications** client from the Zoho API Console. As the
+   client's redirect URI enter the one the connection card shows (`https://your-site/afina/oauth/callback`).
+2. Press **Connect** on the card, sign in to Zoho and accept.
+3. Open the connection's form, choose the **Organization** and save.
+4. Open the **Zoho** tab. Its readiness check lists what is missing before orders can be exported, such as currencies,
+   payment methods and the taxes your accountant approved, with links to where you set it.
+5. When every point is met, switch on **Export orders as invoices** on the connection's form.
 
-Until the manager screens arrive these are JSON endpoints of the aZoho manager module; every step is described in
-[Connecting Zoho Books](docs/connecting.md).
+Every step, the self client and the console commands are described in [Connecting Zoho Books](docs/connecting.md), the
+tab in [The Zoho tab](docs/manager.md).
 
 ## Turning the package off
 
@@ -73,6 +76,7 @@ To pause temporarily, pause the package consumer in Manager (Deliveries): the qu
 
 - [Configuration reference](docs/configuration.md)
 - [Connecting Zoho Books](docs/connecting.md)
+- [The Zoho tab](docs/manager.md)
 - [Environments and routing](docs/routing.md)
 - [Contacts and items](docs/contacts-and-items.md)
 - [Taxes](docs/taxes.md)

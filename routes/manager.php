@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aZoho\Http\Controllers\ConnectionsController;
+use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -21,4 +22,6 @@ Route::post('/connections/{id}/oauth/self-client', [ConnectionsController::class
 Route::get('/connections/{id}/organizations', [ConnectionsController::class, 'organizations'])->where('id', $uuid)->name('azoho.manager.organizations');
 Route::post('/connections/{id}/organization', [ConnectionsController::class, 'selectOrganization'])->where('id', $uuid)->name('azoho.manager.organization');
 Route::post('/connections/{id}/metadata/refresh', [ConnectionsController::class, 'refreshMetadata'])->where('id', $uuid)->name('azoho.manager.metadata_refresh');
+// The form of the Zoho tab: queues the refresh that metadata/refresh does at once.
+Route::post('/connections/{id}/metadata/enqueue', [TabActionsController::class, 'refreshMetadata'])->where('id', $uuid)->name('azoho.manager.metadata_enqueue');
 Route::post('/connections/{id}/disconnect', [ConnectionsController::class, 'disconnect'])->where('id', $uuid)->name('azoho.manager.disconnect');

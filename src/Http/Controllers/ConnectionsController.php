@@ -13,6 +13,7 @@ use Elcreator\aZoho\Exceptions\ConnectionStateException;
 use Elcreator\aZoho\Exceptions\OAuthException;
 use Elcreator\aZoho\Exceptions\ValidationException;
 use Elcreator\aZoho\Http\ModulePage;
+use Elcreator\aZoho\Manager\ZohoTab;
 use Elcreator\aZoho\OAuth\DataCentre;
 use Elcreator\aZoho\OAuth\OAuthService;
 use Elcreator\aZoho\OAuth\Scopes;
@@ -50,8 +51,8 @@ final class ConnectionsController
      * The module page (also where the legacy OAuth callback lands). A script asking for JSON gets
      * the connections and, after a callback, its outcome and where aFina's connections screen is
      * (`connections_screen`), which is where a connection is made and its organization chosen.
-     * A person opening the module is sent to that screen, since aZoho has no screens of its own
-     * until Z10; when aFina's manager module is off, or the callback brought an error, a plain page
+     * A person opening the module is sent to aZoho's tab in aFina's module, or to that screen on an
+     * aFina without package tabs; when aFina's manager module is off, or the callback brought an error, a plain page
      * lists the connections instead. Needs `azoho_view`.
      */
     public function index(Request $request): HttpResponse
@@ -85,6 +86,10 @@ final class ConnectionsController
 
         $urls = $this->urls ?? new SiteUrls();
         $afina = $urls->afinaManagerEnabled() ? $urls->afinaModule() : null;
+
+        if ($afina !== null && $oauth === null && ZohoTab::registered()) {
+            return new RedirectResponse($urls->zohoTab(), 302, ['Cache-Control' => 'no-store, private']);
+        }
 
         if ($afina !== null && $oauth !== 'error') {
             // aFina's tab names its own outcomes; a legacy aZoho sign-in that succeeded is its "connected".

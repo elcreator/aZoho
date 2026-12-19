@@ -43,6 +43,13 @@ final class SiteUrls
             . '/modules/' . md5('aFina') . '?tab=connections';
     }
 
+    /** aZoho's tab in aFina's manager module ({@see \Elcreator\aZoho\Manager\ZohoTab}), at a connection when one is given. */
+    public function zohoTab(?string $connectionId = null): string
+    {
+        return substr($this->afinaModule(), 0, -strlen('connections')) . 'zoho'
+            . ($connectionId !== null && preg_match('~^[0-9a-f-]{36}$~D', $connectionId) === 1 ? '#connection-' . $connectionId : '');
+    }
+
     /** Where the callback sends the browser: the module page with the outcome, never input. */
     public function afterCallback(?string $connectionId, ?string $errorCode): string
     {

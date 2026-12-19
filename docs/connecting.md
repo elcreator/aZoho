@@ -6,10 +6,11 @@ All options are listed in the [Configuration reference](configuration.md).
 
 A connection is one Zoho Books organization. It lives in the aFina kernel's connection store: settings in plain
 JSON, the OAuth client and tokens encrypted. Everything below needs the `azoho_manage` permission (Administrator
-role by default). Until the manager screens arrive, the steps are JSON endpoints of the aZoho manager module
-(`/manager/modules/{md5("aZoho")}/…`, manager session and CSRF token required) or console commands. Opening the
-aZoho module in the manager takes you to aFina's Connections tab, where connections are made and managed; with
-aFina's manager module turned off (`cms.settings.aFina.manager.enabled`), it lists the connections instead.
+role by default). Connections are made and managed on aFina's Connections tab. For scripts the steps are also JSON
+endpoints of the aZoho manager module (`/manager/modules/{md5("aZoho")}/…`, manager session and CSRF token required).
+Opening the aZoho module in the manager takes you to [the Zoho tab](manager.md) of aFina's module, or to its
+Connections tab on an aFina without package tabs; with aFina's manager module turned off
+(`cms.settings.aFina.manager.enabled`), it lists the connections instead.
 
 ### 1. Create the connection
 
@@ -130,7 +131,8 @@ An aFina without choices after connect has no such field; use the deprecated JSO
    time zone, edition).
 2. `POST connections/{id}/organization` with `organization_id` makes the same choice, with the same refusals.
 
-Refresh the snapshot with `POST connections/{id}/metadata/refresh` or `php artisan azoho:metadata [key]`
+Refresh the snapshot with **Refresh reference data** on [the Zoho tab](manager.md#organization), with
+`POST connections/{id}/metadata/refresh` or with `php artisan azoho:metadata [key]`
 (every connection with an organization when no key is given). A part Zoho refuses is listed as unavailable; the
 rest is kept.
 

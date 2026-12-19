@@ -273,8 +273,19 @@ function azohoServices(FakeZohoBooks $fake, Factory $http, array $package = []):
     $app->instance(\Elcreator\aZoho\Support\SiteUrls::class, $urls);
     $app->instance(\Elcreator\aZoho\OAuth\OAuthService::class, $oauth);
     $app->instance(\Elcreator\aZoho\Organization\OrganizationService::class, $organizations);
+    $app->instance(\Elcreator\aZoho\Readiness\ReadinessChecker::class, azohoReadiness($connections, $clock, $package));
 
     return ['clients' => $clients, 'oauth' => $oauth, 'organizations' => $organizations, 'connections' => $connections, 'logger' => $logger, 'manager' => $manager];
+}
+
+/** The readiness check wired as the provider wires it; `$taxes` stands in for a project's own resolver. */
+function azohoReadiness(\Elcreator\aZoho\Connections\ZohoConnections $connections, \Elcreator\aZoho\Support\Clock $clock, array $package = [], ?\Elcreator\aZoho\Tax\TaxResolverInterface $taxes = null): \Elcreator\aZoho\Readiness\ReadinessChecker
+{
+    $mappings = new \Elcreator\aZoho\Mappings\Mappings(new \Elcreator\aFina\Mappings\MappingRepository());
+    $package = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
+
+    return new \Elcreator\aZoho\Readiness\ReadinessChecker($connections, $mappings, $taxes ?? new \Elcreator\aZoho\Tax\MappedTaxResolver($connections, $mappings, $package),
+        new \Elcreator\aZoho\Payments\PaymentMethodCodes(Container::getInstance()), $package, $clock);
 }
 
 /** A pending connection holding the fake's OAuth client, without organization. */
@@ -424,6 +435,13 @@ function azohoInvoiceMappings(Connection $connection): void
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000111'], $connection->id());
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::PAYMENT_MODE, '*', 'others', $connection->id());
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::DEPOSIT_ACCOUNT, '*', '9000000000901', $connection->id());
+}
+
+/** Everything the readiness check asks of the mappings of a freshly connected connection. */
+function azohoReadyMappings(Connection $connection): void
+{
+    azohoInvoiceMappings($connection);
+    azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::ACCOUNT, 'shipping', '4600000000001', $connection->id());
 }
 
 /** An order of one 100.00 line with 23.00 shipping, gross, that adds up. */

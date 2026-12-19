@@ -56,6 +56,7 @@ final class OutcomeMapper
         PolicyException::REFUND_INVOICE_DELETED,
         PolicyException::REFUND_RATE,
         PolicyException::SPLIT_REFUND,
+        PolicyException::REFUND_UNPAID,
         PolicyException::CREDIT_EXCEEDS_INVOICE,
         PolicyException::CREDITS_UNCLEAR,
         PolicyException::PARTIAL_REFUND,

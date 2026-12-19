@@ -42,13 +42,14 @@ final class CreditNoteBuilder
 
     /**
      * @param array<string, mixed> $invoice Zoho's answer for the invoice
-     * @param string $share what of the refund is for this order
+     * @param string $share what is credited of the invoice for this order
      * @param list<array<string, mixed>> $named the `lines` of the refund
      * @param bool $single whether the refund is for this order only
+     * @param list<list<array<string, mixed>>>|null $credited the lines of the credit notes the invoice has, when all that is left of it is credited
      * @return array<string, mixed> the part of the request the invoice decides
      * @throws AZohoException when the lines are not certain
      */
-    public function build(array $invoice, OrderSnapshot $order, Connection $connection, string $share, array $named, bool $single): array
+    public function build(array $invoice, OrderSnapshot $order, Connection $connection, string $share, array $named, bool $single, ?array $credited = null): array
     {
         $document = array_intersect_key($invoice, array_flip(self::DOCUMENT));
         $inclusive = (bool) ($invoice['is_inclusive_tax'] ?? false);
@@ -56,7 +57,9 @@ final class CreditNoteBuilder
 
         if (Decimal::cmp($share, Decimal::of($invoice['total'] ?? '0')) === 0) {
             $lines = $this->all($invoice);
-        } elseif ($named !== []) {
+        } elseif ($credited !== null && ($rest = $this->rest($invoice, $credited, $share, $inclusive, InvoiceBuilder::precision($connection, $order->currency))) !== null) {
+            $lines = $rest;
+        } elseif ($credited === null && $named !== []) {
             $precision = InvoiceBuilder::precision($connection, $order->currency);
             $lines = $this->named($invoice, $order, $share, $named, $single, $inclusive, $precision);
         } else {
@@ -79,6 +82,85 @@ final class CreditNoteBuilder
      */
     private function all(array $invoice): array
     {
+        return array_map(self::copy(...), $this->copyable($invoice));
+    }
+
+    /**
+     * What earlier credit notes left of the invoice lines; null when their lines are not parts of the invoice lines.
+     *
+     * @param array<string, mixed> $invoice
+     * @param list<list<array<string, mixed>>> $credited
+     * @return list<array<string, mixed>>|null
+     */
+    private function rest(array $invoice, array $credited, string $amount, bool $inclusive, int $precision): ?array
+    {
+        $lines = $this->copyable($invoice);
+        $left = array_map(static fn (array $line): string => Decimal::of($line['quantity'] ?? '0'), $lines);
+
+        foreach (array_merge(...$credited) as $part) {
+            $quantity = Decimal::of($part['quantity'] ?? '0');
+            $from = null;
+
+            foreach ($lines as $i => $line) {
+                // Of equal lines the one with the least left, so the larger ones stay for larger parts.
+                if (Decimal::cmp($left[$i], $quantity) >= 0 && self::partOf($line, $part) && ($from === null || Decimal::cmp($left[$i], $left[$from]) < 0)) {
+                    $from = $i;
+                }
+            }
+
+            if ($from === null || Decimal::cmp($quantity, '0') <= 0) {
+                return null;
+            }
+
+            $left[$from] = Decimal::sub($left[$from], $quantity);
+        }
+
+        $rest = [];
+        $sum = '0';
+
+        foreach ($lines as $i => $line) {
+            if (Decimal::cmp($left[$i], '0') === 0) {
+                continue;
+            }
+
+            $whole = Decimal::cmp($left[$i], Decimal::of($line['quantity'] ?? '0')) === 0;
+            $worth = $whole ? self::worth($line, $inclusive, $precision) : self::pieces($line, $left[$i], $inclusive, $precision);
+
+            if ($worth === null) {
+                return null;
+            }
+
+            $sum = Decimal::add($sum, $worth);
+            $rest[] = ($whole ? [] : ['quantity' => (float) $left[$i]]) + self::copy($line);
+        }
+
+        return $rest !== [] && Decimal::cmp($sum, $amount) === 0 ? $rest : null;
+    }
+
+    /**
+     * @param array<string, mixed> $line of the invoice
+     * @param array<string, mixed> $part a line of one of its credit notes
+     */
+    private static function partOf(array $line, array $part): bool
+    {
+        foreach (['item_id', 'name', 'tax_id', 'tax_exemption_id'] as $field) {
+            if (trim((string) ($line[$field] ?? '')) !== trim((string) ($part[$field] ?? ''))) {
+                return false;
+            }
+        }
+
+        return Decimal::cmp(Decimal::of($line['rate'] ?? '0'), Decimal::of($part['rate'] ?? '0')) === 0
+            && is_numeric($line['discount'] ?? 0) && is_numeric($part['discount'] ?? 0) && (float) ($line['discount'] ?? 0) === (float) ($part['discount'] ?? 0);
+    }
+
+    /**
+     * The lines of an invoice without amounts outside them.
+     *
+     * @param array<string, mixed> $invoice
+     * @return list<array<string, mixed>>
+     */
+    private function copyable(array $invoice): array
+    {
         $outside = array_filter(self::OUTSIDE, static fn (string $field) => Decimal::cmp(Decimal::of($invoice[$field] ?? '0'), '0') !== 0);
 
         if (self::discounted($invoice)) {
@@ -92,7 +174,7 @@ final class CreditNoteBuilder
                 ['invoice_id' => (string) ($invoice['invoice_id'] ?? ''), 'fields' => array_values($outside)]);
         }
 
-        return array_map(self::copy(...), $lines);
+        return $lines;
     }
 
     /**
@@ -172,18 +254,10 @@ final class CreditNoteBuilder
     private function part(array $original, string $amount, ?string $quantity, bool $inclusive, int $precision): ?array
     {
         $whole = Decimal::of($original['quantity'] ?? '0');
-        $discount = $original['discount'] ?? 0;
+        $total = self::worth($original, $inclusive, $precision);
 
-        // "10%" or a missing tax rate: what the line costs is not known here.
-        if (!is_numeric($discount) || (!$inclusive && ($original['tax_id'] ?? '') !== '' && !is_numeric($original['tax_percentage'] ?? null))) {
+        if ($total === null) {
             return null;
-        }
-
-        $total = Decimal::round(Decimal::sub(Decimal::mul(Decimal::of($original['rate'] ?? '0'), $whole), Decimal::of($discount)), $precision);
-
-        if (!$inclusive) {
-            $tax = bcdiv(Decimal::mul($total, Decimal::of($original['tax_percentage'] ?? '0')), '100', Decimal::SCALE);
-            $total = Decimal::add($total, Decimal::round($tax, $precision));
         }
 
         if (Decimal::cmp($amount, $total) === 0 && ($quantity === null || Decimal::cmp($quantity, $whole) === 0)) {
@@ -198,10 +272,37 @@ final class CreditNoteBuilder
             throw new PolicyException(PolicyException::CREDIT_NET_PRICES, 'The Zoho invoice has net prices, and a part of one of its lines is refunded.');
         }
 
-        // Pieces at the invoiced price only: another price, or the share of a discount, would be made up here.
-        $pieces = Decimal::round(Decimal::mul(Decimal::of($original['rate'] ?? '0'), $quantity), $precision);
+        $pieces = self::pieces($original, $quantity, $inclusive, $precision);
 
-        return (float) $discount === 0.0 && Decimal::cmp($amount, $pieces) === 0 ? ['quantity' => (float) $quantity] + self::copy($original) : null;
+        return $pieces !== null && Decimal::cmp($amount, $pieces) === 0 ? ['quantity' => (float) $quantity] + self::copy($original) : null;
+    }
+
+    /** What a whole invoice line costs with tax; null when that is not known here: a discount like "10%" or a missing tax rate. */
+    private static function worth(array $original, bool $inclusive, int $precision): ?string
+    {
+        $discount = $original['discount'] ?? 0;
+
+        if (!is_numeric($discount) || (!$inclusive && ($original['tax_id'] ?? '') !== '' && !is_numeric($original['tax_percentage'] ?? null))) {
+            return null;
+        }
+
+        $total = Decimal::round(Decimal::sub(Decimal::mul(Decimal::of($original['rate'] ?? '0'), Decimal::of($original['quantity'] ?? '0')), Decimal::of($discount)), $precision);
+
+        if ($inclusive) {
+            return $total;
+        }
+
+        $tax = bcdiv(Decimal::mul($total, Decimal::of($original['tax_percentage'] ?? '0')), '100', Decimal::SCALE);
+
+        return Decimal::add($total, Decimal::round($tax, $precision));
+    }
+
+    /** What some pieces of an invoice line cost, at the invoiced price only; null when a net price or the share of a discount would be made up here. */
+    private static function pieces(array $original, string $quantity, bool $inclusive, int $precision): ?string
+    {
+        $discount = $original['discount'] ?? 0;
+
+        return $inclusive && is_numeric($discount) && (float) $discount === 0.0 ? Decimal::round(Decimal::mul(Decimal::of($original['rate'] ?? '0'), $quantity), $precision) : null;
     }
 
     /**

@@ -472,6 +472,21 @@ describe('accepting a difference', function () {
         expect(($this->list)())->toContain('aZoho does not send this draft');
     });
 
+    it('still shows an acceptance of other lines after the draft was sent and the totals agree', function () {
+        ($this->invoice)('813', 'manual');
+        $this->package = ['policy' => ['update_draft' => false]];
+        $this->fake->advance(600);
+        $this->shop->orders['813'] = azohoSimpleOrder(['lines' => [azohoLine(['name' => 'Other'])]]);
+        azohoDelivery($this->services, $this->shop, $this->package)->order($this->connection->id(), azohoOrderEvent());
+        ($this->act)('accept-difference', body: ['invoice_total' => '123'] + $this->form);
+        ($this->remote)(['status' => 'sent']);
+        azohoDelivery($this->services, $this->shop, $this->package)->payment($this->connection->id(), azohoCapture());
+
+        expect((int) DB::table(InvoiceDocuments::TABLE)->value('drift_flag'))->toBe(0)
+            ->and(($this->list)('differs_accepted'))->toContain('Difference accepted')->toContain('Agreed')->not->toContain('class="azoho-needs"')
+            ->and(($this->list)('differs'))->not->toContain('Difference accepted');
+    });
+
     it('asks nothing about a void or deleted invoice', function (string $status) {
         ($this->differ)();
         DB::table(InvoiceDocuments::TABLE)->update(['status' => $status]);

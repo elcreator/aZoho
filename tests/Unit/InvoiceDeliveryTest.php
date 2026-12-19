@@ -209,7 +209,8 @@ it('wires the export in the service provider, and nothing while the package is o
     (new aZohoServiceProvider($this->app))->register();
 
     expect($this->app->make(SubscriptionRegistry::class)->handledConsumers())->toHaveCount($enabled ? 2 : 0)
-        ->and($this->app->make(InvoiceDelivery::class))->toBeInstanceOf(InvoiceDelivery::class);
+        ->and($this->app->make(InvoiceDelivery::class))->toBeInstanceOf(InvoiceDelivery::class)
+        ->and($this->app->make(\Elcreator\aZoho\Differences\DifferenceAcceptor::class))->toBeInstanceOf(\Elcreator\aZoho\Differences\DifferenceAcceptor::class);
 })->with([true, false]);
 
 it('stays parked for every order of a payment that can still be corrected', function () {

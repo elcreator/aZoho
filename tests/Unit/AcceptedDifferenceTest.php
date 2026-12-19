@@ -312,6 +312,44 @@ it('leaves the cancellation of the order as it is without an acceptance', functi
         ->and(($this->accept)(order: '120'))->toBe(2);
 });
 
+it('ends with a rewrite that was on its way when somebody accepted', function () {
+    $id = ($this->export)('manual');
+    DB::table('azoho_documents')->update(['total' => '133', 'drift_flag' => true]);
+    ($this->edit)($id, ['total' => 133.0, 'balance' => 133.0]);
+    $this->fake->advance(600);
+    $this->shop->orders['813'] = azohoSimpleOrder(['revision' => 2, 'lang' => 'en']);
+    $state = 'waiting';
+    // Between the last look at the acceptance and the request; accepting asks Zoho itself.
+    $this->http->globalRequestMiddleware(function ($request) use (&$state) {
+        if ($state === 'waiting' && $request->getMethod() === 'PUT') {
+            $state = 'done';
+            ($this->accept)();
+        }
+
+        return $request;
+    });
+    ($this->deliver)();
+
+    expect($state)->toBe('done')->and(($this->ended)())->not->toBeNull()->and(($this->all)())->toHaveCount(1);
+});
+
+it('leaves a refund as it is without an acceptance, and holds after it', function (bool $accept) {
+    $this->package = ['refund' => ['export' => true]];
+    $id = ($this->differing)();
+    !$accept || ($this->accept)();
+    $delivery = azohoDelivery($this->services, $this->shop, $this->package);
+    $delivery->payment($this->connection->id(), azohoCapture());
+    $this->fake->clearJournal();
+    $outcome = $delivery->refund($this->connection->id(), azohoRefund(10000, ['lines' => [['line_key' => 'l1', 'amount_minor' => 10000, 'quantity' => '1']]]));
+
+    expect([$outcome->kind, $outcome->code, array_map(fn ($call) => preg_replace('/\d{6,}/', '{id}', $call->method . ' ' . $call->path), $this->fake->writes())])->toBe([DeliveryOutcome::SUCCEEDED, '', ['POST /books/v3/creditnotes', 'POST /books/v3/creditnotes/{id}/refunds']]);
+
+    $this->fake->advance(600);
+    $this->fake->clearJournal();
+    ($this->poll)();
+    expect(($this->reads)())->toBe((int) $accept)->and(DB::table('azoho_accepted_differences')->whereNull('ended_at')->count())->toBe((int) $accept);
+})->with(['accepted' => true, 'not accepted' => false]);
+
 it('is not ended by an order read before the accepted one', function () {
     $this->shop->orders['813'] = azohoSimpleOrder(['revision' => 5]);
     ($this->accepted)();

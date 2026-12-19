@@ -18,6 +18,7 @@ use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Differences\AcceptedDifferences;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
@@ -570,7 +571,12 @@ final class InvoiceExporter
         }
 
         // Before the reference: its new hash says the change is done, and a crash in between is repeated from the stored result.
-        $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
+        $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
+
+        // One accepted while the change was on its way was for the draft before it, also when the total is the same.
+        if (($open = $this->documents->accepted->open((int) $row->id)) !== null) {
+            $this->documents->accepted->end($open, AcceptedDifferences::INVOICE_CHANGED);
+        }
 
         if ((bool) ($invoice['unproven'] ?? false)) {
             return null;

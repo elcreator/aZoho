@@ -126,9 +126,11 @@ final class OrdersPanel
         $q === '' || $query->where('local_type', $type)->where('local_id', $q);
 
         if ($status !== '') {
-            in_array($status, [self::DIFFERS, self::ACCEPTED], true)
-                ? AcceptedDifferences::whereOpen($query->where('drift_flag', true)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED]), $status === self::ACCEPTED)
-                : $query->where('status', $status);
+            match ($status) {
+                self::DIFFERS => AcceptedDifferences::whereOpen($query->where('drift_flag', true)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED]), false),
+                self::ACCEPTED => AcceptedDifferences::whereOpen($query),
+                default => $query->where('status', $status),
+            };
         }
 
         return $query->orderByDesc('id')->offset(($page - 1) * self::PAGE)->limit(self::PAGE + 1)
@@ -173,7 +175,8 @@ final class OrdersPanel
 
         // Nothing is left to correct on a void or deleted invoice.
         $differs = $open && (bool) $row->drift_flag;
-        $agreed = $differs && $accepted !== [] && $accepted[0]->ended_at === null ? $accepted[0] : null;
+        // Also while the flag rests, as for other lines with the same total once the invoice was sent.
+        $agreed = $open && $accepted !== [] && $accepted[0]->ended_at === null ? $accepted[0] : null;
 
         if ($differs && $agreed === null) {
             $attention[] = self::t(match ($row->drift_note) {

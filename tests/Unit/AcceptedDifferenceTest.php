@@ -521,6 +521,21 @@ it('gives every accepted invoice its turn when others cannot be compared', funct
     }],
 ]);
 
+it('compares an accepted invoice once a day when Zoho gives no time of change', function () {
+    $id = ($this->differing)();
+    ($this->accept)();
+    ($this->edit)($id, ['customer_id' => '999']);
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$id]['last_modified_time'] = '';
+    DB::table('azoho_documents')->update(['zoho_last_modified_at' => null]);
+    $this->fake->advance(23 * 3600);
+    ($this->poll)();
+    expect(($this->ended)())->toBeNull();
+
+    $this->fake->advance(3600);
+    ($this->poll)();
+    expect(($this->ended)())->toBe('invoice_changed');
+});
+
 it('keeps an acceptance when Zoho answers without the invoice', function () {
     $id = ($this->differing)();
     ($this->accept)();

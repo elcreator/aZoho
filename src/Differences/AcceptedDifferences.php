@@ -37,6 +37,9 @@ final class AcceptedDifferences
     /** Zoho tells times in seconds, by its own clock: after a change this fresh the content is compared once more. */
     private const FRESH_SECONDS = 60;
 
+    /** How often an invoice Zoho gives no time of change for is compared. */
+    private const UNDATED_HOURS = 24;
+
     public function __construct(private readonly Clock $clock)
     {
     }
@@ -196,12 +199,20 @@ final class AcceptedDifferences
             : $modified->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 
-    /** @return list<object> `azoho_documents` rows of accepted invoices Zoho changed since their content was compared, the one waiting longest first */
+    /**
+     * @return list<object> `azoho_documents` rows of accepted invoices Zoho changed since their content was compared, or whose time of
+     *     change is not known and which were not read for a day; the one waiting longest first
+     */
     public function changed(string $connectionId, int $limit): array
     {
+        $undated = $this->clock->now()->modify('-' . self::UNDATED_HOURS . ' hours')->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+
         return DB::table(self::TABLE . ' as a')->join(InvoiceDocuments::TABLE . ' as d', 'd.id', '=', 'a.open_document_id')
-            ->where('a.connection_id', $connectionId)->whereNotNull('d.zoho_last_modified_at')
-            ->where(static fn (Builder $q) => $q->whereNull('a.compared_modified_at')->orWhereColumn('a.compared_modified_at', '<', 'd.zoho_last_modified_at'))
+            ->where('a.connection_id', $connectionId)
+            ->where(static fn (Builder $q) => $q
+                ->where(static fn (Builder $q) => $q->whereNull('d.zoho_last_modified_at')->where('a.compare_tried_at', '<=', $undated))
+                ->orWhere(static fn (Builder $q) => $q->whereNotNull('d.zoho_last_modified_at')
+                    ->where(static fn (Builder $q) => $q->whereNull('a.compared_modified_at')->orWhereColumn('a.compared_modified_at', '<', 'd.zoho_last_modified_at'))))
             ->orderBy('a.compare_tried_at')->orderBy('a.id')->limit($limit)->get(['d.*'])->all();
     }
 

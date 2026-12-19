@@ -184,6 +184,43 @@ it('asks only for the service items the settings use', function () {
         ->and(($this->item)('accounts', ['cost_mismatch' => ['policy' => 'adjustment_line'], 'items' => ['mode' => 'adhoc']])->detail)->toContain('shipping, adjustment, adhoc');
 });
 
+it('judges the settings about to be stored, not the stored ones, in both directions', function () {
+    $stored = fn (array $azoho) => ($this->change)(static fn (array $s) => ['azoho' => $azoho] + $s);
+    // As aFina passes them: the whole settings, where a cleared one is absent.
+    $proposed = function (string $key, ?array $azoho): string {
+        $fields = array_diff_key(azohoConnections()->get($this->id)->config(), ['azoho' => 1]);
+
+        return ($this->check)([], null, $azoho === null ? $fields : $fields + ['azoho' => $azoho])->item($key)->state;
+    };
+    azohoMapping(MappingDomains::CURRENCY, 'EUR', '9000000000101', $this->id);
+    azohoMapping(MappingDomains::ACCOUNT, 'shipping', '4600000000001', $this->id);
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|*', ['tax_id' => '9000000000111'], $this->id);
+    $strict = ['items' => ['mode' => 'adhoc'], 'readiness' => ['currencies' => ['CZK'], 'countries' => ['PL']]];
+    $keys = ['currencies', 'taxes', 'accounts'];
+    $seen = ['added' => array_map(fn (string $key) => $proposed($key, $strict), $keys)];
+
+    $stored($strict);
+    $seen['cleared'] = array_map(fn (string $key) => $proposed($key, null), $keys);
+    // Without proposed settings (the tab) the stored ones count.
+    $seen['stored'] = array_map(fn (string $key) => ($this->item)($key)->state, $keys);
+
+    expect($seen)->toBe([
+        'added' => ['missing', 'missing', 'missing'],
+        'cleared' => ['ok', 'ok', 'ok'],
+        'stored' => ['missing', 'missing', 'missing'],
+    ]);
+});
+
+it('asks for payment mappings when the save switches payments on, and not when it switches them off', function () {
+    $state = fn (?array $azoho) => ($this->check)([], null, ['azoho' => $azoho] + azohoConnections()->get($this->id)->config())->item('payment_methods')->state;
+    $off = ['payments' => ['export' => false]];
+    $seen = [($this->item)('payment_methods')->state, $state($off)];
+    ($this->change)(static fn (array $s) => ['azoho' => $off] + $s);
+    array_push($seen, ($this->item)('payment_methods')->state, $state(['payments.export' => true]), $state(null));
+
+    expect($seen)->toBe(['missing', 'ok', 'ok', 'missing', 'missing']);
+});
+
 it('misses routing that would leave orders without a connection', function () {
     $alone = ($this->item)('routing');
     $other = azohoConnection('shop-cz', ['organization_id' => '9', 'export_enabled' => true]);
@@ -277,6 +314,28 @@ describe('switching the export on', function () {
             ->and($on)->toBeTrue()
             ->and($consumers)->toHaveCount(2)
             ->and(($this->exporting)())->toBeFalse();
+    });
+
+    it('is decided on the settings of the same save', function () {
+        $errors = function (array $azoho): array {
+            $current = azohoConnections()->get($this->id);
+
+            try {
+                $this->services['manager']->validateFields($this->services['manager']->schema('zoho'),
+                    ['export_enabled' => true, 'azoho' => $azoho] + $current->config(), 'live', $current);
+            } catch (ConnectionRefused $e) {
+                return $e->details;
+            }
+
+            return [];
+        };
+        azohoReadyMappings(azohoConnections()->get($this->id));
+        $adhoc = $errors(['items' => ['mode' => 'adhoc']]);
+        ($this->change)(static fn (array $s) => ['azoho' => ['items' => ['mode' => 'adhoc']]] + $s);
+
+        expect($adhoc)->toHaveCount(1)
+            ->and($adhoc[0])->toContain('Service items')
+            ->and($errors([]))->toBe([]);
     });
 
     it('is not touched by other settings of a connection whose export is off', function () {

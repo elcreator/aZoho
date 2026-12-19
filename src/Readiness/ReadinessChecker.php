@@ -20,8 +20,8 @@ use Elcreator\aZoho\Tax\MappedTaxResolver;
 use Elcreator\aZoho\Tax\TaxResolverInterface;
 
 /**
- * Whether a connection may start exporting (§26.3). Reads only what is stored: the connection, its
- * snapshot, the mappings and the settings. It never calls Zoho and never writes.
+ * Whether a connection may start exporting (§26.3). Reads only the connection, its snapshot, the
+ * mappings and the settings, stored or about to be. It never calls Zoho and never writes.
  *
  * It decides one thing, switching `export_enabled` on ({@see \Elcreator\aZoho\Connections\ZohoConnectionSource});
  * a running export never asks it. A point that cannot be read counts as missing.
@@ -43,23 +43,56 @@ final class ReadinessChecker
     ) {
     }
 
-    /** @param array<string, mixed>|null $fields the settings about to be stored, when they differ from the stored ones */
+    /** @param array<string, mixed>|null $fields the whole settings about to be stored (a cleared one is absent); null checks the stored ones */
     public function check(Connection $connection, ?array $fields = null): Readiness
     {
+        $proposed = $fields === null ? $connection : self::withConfig($connection, $fields);
         $fields ??= $connection->config();
 
         return new Readiness([
             $this->item('sign_in', ReadinessItem::FIX_CONNECTION, fn () => $this->signIn($connection, $fields)),
             $this->item('organization', ReadinessItem::FIX_CONNECTION, fn () => $this->organization($connection, $fields)),
             $this->item('snapshot', ReadinessItem::FIX_REFRESH, fn () => $this->snapshot($connection)),
-            $this->item('currencies', ReadinessItem::FIX_MAPPINGS, fn () => $this->currencies($connection)),
-            $this->item('payment_methods', ReadinessItem::FIX_MAPPINGS, fn () => $this->paymentMethods($connection)),
-            $this->item('taxes', ReadinessItem::FIX_MAPPINGS, fn () => $this->taxes($connection)),
-            $this->item('accounts', ReadinessItem::FIX_MAPPINGS, fn () => $this->accounts($connection)),
+            $this->item('currencies', ReadinessItem::FIX_MAPPINGS, fn () => $this->currencies($proposed)),
+            $this->item('payment_methods', ReadinessItem::FIX_MAPPINGS, fn () => $this->paymentMethods($proposed)),
+            $this->item('taxes', ReadinessItem::FIX_MAPPINGS, fn () => $this->taxes($proposed)),
+            $this->item('accounts', ReadinessItem::FIX_MAPPINGS, fn () => $this->accounts($proposed)),
             // Routes are shared rows, which aFina's Mappings tab does not edit: the text names the command.
             $this->item('routing', null, fn () => $this->routing($connection)),
             new ReadinessItem('accountant', ReadinessItem::UNCONFIRMED, Lang::get('readiness_accountant_unconfirmed')),
             new ReadinessItem('deposits', ReadinessItem::UNCONFIRMED, Lang::get('readiness_deposits_unconfirmed')),
+        ]);
+    }
+
+    /**
+     * The connection as it would be with these settings; aFina's read model has no such copy.
+     *
+     * @param array<string, mixed> $config
+     */
+    private static function withConfig(Connection $c, array $config): Connection
+    {
+        return new Connection(...[
+            'id' => $c->id(),
+            'provider' => $c->provider(),
+            'type' => $c->type(),
+            'environment' => $c->environment(),
+            'accountKey' => $c->accountKey(),
+            'status' => $c->status(),
+            'config' => $config,
+            'configRevision' => $c->configRevision(),
+            'credentialsRevision' => $c->credentialsRevision(),
+            'configKey' => $c->configKey(),
+            'hasCredentials' => $c->hasCredentials(),
+            'publicId' => $c->publicId(),
+            'managedBy' => $c->managedBy(),
+            'capabilities' => $c->capabilities(),
+            'syncMode' => $c->syncMode(),
+            'pollingOwner' => $c->pollingOwner(),
+            'throttledUntil' => $c->throttledUntil(),
+            'statusReason' => $c->statusReason(),
+            'statusChangedAt' => $c->statusChangedAt(),
+            // An older aFina has no provisional account keys.
+            ...(method_exists($c, 'accountKeyProvisional') ? ['accountKeyProvisional' => $c->accountKeyProvisional()] : []),
         ]);
     }
 

@@ -19,6 +19,7 @@ use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Operations\ZohoOperations;
@@ -287,15 +288,40 @@ final class InvoiceExporter
         return true;
     }
 
-    /** Creates the invoice, or finds the one an interrupted run created, and keeps its reference. */
-    private function create(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt): ExternalReference
+    /**
+     * The invoice of an order that may get no new one: also the one a create left in Zoho whose answer was lost.
+     *
+     * @throws AZohoException while it is not known whether that create made one
+     */
+    public function adoptLost(OrderSnapshot $order, Connection $connection): ?ExternalReference
+    {
+        $reference = $this->reference($order, $connection);
+
+        if ($reference !== null || $this->attempt($order, $connection) === null) {
+            return $reference;
+        }
+
+        $none = new PolicyException(self::SKIPPED_STATUS, 'The order is not exportable.');
+
+        try {
+            return $this->create($order, $connection, InvoiceTrigger::MANUAL, null, $none);
+        } catch (PolicyException $e) {
+            return $e === $none ? null : throw $e;
+        }
+    }
+
+    /**
+     * Creates the invoice, or finds the one an interrupted run created, and keeps its reference.
+     *
+     * @param AZohoException|null $refused thrown instead of sending a new one
+     */
+    private function create(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt, ?AZohoException $refused = null): ExternalReference
     {
         $key = $this->key($order, $connection, 'invoice.create');
         $draft = null;
-        $refused = null;
 
         try {
-            $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
+            $draft = $refused !== null ? null : $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
         } catch (AZohoException $e) {
             // An invoice sent before is still looked up; only a new one needs the order to be right.
             $refused = $this->attempt($order, $connection) === null ? throw $e : $e;
@@ -572,6 +598,14 @@ final class InvoiceExporter
             }, OperationClass::FINANCIAL_WRITE);
         // A recovery may find it paid or void meanwhile.
         $this->documents->status($row, (string) ($result['status'] ?? 'sent'));
+    }
+
+    /** Whether the total of an invoice is the one of the order, within the rounding tolerance. */
+    public function agrees(OrderSnapshot $order, Connection $connection, string $total): bool
+    {
+        $expected = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+
+        return Decimal::cmp(Decimal::abs(Decimal::sub($total, $expected)), $this->tolerance($order, $connection)) <= 0;
     }
 
     /** The stored row; read from Zoho when a crash came between the reference and the row. */

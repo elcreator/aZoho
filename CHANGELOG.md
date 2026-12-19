@@ -9,8 +9,20 @@ All notable changes to this package are recorded here. The format follows
 connection card shows) as a redirect URI of your client in the Zoho API Console. Connections connected with 0.1.7
 keep working without a reconnect; press Test on their aFina card once, so it shows them as connected.
 
+**Upgrade note for sites that already export:** from this version a cancelled order voids its invoice in Zoho Books by
+itself when nothing was paid on it. Before, the invoice stayed open. This is on by default and also covers invoices made
+by earlier versions. To decide about each one yourself, set `cancel.draft` and `cancel.unpaid` to `manual` **before
+updating**. Orders cancelled before the update are left alone: nothing is voided by the update, and editing such
+an order voids nothing. A cancellation event still waiting in aFina, or redelivered, is acted on. The invoices still open for earlier
+cancellations have to be voided in Zoho by hand.
+
 ### Added
 
+- **Cancelled orders.** The cancellation of an order reads its invoice from Zoho again and voids it when it is a draft or unpaid
+  and unchanged (`cancel.draft`, `cancel.unpaid`: `void` or `manual`). An invoice with payments or credits is never touched:
+  the delivery waits for a person, or for settled credit notes that cover the whole invoice. A changed invoice, an unknown
+  status and a refusal of Zoho wait too, each with its own code. An order taken back from its cancellation gets no second
+  invoice. Voiding was checked against the fake only. See [When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
 - **Credit notes for refunds**, off by default (`refund.export`). A refund becomes one Zoho credit note per order, built from
   the invoice as Zoho has it, applied to what is left to pay and refunded for the rest from your mapped account. Refunds of
   the whole invoice and of named order lines are covered; a partial refund without lines is left to you or becomes one mapped

@@ -67,6 +67,27 @@ final class PolicyException extends AZohoException
     /** Zoho has the credit note and refused to apply or refund it. */
     public const CREDIT_REFUSED = 'azoho.creditnote.settlement_refused';
 
+    /** The invoice of a cancelled order has payments or credits, or the shop received money for it (§18). */
+    public const CANCEL_WITH_PAYMENTS = 'azoho.policy.cancel_with_payments';
+
+    /** `cancel.draft` or `cancel.unpaid` leaves the invoice of a cancelled order to the accountant. */
+    public const CANCEL_MANUAL = 'azoho.policy.cancel_manual';
+
+    /** The invoice of a cancelled order is not the one aZoho exported any more, or was opened again after its void. */
+    public const CANCEL_CHANGED = 'azoho.policy.cancel_invoice_changed';
+
+    /** The invoice of a cancelled order has a status in Zoho aZoho does not know as unpaid. */
+    public const CANCEL_STATUS = 'azoho.policy.cancel_invoice_status';
+
+    /** The order is cancelled, but nothing tells that this event cancelled it. */
+    public const CANCEL_UNCONFIRMED = 'azoho.policy.cancel_unconfirmed';
+
+    /** Zoho refused to void the invoice of a cancelled order. */
+    public const CANCEL_REFUSED = 'azoho.policy.cancel_refused';
+
+    /** The order was taken back from its cancellation, and its invoice is void or deleted. */
+    public const ORDER_REINSTATED = 'azoho.policy.order_reinstated';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

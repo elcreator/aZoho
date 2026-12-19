@@ -14,6 +14,7 @@ use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\DocumentTransitionException;
 use Elcreator\aFina\Documents\DocumentTotals;
 use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Documents\LegalDocument;
@@ -208,6 +209,9 @@ final class InvoiceDocuments
             ));
         } catch (DocumentConflictException $e) {
             $this->logger?->warning('aZoho: the invoice differs from the one recorded as issued', ['invoice_id' => $row->zoho_id, 'fields' => $e->fields]);
+        } catch (DocumentTransitionException) {
+            // Opened again in Zoho after it was void: aFina keeps a cancelled document cancelled.
+            $this->logger?->warning('aZoho: the invoice is open again in Zoho, but cancelled in aFina', ['invoice_id' => $row->zoho_id]);
         }
     }
 

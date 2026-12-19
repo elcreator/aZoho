@@ -15,9 +15,11 @@ use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\OutcomeMapper;
+use Elcreator\aZoho\Invoices\InvoiceCanceller;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
+use Elcreator\aZoho\Orders\OrderJournal;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Refunds\RefundExporter;
@@ -37,11 +39,13 @@ final class InvoiceDelivery
         private readonly InvoiceExporter $exporter,
         private readonly PaymentExporter $payments,
         private readonly RefundExporter $refunds,
+        private readonly InvoiceCanceller $canceller,
+        private readonly OrderJournal $journal = new OrderJournal(),
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
     ) {
     }
 
-    /** `OrderCreated` invoices an `on_order` order; `OrderUpdated` goes to the invoice there is. */
+    /** `OrderCreated` invoices an `on_order` order; `OrderUpdated` goes to the invoice there is, which a cancellation voids. */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         $created = $event->event_type === OrdersSubscriber::CREATED;
@@ -56,10 +60,40 @@ final class InvoiceDelivery
         }
 
         return $this->run($connectionId, [[$event->source, $event->source_entity_id]], fn (OrderSnapshot $order, Connection $connection): array => match (true) {
-            !$created => $this->exporter->orderChanged($order, $connection, $event),
+            $order->status === InvoiceCanceller::CANCELLED => $this->cancelled($order, $connection, $event),
+            !$created => $this->changed($order, $connection, $event),
             $this->trigger->for($order, $connection) !== InvoiceTrigger::ON_ORDER => ['skipped' => 'trigger', 'order' => $order->localId],
             default => $this->exporter->export($order, $connection, InvoiceTrigger::ON_ORDER, null, $event),
         });
+    }
+
+    /**
+     * Only the event that cancelled the order acts on the invoice. Any other change of a cancelled order is skipped, so
+     * editing old orders voids nothing.
+     *
+     * @return array<string, mixed>
+     */
+    private function cancelled(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
+    {
+        ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+
+        return $before === InvoiceCanceller::CANCELLED || ($after !== null && $after !== InvoiceCanceller::CANCELLED)
+            ? ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId]
+            : $this->canceller->cancel($order, $connection, $event, $before !== null && $after !== null);
+    }
+
+    /** @return array<string, mixed> */
+    private function changed(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
+    {
+        if (InvoiceExporter::exportable($order)) {
+            ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+
+            if ($before === InvoiceCanceller::CANCELLED && $after !== InvoiceCanceller::CANCELLED) {
+                $this->canceller->reinstated($order, $connection);
+            }
+        }
+
+        return $this->exporter->orderChanged($order, $connection, $event);
     }
 
     /** `PaymentCaptured` invoices the `on_payment` orders its money belongs to, then records the money on their invoices. */

@@ -49,7 +49,10 @@ final class RefundExporter
     private const PREFIX = 'REFUND-';
     private const MAX_REFERENCE = 50;
 
-    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    /**
+     * @param array<string, mixed> $package `cms.settings.aZoho`
+     * @param (\Closure(OrderSnapshot): void)|null $onSettled runs whenever a refund left its credit note settled in Zoho
+     */
     public function __construct(
         private readonly InvoiceExporter $invoices,
         private readonly PaymentExporter $payments,
@@ -59,6 +62,7 @@ final class RefundExporter
         private readonly ExternalReferenceRepository $references,
         private readonly ZohoOperations $operations,
         private readonly array $package,
+        private readonly ?\Closure $onSettled = null,
     ) {
     }
 
@@ -107,7 +111,43 @@ final class RefundExporter
         // On every run, so one that ended right before this is made up for.
         $this->invoices->refresh($connection, (string) $reference->metadata['invoice_id']);
 
+        if ($this->onSettled !== null) {
+            ($this->onSettled)($order);
+        }
+
         return self::receipt($reference, $order);
+    }
+
+    /**
+     * Whether credit notes cover the whole invoice, as Zoho has them now. One aZoho made counts once it is settled and
+     * used up, one made by hand as far as it is applied to the invoice.
+     *
+     * @param array<string, mixed> $invoice as Zoho has it now
+     */
+    public function credited(Connection $connection, string $invoiceId, array $invoice): bool
+    {
+        $total = Decimal::of($invoice['total'] ?? '0');
+        $credited = Decimal::of($invoice['credits_applied'] ?? '0');
+
+        foreach ($this->documents->confirmed($connection, $invoiceId) as $id) {
+            $creditNote = $this->read($connection, $id);
+            $this->documents->refresh($connection, $id, $creditNote);
+
+            if ($creditNote === null || $creditNote['status'] === InvoiceDocuments::VOID) {
+                continue;
+            }
+
+            $metadata = array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$id], $connection->id(), $connection->environment()))[0]?->metadata ?? [];
+
+            if (($metadata['settled'] ?? false) !== true || $creditNote['status'] === InvoiceDocuments::DRAFT || Decimal::cmp($creditNote['balance'], '0') !== 0) {
+                return false;
+            }
+
+            // What went to the invoice is in its `credits_applied` already.
+            $credited = Decimal::add($credited, Decimal::sub($creditNote['total'], (string) ($metadata['applied'] ?? '0')));
+        }
+
+        return Decimal::cmp($total, '0') > 0 && Decimal::cmp($credited, $total) >= 0;
     }
 
     /** Creates the credit note, or finds the one an interrupted run created, and keeps its reference. */

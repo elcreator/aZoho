@@ -76,7 +76,50 @@ when:
   changed in Zoho is left as it is and flagged, until its total is the one of the order again.
 - An invoice that is **sent or paid** is never rewritten, only flagged as `order_changed`. Correct it in Zoho. The flag
   goes away if the order returns to what was invoiced.
+- A **cancelled** order voids its unpaid invoice, see below.
 - Payment and delivery changes do not touch the invoice; captured money is [recorded on it](payments.md).
+
+## When the order is cancelled
+
+When aFina reports that an order was cancelled, aZoho reads its invoice from Zoho again and decides by what it finds:
+
+| The invoice in Zoho | What aZoho does |
+| --- | --- |
+| none, deleted or void | nothing to void |
+| a draft | voids it (`cancel.draft` = `void`), or waits for you (`manual`) |
+| sent, viewed, overdue or unpaid, with nothing paid or credited | voids it (`cancel.unpaid` = `void`), or waits for you (`manual`) |
+| with any payment or credit | never touches it: waits for you, or for credit notes that cover the whole invoice |
+| with another status | waits for you |
+
+Void is the only change it makes; it never deletes an invoice. The document in aFina becomes cancelled too. After a lost answer aZoho
+reads the invoice before it sends anything again.
+
+Only the change that cancelled the order counts. Orders that were cancelled before are not looked for, and editing
+such an order voids nothing. To void the invoice of one on purpose, do it in Zoho. Redelivering its old cancellation
+event in aFina acts on it as well. Deleted and failed orders void nothing.
+
+The delivery is parked with a reason when a person has to decide. It looks again when the order changes and by itself
+after a growing pause, and ends once the invoice is void in Zoho:
+
+| Code | What happened |
+| --- | --- |
+| `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` | the invoice has payments or credits, or the shop says money was received for the order although Zoho shows none. A [refund](refunds.md) whose credit notes cover the whole invoice ends it, once they are settled in Zoho |
+| `AZOHO_POLICY_CANCEL_MANUAL` | `cancel.draft` or `cancel.unpaid` is `manual` |
+| `AZOHO_POLICY_CANCEL_INVOICE_CHANGED` | the total, currency, customer or reference was changed in Zoho, the total is not the one of the order, or the invoice was opened again after its void |
+| `AZOHO_POLICY_CANCEL_INVOICE_STATUS` | Zoho shows a status aZoho does not know as unpaid |
+| `AZOHO_POLICY_CANCEL_UNCONFIRMED` | the order is cancelled, but aFina cannot tell when: it sees the order for the first time, or it comes from another source than sCommerce |
+| `AZOHO_POLICY_CANCEL_REFUSED` | Zoho refused the void, for example in a locked period |
+| `AZOHO_CONFIG_CANCEL_MODE` | `cancel.draft` or `cancel.unpaid` has another value than `void` or `manual` |
+| `AZOHO_POLICY_ORDER_REINSTATED` | the order is no longer cancelled, but its invoice is void or deleted |
+
+A change in Zoho that keeps the total, currency, customer and reference, such as another line text, is not noticed.
+
+An order taken back from its cancellation gets no second invoice. Turn the void invoice back into a draft in Zoho and
+finish it there, or create an invoice by hand and ignore the delivery. aFina keeps the document of a voided invoice
+cancelled even when you open the invoice again.
+
+> Voiding was checked against the Zoho fake only. Set both options to `manual` if you want to see the first cancellations
+> yourself. What is assumed is listed in [Zoho API notes](zoho-api-notes.md#cancellations).
 
 ## No second invoice
 

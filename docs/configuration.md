@@ -133,6 +133,8 @@ Details: [Taxes](taxes.md), [Mappings](mappings.md).
 | `fx.source` | string, `zoho` | yes | `zoho` or `fixed`. |
 | `fx.fixed_rates` | map, `[]` | yes | Rate by currency with `fixed`. |
 | `policy.update_draft` | bool, `true` | yes | Rewrite a draft when its order changes. |
+| `cancel.draft` | string, `void` | yes | The draft of a cancelled order: `void` voids it in Zoho, `manual` leaves it to you. |
+| `cancel.unpaid` | string, `void` | yes | The same for a finalized invoice nothing was paid on. One with payments or credits always waits for you. `delete` is not built and is refused. |
 | `dedupe.custom_field_api_name` | string or null, `null` | yes | Zoho custom field that receives aZoho's own key of the invoice. |
 
 Details: [Invoices](invoices.md).
@@ -164,7 +166,7 @@ Refunds also follow `payments.allow_default_account`, `payments.default_account_
 
 ### Not read yet
 
-These options belong to features that are not built: shipment triggers, retainers, fees, cancellations, polling and webhooks. They have
+These options belong to features that are not built: shipment triggers, retainers, fees, credit notes for a refused void, polling and webhooks. They have
 defaults in `config/aZoho.php` and no effect today.
 
 | Key | Default |
@@ -175,8 +177,6 @@ defaults in `config/aZoho.php` and no effect today.
 | `deposit.line_name` | `[]` |
 | `deposit.retainer_on_order` | `false` |
 | `fees.mode` | `none` |
-| `cancel.draft` | `void` |
-| `cancel.unpaid` | `void` |
 | `cancel.fallback_credit_note` | `false` |
 | `poll.interval_minutes` | `15` |
 | `poll.overlap_seconds` | `300` |

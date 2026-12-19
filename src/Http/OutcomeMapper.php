@@ -65,8 +65,16 @@ final class OutcomeMapper
         PolicyException::CREDIT_DRAFT,
         PolicyException::CREDIT_CHANGED,
         PolicyException::CREDIT_REFUSED,
+        PolicyException::CANCEL_WITH_PAYMENTS,
+        PolicyException::CANCEL_MANUAL,
+        PolicyException::CANCEL_CHANGED,
+        PolicyException::CANCEL_STATUS,
+        PolicyException::CANCEL_UNCONFIRMED,
+        PolicyException::CANCEL_REFUSED,
+        PolicyException::ORDER_REINSTATED,
         ConfigurationException::FX_RATE,
         ConfigurationException::REFUND_MODE,
+        ConfigurationException::CANCEL_MODE,
         ConflictException::AMBIGUOUS,
     ];
 

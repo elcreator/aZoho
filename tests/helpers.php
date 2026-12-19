@@ -546,11 +546,11 @@ function azohoOrderEvent(string $type = 'OrderUpdated', string $orderId = '813',
 }
 
 /** What an event does to the invoices of a connection, over {@see azohoInvoices()}. */
-function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
+function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($services, $shop, $package, $events);
+    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents] = azohoInvoices($services, $shop, $package, $events);
 
     $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
     $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
@@ -559,10 +559,11 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
         new \Elcreator\aZoho\Refunds\CreditNoteBuilder(azohoOrderTaxes($services, $resolvers['mappings'], $config), $resolvers['mappings'], $config),
         new \Elcreator\aZoho\Refunds\CreditNoteDocuments(new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']),
-        $services['clients'], $references, $operations, $config);
+        $services['clients'], $references, $operations, $config, $onSettled);
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
-        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds);
+        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
+        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $config));
 }
 
 /** An item in the fake's books for the line of partial credit notes. */

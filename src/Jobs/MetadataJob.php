@@ -1,0 +1,66 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Jobs;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Jobs\ExecutionContext;
+use Elcreator\aFina\Jobs\JobHandlerInterface;
+use Elcreator\aFina\Jobs\JobId;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFina\Jobs\JobStatus;
+use Elcreator\aFina\Jobs\JobTable;
+use Elcreator\aFina\Jobs\PrincipalReference;
+use Elcreator\aFina\Jobs\TaskQueue;
+use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\RateLimitException;
+use Elcreator\aZoho\Exceptions\TransientException;
+use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Organization\OrganizationService;
+use Illuminate\Support\Facades\DB;
+
+/** The `azoho.metadata` job: refreshes the organization and its snapshot of one connection (§24.1). */
+final class MetadataJob implements JobHandlerInterface
+{
+    public const TYPE = 'azoho.metadata';
+
+    public function __construct(private readonly OrganizationService $organizations, private readonly ZohoClientFactory $clients)
+    {
+    }
+
+    /** One unfinished refresh per connection, whoever asks. */
+    public static function request(Connection $connection): JobRequest
+    {
+        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id()], new ExecutionContext('azoho', $connection->id(), $connection->environment()),
+            $connection->id(), principal: PrincipalReference::system('azoho'));
+    }
+
+    /** The last refresh asked for, null when there is none. The queue finds a job by its id only, so the id is read from its table. */
+    public static function last(TaskQueue $jobs, string $connectionId): ?JobStatus
+    {
+        $id = DB::table(JobTable::TABLE)->where('job_type', self::TYPE)->where('deduplication_key', $connectionId)
+            ->orderByDesc('created_at')->orderByDesc('updated_at')->value('id');
+
+        return $id === null ? null : $jobs->status(new JobId((string) $id));
+    }
+
+    public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
+    {
+        try {
+            $snapshot = $this->organizations->refreshMetadata((string) ($request->payload['connection_id'] ?? ''))->config()['org_snapshot'] ?? [];
+
+            return JobOutcome::succeeded(['fetched_at' => $snapshot['fetched_at'] ?? null, 'unavailable' => array_keys($snapshot['unavailable'] ?? [])]);
+        } catch (RateLimitException|TransientException|InDoubtException $e) {
+            return JobOutcome::retry($e->deliveryReason(), $e->retryAt === null ? null : max(1, $e->retryAt->getTimestamp() - $this->clients->clock()->now()->getTimestamp()));
+        } catch (ConnectionException) {
+            return JobOutcome::retry('The connection changed meanwhile.');
+        } catch (AZohoException $e) {
+            return JobOutcome::permanent($e->deliveryReason(), $e->messageKey());
+        }
+    }
+}

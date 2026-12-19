@@ -86,8 +86,9 @@ final class InvoiceDocuments
      * Stores the state Zoho reported and compares its total with the order's (§14.3 step 6).
      *
      * @param array{zoho_id: string, number: string, status: string, total: string, balance: string, exchange_rate?: ?string} $invoice
+     * @param bool $first only when nothing is stored of the invoice yet
      */
-    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $invoice, string $orderTotal, string $tolerance): object
+    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $invoice, string $orderTotal, string $tolerance, bool $first = false): object
     {
         $now = Carbon::instance($this->clock->now());
         $drift = Decimal::sub($invoice['total'], $orderTotal);
@@ -111,7 +112,7 @@ final class InvoiceDocuments
             'updated_at' => $now,
         ] + (isset($invoice['exchange_rate']) ? ['exchange_rate' => $invoice['exchange_rate']] : []);
 
-        if (DB::table(self::TABLE)->where($identity)->update($values) === 0) {
+        if ($first || DB::table(self::TABLE)->where($identity)->update($values) === 0) {
             DB::table(self::TABLE)->insertOrIgnore($identity + $values + ['created_at' => $now]);
         }
 

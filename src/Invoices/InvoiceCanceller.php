@@ -66,7 +66,14 @@ final class InvoiceCanceller
         // Makes sure of the stored invoice.
         $this->invoices->describe($order, $connection);
         $row = $this->documents->find($connection, $reference->externalId);
+        // Asked before the invoice is read: a run that starts to send the draft later sees the cancelled order.
+        $finalizing = $this->invoices->finalizing($order, $connection);
         $invoice = $this->invoices->raw($connection, $reference->externalId);
+
+        if ($finalizing && ($invoice['status'] ?? null) === InvoiceDocuments::DRAFT) {
+            throw new TransientException(TransientException::UNKNOWN, "Zoho invoice {$row->zoho_number} of the cancelled order {$order->localId} is being sent; try again later.",
+                context: ['order' => $order->localId, 'invoice_id' => $reference->externalId]);
+        }
 
         if ($invoice === null) {
             $this->documents->status($row, InvoiceDocuments::DELETED);

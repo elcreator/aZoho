@@ -398,9 +398,9 @@ it('A4: finds the invoice of a lost answer after the order got another customer 
 });
 
 it('does not finalize a draft of an order cancelled while it was being created', function () {
-    $exported = $this->shop->orders['813'];
-    ($this->change)(['status' => 9]);
-    $receipt = ($this->exporter)()->export($exported, $this->connection, InvoiceTrigger::ON_PAYMENT);
+    // The first read is right before the create, the second right after it.
+    $this->shop->onRead = fn ($shop) => $shop->reads !== 2 ?: ($this->change)(['status' => 9]);
+    $receipt = ($this->exporter)()->export($this->shop->orders['813'], $this->connection, InvoiceTrigger::ON_PAYMENT);
 
     expect($receipt['status'])->toBe('draft')
         ->and(($this->events)())->toHaveCount(1);

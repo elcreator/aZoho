@@ -36,15 +36,28 @@ final class Reviews
     {
     }
 
-    /** @param array<string, scalar|null|list<string>> $details */
+    /**
+     * A question about something else than before is a new one, so an answer given on a page opened earlier is refused.
+     *
+     * @param array<string, scalar|null|list<string>> $details
+     */
     public function raise(Connection $connection, string $code, string $subject, array $details): void
     {
         $key = ['connection_id' => $connection->id(), 'code' => $code, 'subject_key' => $subject, 'open_marker' => 1];
-        $values = ['details' => json_encode($details, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'updated_at' => $this->now()];
+        $open = DB::table(self::TABLE)->where($key)->first();
 
-        if (DB::table(self::TABLE)->insertOrIgnore($key + $values + ['environment' => $connection->environment(), 'status' => self::OPEN, 'created_at' => $this->now()]) === 0) {
-            DB::table(self::TABLE)->where($key)->update($values);
+        if ($open !== null && json_decode((string) $open->details, true) === json_decode(json_encode($details, JSON_THROW_ON_ERROR), true)) {
+            DB::table(self::TABLE)->where('id', $open->id)->update(['updated_at' => $this->now()]);
+
+            return;
         }
+
+        if ($open !== null) {
+            $this->close((int) $open->id, self::RESOLVED, self::ITSELF, 'What was asked about changed.');
+        }
+
+        DB::table(self::TABLE)->insertOrIgnore($key + ['details' => json_encode($details, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'environment' => $connection->environment(),
+            'status' => self::OPEN, 'created_at' => $this->now(), 'updated_at' => $this->now()]);
     }
 
     public function find(int $id): ?object

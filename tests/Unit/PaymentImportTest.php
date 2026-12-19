@@ -295,6 +295,26 @@ it('asks again when the payment is not what the person saw', function () {
     expect(($this->captures)())->toBe([])->and(($this->open)())->toBe([[Reviews::PAYMENT_DECISION, 'method']]);
 });
 
+it('refuses an answer given on a page that shows the payment as it was', function (string $path, array $change) {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0], o: ['payment_mode' => 'cash']);
+    ($this->poll)();
+    $shown = $this->source->open(1)[0]->id;
+    ($this->poll)(seconds: 90000);
+    expect($this->source->open(1)[0]->id)->toBe($shown);
+
+    ($this->edit)('customerpayments', $payment, $change);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(fn () => $this->source->resolveWith($shown, $path, 'manager:1', ''))->toThrow(ReviewException::class)
+        ->and(($this->row)()->status)->toBe('held')->and($this->source->openCount())->toBe(1)
+        ->and($this->source->open(1)[0]->id)->not->toBe($shown);
+})->with([
+    'another day, called real' => [ZohoReviewSource::REAL, ['date' => '2026-12-09']],
+    'another day, called a duplicate' => [ZohoReviewSource::DUPLICATE, ['date' => '2026-12-09']],
+]);
+
 it('cannot record what does not fit the order, whatever a person says', function (Closure $break, string $why) {
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 123.0]);

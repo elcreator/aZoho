@@ -523,7 +523,8 @@ final class FakeBooksApi
 
         if ($id === null) {
             return match ($method) {
-                'GET' => $this->page($this->filter($org['customerpayments'], $query, ['customer_id' => 'exact', 'reference_number' => 'exact']), $query, 'customerpayments', 'Customer Payments'),
+                'GET' => $this->page(array_map(fn (array $row) => $this->fake->listDescriptions ? $row : array_diff_key($row, ['description' => true]),
+                    $this->filter($org['customerpayments'], $query, ['customer_id' => 'exact', 'reference_number' => 'exact'])), $query, 'customerpayments', 'Customer Payments'),
                 'POST' => $this->createPayment($body),
                 default => self::invalidUrl(),
             };

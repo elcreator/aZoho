@@ -16,6 +16,15 @@ final class PolicyException extends AZohoException
     /** The invoice of a payment is void or deleted in Zoho. */
     public const PAYMENT_ON_VOID = 'azoho.policy.payment_on_void';
 
+    /**
+     * Zoho has the invoice under another customer than the order, or does not tell whose it is. Nothing is sent or paid
+     * on it: the context has the `reason`, the `invoice_id` and the Zoho contacts `customer_id` and `expected`.
+     */
+    public const INVOICE_CUSTOMER = 'azoho.policy.invoice_customer';
+
+    /** Zoho has the payment of a lost answer, but for another customer, amount or day or applied to the invoices in another way than it was sent. */
+    public const PAYMENT_ALLOCATION = 'azoho.policy.payment_allocation';
+
     /** The invoices of a payment are paid already, or the excess may not be recorded (`payments.on_overpayment=park`). */
     public const OVERPAYMENT = 'azoho.policy.overpayment';
 

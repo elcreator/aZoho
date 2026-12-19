@@ -31,6 +31,11 @@ the new column `azoho_documents.exported_total`.
 
 ### Added
 
+- **Orders, Sync log and Tasks on the Zoho tab.** Orders lists the exported invoices with their status in Zoho and what each order needs:
+  an invoice that differs from its order or was deleted in Zoho, and deliveries that wait or failed, with the reason and a link to
+  where it is solved. **Export now** queues an export; **Try the void again** runs the waiting cancellation of an order with all its
+  checks (`POST orders/{type}/{order}/void`). The log shows what aZoho wrote to Zoho without personal data, and Tasks the jobs that wait
+  or failed. Opening them never calls Zoho. See [The Zoho tab](docs/manager.md#orders).
 - **Status of exported invoices.** aZoho reads back when an invoice was sent, paid, voided, edited or deleted in Zoho and
   keeps its status, number, total and balance. aFina's documents follow a void and a sent draft once. A paid invoice never
   becomes a payment of the order, and a void or deleted one is never created again. Invoices aZoho did not export are ignored. Runs as the job `azoho.sync`, every

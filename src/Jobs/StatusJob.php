@@ -12,7 +12,6 @@ use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\JobStatus;
-use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Elcreator\aFina\Jobs\TaskQueue;
@@ -23,7 +22,6 @@ use Elcreator\aZoho\Exceptions\RateLimitException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Sync\StatusPoller;
-use Illuminate\Support\Facades\DB;
 
 /** The `azoho.sync` job: one status check of the exported invoices of a connection (§19.1, §24.1). */
 final class StatusJob implements JobHandlerInterface
@@ -52,7 +50,7 @@ final class StatusJob implements JobHandlerInterface
     /** Whether the last check failed for good less than some hours ago. */
     public static function resting(string $connectionId): bool
     {
-        $last = DB::table(JobTable::TABLE)->where('job_type', self::TYPE)->where('deduplication_key', $connectionId)->orderByDesc('created_at')->orderByDesc('updated_at')->first(['status', 'updated_at']);
+        $last = MetadataJob::lastRow(self::TYPE, $connectionId);
 
         return $last?->status === JobStatus::DEAD && Carbon::parse($last->updated_at)->gt(Carbon::now()->subSeconds(self::REST_SECONDS));
     }

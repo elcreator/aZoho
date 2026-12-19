@@ -34,7 +34,7 @@ payments a provider imports.
 `azoho:invoice:export` works for any other order, whatever its trigger.
 
 Scripts can queue the same export with `POST orders/scommerce.order/{order}/push` of the aZoho module
-(`azoho_manage`, `Accept: application/json`), which answers `{"ok": true, "job": "..."}`. It uses the keys of an event, so
+(`azoho_manage`, `Accept: application/json`), as **Export now** on the [Zoho tab](manager.md#orders) does, which answers `{"ok": true, "job": "..."}`. It uses the keys of an event, so
 the order never gets a second invoice; payments and other deliveries that wait for the order run again afterwards.
 
 ## What the invoice holds
@@ -115,7 +115,7 @@ or 10 minutes after the void was last sent.
 
 Only the change that cancelled the order counts. Orders that were cancelled before are not looked for, and editing
 such an order voids nothing. To void the invoice of one on purpose, do it in Zoho. Redelivering its old cancellation
-event in aFina acts on it as well. Deleted and failed orders void nothing, also when the order was cancelled first and
+event in aFina acts on it as well. **Try the void again** on the [Zoho tab](manager.md#orders) runs a waiting cancellation now. Deleted and failed orders void nothing, also when the order was cancelled first and
 deleted before the cancellation was handled.
 
 The delivery is parked with a reason when a person has to decide. It looks again when the order changes and by itself

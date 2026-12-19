@@ -9,7 +9,6 @@ use Elcreator\aFina\Jobs\JobStatus;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Manager\PackageTabs;
 use Elcreator\aFina\Manager\Ui;
-use Elcreator\aZoho\aZohoServiceProvider;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Elcreator\aZoho\Jobs\MetadataJob;
@@ -26,16 +25,46 @@ use Illuminate\Container\Container;
 
 /**
  * The Zoho tab of aFina's manager module (§26): per connection, whether it is ready to export and the
- * organization it uses. Shows only what is stored; nothing here calls Zoho. aFina prints the
- * HTML as it is, so every value goes through `e()`.
+ * organization it uses; and the orders, the sync log and the tasks. Shows only what is stored; nothing here calls Zoho.
  */
 final class ZohoTab
 {
+    use RendersHtml;
+
     public const KEY = 'zoho';
     public const LABEL = 'aZoho::global.tab_zoho';
-    public const FILTERS = ['connection'];
+    public const FILTERS = ['connection', 'view', 'q', 'status', 'page'];
+
+    public const ORDERS = 'orders';
+    public const LOG = 'log';
+    public const TASKS = 'tasks';
 
     private const DELETED_SHOWN = 10;
+
+    /** On top of aFina's styles. On a narrow page the hidden column names stay for screen readers; `/ ""` keeps the labels from being read twice. */
+    private const STYLE = <<<'CSS'
+        .azoho .af-btn, .azoho-nowrap { white-space: nowrap; }
+        .azoho-picker { display: flex; flex-wrap: wrap; gap: .4rem .9rem; align-items: center; }
+        .azoho-chosen { padding: .15rem .65rem; border: 2px solid var(--af-accent); border-radius: 4px; }
+        .azoho .azoho-needs > td { background: var(--af-warn-soft); }
+        .azoho .azoho-needs > td:first-child { box-shadow: inset 4px 0 0 var(--af-warn); font-weight: 600; }
+        .azoho .azoho-needs > td:first-child .af-small { font-weight: 400; }
+        .azoho-needs .af-badge { border: 1px solid currentColor; }
+        @media (max-width: 800px) {
+            .azoho .af-table, .azoho .af-table tbody, .azoho .af-table tr, .azoho .af-table td, .azoho .af-table tbody th { display: block; box-sizing: border-box; }
+            .azoho-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+            .azoho .af-wrap { position: relative; }
+            .azoho .af-table { border-bottom: 0; }
+            .azoho .af-table tr { border-bottom: 1px solid var(--af-border); padding: .35rem 0; }
+            .azoho .af-table td, .azoho .af-table tbody th { border: 0; padding: .25rem .7rem; white-space: normal; overflow-wrap: anywhere; }
+            .azoho .af-table td:empty { display: none; }
+            .azoho-list td[data-label]::before { content: attr(data-label); content: attr(data-label) / ""; display: block; font-size: .78rem; font-weight: 400; color: var(--af-muted); }
+            .azoho .azoho-needs { box-shadow: inset 4px 0 0 var(--af-warn); background: var(--af-warn-soft); }
+            .azoho .azoho-needs > td, .azoho .azoho-needs > td:first-child { background: none; box-shadow: none; }
+            .azoho code, .azoho .af-badge { white-space: normal; overflow-wrap: anywhere; }
+            .azoho .af-pager { flex-wrap: wrap; }
+        }
+        CSS;
 
     public function __construct(
         private readonly ZohoConnections $connections,
@@ -43,6 +72,9 @@ final class ZohoTab
         private readonly ManagerAccess $access,
         private readonly TaskQueue $jobs,
         private readonly StatusPoller $poller,
+        private readonly OrdersPanel $orders,
+        private readonly LogPanel $log,
+        private readonly TasksPanel $tasks,
     ) {
     }
 
@@ -58,16 +90,37 @@ final class ZohoTab
     /** @param array<string, string> $filters */
     public function render(array $filters, Ui $ui): string
     {
+        return '<style>' . self::STYLE . '</style><div class="azoho">' . $this->parts($filters, $ui) . '</div>';
+    }
+
+    /** @param array<string, string> $filters */
+    private function parts(array $filters, Ui $ui): string
+    {
         $all = $this->connections->all();
         $wanted = (string) ($filters['connection'] ?? '');
         $shown = $wanted === '' ? $all : array_values(array_filter($all, static fn (Connection $c) => $c->id() === $wanted));
         $manage = $this->access->allows($this->access->currentUserId(), Permissions::MANAGE);
-        $html = $this->filter($all, $wanted, $ui);
+        $view = self::view($filters);
+        $html = self::nav($view, $ui);
 
         if ($shown === []) {
             return $html . '<p class="af-muted">' . self::t('module_no_connections') . ' <a href="' . self::e($ui->url(['tab' => 'connections'])) . '">'
                 . self::t('module_open_afina') . '</a></p>';
         }
+
+        if ($view !== '') {
+            try {
+                return $html . match ($view) {
+                    self::ORDERS => $this->orders->render($all, $filters, $manage, $ui),
+                    self::LOG => $this->log->render($all, $filters, $ui),
+                    self::TASKS => $this->tasks->render($all, $filters, $manage, $ui),
+                };
+            } catch (\Throwable $e) {
+                return $html . '<p class="af-alert af-error">' . self::t('list_unreadable', ['error' => (new \ReflectionClass($e))->getShortName()]) . '</p>';
+            }
+        }
+
+        $html .= self::picker($all, $wanted, true, $ui);
 
         foreach ($shown as $connection) {
             try {
@@ -82,20 +135,28 @@ final class ZohoTab
         return $html;
     }
 
-    /** @param list<Connection> $all */
-    private function filter(array $all, string $wanted, Ui $ui): string
+    /**
+     * The part of the tab to show, '' for the connections. A link with an order id alone leads to the orders.
+     *
+     * @param array<string, string> $filters
+     */
+    private static function view(array $filters): string
     {
-        if (count($all) < 2) {
-            return '';
+        $view = (string) ($filters['view'] ?? '');
+
+        return in_array($view, [self::ORDERS, self::LOG, self::TASKS], true) ? $view : (($filters['q'] ?? '') !== '' ? self::ORDERS : '');
+    }
+
+    private static function nav(string $view, Ui $ui): string
+    {
+        $links = [];
+
+        foreach (['' => 'view_connections', self::ORDERS => 'view_orders', self::LOG => 'view_log', self::TASKS => 'view_tasks'] as $key => $label) {
+            $links[] = '<a class="af-tab" href="' . self::e($ui->url(['view' => $key === '' ? null : $key, 'q' => null, 'status' => null, 'page' => null])) . '"'
+                . ($view === $key ? ' aria-current="page"' : '') . '>' . self::t($label) . '</a>';
         }
 
-        $link = static fn (?string $id, string $html) => '<a href="' . self::e($ui->url(['connection' => $id])) . '"'
-            . ($wanted === (string) $id ? ' aria-current="true"' : '') . '>' . $html . '</a>';
-
-        return '<p>' . implode(' · ', [
-            $link(null, self::t('tab_all_connections')),
-            ...array_map(static fn (Connection $c) => $link($c->id(), self::e(self::name($c))), $all),
-        ]) . '</p>';
+        return '<nav class="af-tabs">' . implode('', $links) . '</nav>';
     }
 
     private function connection(Connection $connection, bool $manage, Ui $ui): string
@@ -106,12 +167,12 @@ final class ZohoTab
             . self::badge(self::e($connection->environment())) . ' '
             . self::badge(self::e($connection->status()), $connection->status() === 'active' ? 'is-ok' : 'is-warn') . ' '
             . self::badge(self::t('module_col_export') . ': ' . self::t($exporting ? 'module_export_on' : 'module_export_off'), $exporting ? 'is-ok' : '') . '</p>'
-            . $this->readiness($connection, $this->readiness->check($connection), $exporting, $ui)
+            . $this->readiness($connection, $this->readiness->check($connection), $exporting, $manage, $ui)
             . $this->invoices($connection, $exporting, $ui)
             . $this->organization($connection, $manage, $ui) . '</section>';
     }
 
-    private function readiness(Connection $connection, Readiness $readiness, bool $exporting, Ui $ui): string
+    private function readiness(Connection $connection, Readiness $readiness, bool $exporting, bool $manage, Ui $ui): string
     {
         $missing = array_map(static fn (ReadinessItem $item) => $item->key, $readiness->missing());
         // Nothing refreshes the snapshot by itself and no export waits for a fresh one: no alarm on a running export.
@@ -121,7 +182,7 @@ final class ZohoTab
             $fine => 'readiness_stale_on',
             default => $exporting ? 'readiness_not_ready_on' : 'readiness_not_ready_off',
         };
-        $rows = '';
+        $rows = [];
 
         foreach ($readiness->items as $item) {
             $class = match ($item->state) {
@@ -129,24 +190,25 @@ final class ZohoTab
                 ReadinessItem::MISSING => 'is-bad',
                 default => '',
             };
-            $rows .= '<tr><th scope="row">' . self::t('readiness_' . $item->key) . '</th><td>' . self::badge(self::t('readiness_state_' . $item->state), $class)
-                . '</td><td>' . self::e($item->detail) . $this->fix($connection, $item, $ui) . '</td></tr>';
+            $rows[] = [self::t('readiness_' . $item->key), self::badge(self::t('readiness_state_' . $item->state), $class),
+                self::e($item->detail) . $this->fix($connection, $item, $manage, $ui)];
         }
 
-        return '<h3>' . self::t('readiness_title') . '</h3><div class="af-alert ' . ($fine ? 'af-ok' : 'af-warn') . '">' . self::t($summary) . '</div>'
-            . '<div class="af-wrap"><table class="af-table"><tbody>' . $rows . '</tbody></table></div>';
+        return '<h3>' . self::t('readiness_title') . '</h3><div class="af-alert ' . ($fine ? 'af-ok' : 'af-warn') . '">' . self::t($summary) . '</div>' . self::facts($rows);
     }
 
-    private function fix(Connection $connection, ReadinessItem $item, Ui $ui): string
+    private function fix(Connection $connection, ReadinessItem $item, bool $manage, Ui $ui): string
     {
-        $href = match ($item->fix) {
+        // The refresh has no button before aZoho may call the connection: that comes first.
+        $fix = $item->fix === ReadinessItem::FIX_REFRESH && !TabActionsController::refreshable($connection) ? ReadinessItem::FIX_CONNECTION : $item->fix;
+        $href = match ($fix) {
             ReadinessItem::FIX_CONNECTION => $ui->url(['tab' => 'connections', 'edit' => $connection->id()]),
             ReadinessItem::FIX_MAPPINGS => $ui->url(['tab' => 'mappings', 'connection' => $connection->id()]),
-            ReadinessItem::FIX_REFRESH => '#organization-' . $connection->id(),
+            ReadinessItem::FIX_REFRESH => $manage ? '#organization-' . $connection->id() : null,
             default => null,
         };
 
-        return $href === null ? '' : ' <a href="' . self::e($href) . '">' . self::t('readiness_fix_' . $item->fix) . '</a>';
+        return $href === null ? '' : ' <a href="' . self::e($href) . '">' . self::t('readiness_fix_' . $fix) . '</a>';
     }
 
     /** When the exported invoices were last checked in Zoho, what keeps the check from running, and the invoices deleted there. */
@@ -166,7 +228,7 @@ final class ZohoTab
             . ($wanted || $checked === null ? '' : ' ' . self::t('poll_off')) . '</p>'
             . match ($job?->state) {
                 JobStatus::RETRY => $alert('af-warn', self::t('poll_retry', ['error' => (string) $job->lastError])),
-                JobStatus::DEAD => $alert('af-error', self::t('poll_failed', ['error' => $job->remedy !== null ? Lang::get($job->remedy) : (string) $job->lastError])),
+                JobStatus::DEAD => $alert('af-error', self::t('poll_failed', ['error' => $job->remedy !== null ? self::stopped($job->remedy) : (string) $job->lastError])),
                 default => '',
             };
 
@@ -201,15 +263,9 @@ final class ZohoTab
             'organization_fetched' => $fetched !== '' ? $fetched : Lang::get('readiness_snapshot_none'),
             'organization_unavailable' => implode(', ', array_keys(is_array($snapshot['unavailable'] ?? null) ? $snapshot['unavailable'] : [])),
         ], static fn (string $value) => $value !== '');
-        $html .= '<div class="af-wrap"><table class="af-table"><tbody>';
-
-        foreach ($rows as $label => $value) {
-            $html .= '<tr><th scope="row">' . self::t($label) . '</th><td>' . self::e($value) . '</td></tr>';
-        }
-
         $url = ZohoLinks::organization($connection);
 
-        return $html . '</tbody></table></div>'
+        return $html . self::facts(array_map(static fn (string $label, string $value) => [self::t($label), self::e($value)], array_keys($rows), $rows))
             . ($url === null ? '' : '<p><a href="' . self::e($url) . '" target="_blank" rel="noopener noreferrer">' . self::t('link_organization') . '</a></p>')
             . $this->refresh($connection, $manage, $ui);
     }
@@ -227,7 +283,7 @@ final class ZohoTab
             $job === null => '',
             $job->state === JobStatus::RETRY => $alert('af-warn', 'organization_refresh_retry', (string) $job->lastError),
             !$job->isFinished() => $alert('af-ok', 'organization_refresh_queued'),
-            $job->state === JobStatus::DEAD => $alert('af-error', 'organization_refresh_failed', $job->remedy !== null ? Lang::get($job->remedy) : (string) $job->lastError),
+            $job->state === JobStatus::DEAD => $alert('af-error', 'organization_refresh_failed', $job->remedy !== null ? self::stopped($job->remedy) : (string) $job->lastError),
             default => '',
         };
 
@@ -235,39 +291,7 @@ final class ZohoTab
             return $html;
         }
 
-        // aZoho's module is mounted next to aFina's, whose address the page was opened with.
-        $action = substr($ui->moduleUrl, 0, (int) strrpos($ui->moduleUrl, '/') + 1) . md5(aZohoServiceProvider::NAME) . '/connections/' . $connection->id() . '/metadata/enqueue';
-
-        return $html . '<form class="af-form" method="post" action="' . self::e($action) . '"><input type="hidden" name="_token" value="' . self::e($ui->csrf) . '">'
-            . '<button type="submit" class="af-btn">' . self::t('organization_refresh') . '</button> <span class="af-muted">' . self::t('organization_refresh_help') . '</span></form>';
-    }
-
-    private static function name(Connection $connection): string
-    {
-        $label = self::text($connection->config()['label'] ?? null);
-
-        return $label === '' || $label === $connection->accountKey() ? $connection->accountKey() : $label . ' (' . $connection->accountKey() . ')';
-    }
-
-    /** @param string $html escaped */
-    private static function badge(string $html, string $class = ''): string
-    {
-        return '<span class="af-badge' . ($class === '' ? '' : ' ' . $class) . '">' . $html . '</span>';
-    }
-
-    private static function text(mixed $value): string
-    {
-        return is_scalar($value) ? trim((string) $value) : '';
-    }
-
-    /** @param array<string, scalar> $replace */
-    private static function t(string $key, array $replace = []): string
-    {
-        return self::e(Lang::get($key, $replace));
-    }
-
-    private static function e(string $text): string
-    {
-        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        return $html . self::post('connections/' . $connection->id() . '/metadata/enqueue', '', 'organization_refresh', $ui)
+            . '<p class="af-muted">' . self::t('organization_refresh_help') . '</p>';
     }
 }

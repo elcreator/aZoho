@@ -1,0 +1,269 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Manager;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\DeliveryRecord;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Manager\Ui;
+use Elcreator\aZoho\Delivery\OrdersSubscriber;
+use Elcreator\aZoho\Delivery\WaitingDeliveries;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Jobs\PushJob;
+use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\Lang;
+use Elcreator\aZoho\Support\ZohoLinks;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The Orders part of the Zoho tab: the invoices aZoho exported, as last stored, and what keeps an order from being
+ * settled. A list belongs to one connection, so that the indexes of `azoho_documents` carry it; an order is looked up in all.
+ */
+final class OrdersPanel
+{
+    use RendersHtml;
+
+    private const PAGE = 20;
+
+    /** The filter value for invoices that differ from their order. */
+    private const DIFFERS = 'differs';
+
+    private const STATUSES = [InvoiceDocuments::DRAFT, 'sent', 'viewed', 'unpaid', 'overdue', 'partially_paid', 'paid', InvoiceDocuments::VOID, InvoiceDocuments::DELETED];
+
+    private const DEFAULT_TYPE = 'scommerce.order';
+
+    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders)
+    {
+    }
+
+    /**
+     * @param non-empty-list<Connection> $all
+     * @param array<string, string> $filters
+     */
+    public function render(array $all, array $filters, bool $manage, Ui $ui): string
+    {
+        $q = (string) ($filters['q'] ?? '');
+        $status = preg_match('/^[a-z_]{1,32}$/D', (string) ($filters['status'] ?? '')) === 1 ? $filters['status'] : '';
+        $wanted = (string) ($filters['connection'] ?? '');
+        $shown = match (true) {
+            $wanted !== '' => array_values(array_filter($all, static fn (Connection $c) => $c->id() === $wanted)),
+            $q !== '' => $all,
+            default => [self::first($all)],
+        };
+        $page = self::page($filters);
+        $choices = [self::DIFFERS => Lang::get('orders_differs')];
+
+        foreach (self::STATUSES as $value) {
+            $choices[$value] = self::status($value);
+        }
+
+        $html = '<p class="af-muted">' . self::t('orders_help') . '</p>'
+            . self::picker($all, $wanted !== '' || $q !== '' ? $wanted : self::first($all)->id(), $q !== '', $ui)
+            . self::filters(ZohoTab::ORDERS, $wanted, $q, $status, $choices, $ui);
+
+        if ($q === '' && $page === 1) {
+            $html .= $this->waiting($shown[0], $ui);
+        }
+
+        $type = self::DEFAULT_TYPE;
+        $rows = $this->rows($shown, $type, $q, $status, $page);
+        $known = null;
+
+        // Only now is the shop asked: for an order of another source, or one without an invoice.
+        if ($q !== '' && $rows === [] && $page === 1 && ($known = $this->type($q)) !== null && $known !== $type) {
+            $rows = $this->rows($shown, $type = $known, $q, $status, $page);
+        }
+
+        if ($rows === []) {
+            return $html . ($q === '' || $page > 1 || $status !== '' ? '<p class="af-muted">' . self::t('list_empty') . '</p>' : $this->none($shown, $known, $type, $q, $manage, $ui));
+        }
+
+        $more = count($rows) > self::PAGE;
+        $rows = array_slice($rows, 0, self::PAGE);
+        $complete = true;
+        $cells = [];
+
+        foreach ($shown as $connection) {
+            $mine = array_filter($rows, static fn (object $row) => $row->connection_id === $connection->id());
+
+            if ($mine === []) {
+                continue;
+            }
+
+            $orders = array_values(array_unique(array_map(self::order(...), $mine), SORT_REGULAR));
+            $waiting = $this->waiting->of($connection, $orders);
+            $queued = array_map(static fn (array $order) => WaitingDeliveries::key(...$order), PushJob::unfinished($connection, $orders));
+            $complete = $complete && $waiting['complete'];
+
+            foreach ($mine as $at => $row) {
+                $key = WaitingDeliveries::key(...self::order($row));
+                $cells[$at] = $this->row($connection, $row, $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1, $manage, $ui);
+            }
+        }
+
+        ksort($cells);
+
+        return $html . self::table(['list_order', 'orders_invoice', 'orders_total', 'orders_attention', ''], array_values($cells))
+            . ($complete ? '' : '<p class="af-muted">' . self::t('orders_more_waiting', ['n' => WaitingDeliveries::PAYMENTS_READ]) . '</p>')
+            . self::pager($page, $more, $ui);
+    }
+
+    /**
+     * @param list<Connection> $connections
+     * @return list<object> one more than a page when there are more
+     */
+    private function rows(array $connections, string $type, string $q, string $status, int $page): array
+    {
+        $query = DB::table(InvoiceDocuments::TABLE)->whereIn('connection_id', array_map(static fn (Connection $c) => $c->id(), $connections))->where('doc_type', InvoiceDocuments::TYPE);
+        $q === '' || $query->where('local_type', $type)->where('local_id', $q);
+
+        if ($status !== '') {
+            $status === self::DIFFERS ? $query->where('drift_flag', true) : $query->where('status', $status);
+        }
+
+        return $query->orderByDesc('id')->offset(($page - 1) * self::PAGE)->limit(self::PAGE + 1)
+            ->get(['id', 'connection_id', 'zoho_id', 'zoho_number', 'local_type', 'local_id', 'status', 'currency', 'total', 'balance', 'local_total', 'drift_flag', 'drift_note', 'last_seen_at'])->all();
+    }
+
+    /** What waits or failed over the connection: an order without an invoice has no row in the list. */
+    private function waiting(Connection $connection, Ui $ui): string
+    {
+        $links = [];
+
+        foreach ($this->waiting->counts($connection) as ['consumer' => $consumer, 'status' => $status, 'count' => $count]) {
+            $label = ($consumer === OrdersSubscriber::consumer($connection->id()) ? 'orders_count_orders_' : 'orders_count_payments_') . $status;
+            $links[] = '<a href="' . self::e($ui->url(['tab' => 'deliveries', 'consumer' => $consumer, 'status' => $status])) . '">' . self::t($label, ['n' => $count > WaitingDeliveries::COUNTED ? WaitingDeliveries::COUNTED . '+' : $count]) . '</a>';
+        }
+
+        return $links === [] ? '' : '<p class="af-alert af-warn">' . self::t('orders_count') . ' ' . implode(' · ', $links) . '</p>';
+    }
+
+    /**
+     * @param list<DeliveryRecord> $waiting
+     * @return array{0: list<string>, 1: bool} the cells, and whether the order needs somebody
+     */
+    private function row(Connection $connection, object $row, array $waiting, bool $queued, bool $named, bool $manage, Ui $ui): array
+    {
+        $url = ZohoLinks::invoice($connection, (string) $row->zoho_id);
+        $money = static fn (mixed $amount): string => Decimal::round(Decimal::of((string) $amount), InvoiceBuilder::precision($connection, (string) $row->currency)) . ' ' . $row->currency;
+        $open = !in_array($row->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true);
+        $number = (string) $row->zoho_number !== '' ? (string) $row->zoho_number : (string) $row->zoho_id;
+        $class = match ($row->status) {
+            'paid' => 'is-ok',
+            InvoiceDocuments::DELETED => 'is-bad',
+            'overdue' => 'is-warn',
+            default => '',
+        };
+        $attention = [];
+
+        if ($row->status === InvoiceDocuments::DELETED) {
+            $attention[] = self::t('orders_deleted');
+        }
+
+        if ((bool) $row->drift_flag) {
+            $attention[] = self::t(match ($row->drift_note) {
+                InvoiceDocuments::ORDER_CHANGED => 'orders_drift_changed',
+                InvoiceDocuments::EDITED => 'orders_drift_edited',
+                default => 'orders_drift',
+            }, ['invoice' => $money($row->total), 'order' => $row->local_total === null ? '?' : $money($row->local_total)])
+                . ($url === null ? '' : ' ' . self::link($url, 'orders_open', true));
+        }
+
+        $due = array_filter($waiting, WaitingDeliveries::isDue(...));
+        $needs = $attention !== [] || count($waiting) > count($due);
+        $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
+        $actions = '';
+        // The router refuses an action over any other connection.
+        $manage = $manage && ConnectionRouter::exports($connection);
+
+        if ($queued) {
+            $attention[] = self::badge(self::t('orders_queued'));
+        } elseif ($manage && $open) {
+            $actions .= self::push((string) $row->local_type, (string) $row->local_id, 'orders_push_again', $ui, true);
+        }
+
+        if ($manage && $open && $due === [] && array_filter($waiting, WaitingDeliveries::isCancellation(...)) !== []) {
+            $actions .= self::void((string) $row->local_type, (string) $row->local_id, $ui);
+        }
+
+        return [[self::e((string) $row->local_id) . ($named ? '<div class="af-small af-muted">' . self::e(self::name($connection)) . '</div>' : '')
+            . '<div class="af-small">' . self::link($ui->url(['tab' => 'deliveries', 'order' => $row->local_id]), 'orders_deliveries') . ' · '
+            . self::link($ui->url(['tab' => 'documents', 'order' => $row->local_id]), 'orders_documents') . ' · '
+            . self::link($ui->url(['view' => ZohoTab::LOG, 'connection' => $connection->id(), 'q' => $row->local_id, 'status' => null, 'page' => null]), 'view_log') . '</div>',
+            ($url === null ? self::e($number) : '<a href="' . self::e($url) . '" target="_blank" rel="noopener noreferrer">' . self::e($number) . '</a>')
+            . ' ' . self::badge(self::e(self::status((string) $row->status)), $class)
+            . ($row->last_seen_at === null ? '' : '<div class="af-small af-muted">' . self::t('orders_seen', ['time' => $ui->time($row->last_seen_at . ' UTC')]) . '</div>'),
+            '<span class="azoho-nowrap">' . self::e($money($row->total)) . '</span>' . ($row->balance === null ? '' : '<div class="af-small af-muted">' . self::t('orders_balance', ['amount' => $money($row->balance)]) . '</div>'),
+            implode('', array_map(static fn (string $html) => '<div>' . $html . '</div>', $attention)), $actions], $needs];
+    }
+
+    /**
+     * An order asked for that has no invoice aZoho knows of.
+     *
+     * @param list<Connection> $connections
+     */
+    private function none(array $connections, ?string $known, string $type, string $q, bool $manage, Ui $ui): string
+    {
+        $source = substr($type, 0, -strlen('.order'));
+        $waits = [];
+        $queued = false;
+
+        foreach ($connections as $connection) {
+            array_push($waits, ...($this->waiting->of($connection, [[$source, $q]])['orders'][WaitingDeliveries::key($source, $q)] ?? []));
+            $queued = $queued || PushJob::unfinished($connection, [[$source, $q]]) !== [];
+        }
+
+        return '<p>' . self::t($known === null ? 'orders_unknown' : 'orders_none', ['order' => $q]) . ' '
+            . self::link($ui->url(['tab' => 'deliveries', 'order' => $q]), 'orders_deliveries') . '</p>'
+            . implode('', array_map(static fn (DeliveryRecord $delivery) => '<p class="af-alert af-warn">' . self::waits($delivery, $q, $ui) . '</p>', $waits))
+            . ($queued ? '<p>' . self::badge(self::t('orders_queued')) . '</p>' : ($manage && $known !== null && array_filter($connections, ConnectionRouter::exports(...)) !== [] ? self::push($known, $q, 'orders_push', $ui) : ''));
+    }
+
+    /** `{source}.order` of an order of the shop; null when it has none or cannot say. */
+    private function type(string $order): ?string
+    {
+        try {
+            return $this->orders->get($order)->source . '.order';
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private static function waits(DeliveryRecord $delivery, string $order, Ui $ui): string
+    {
+        $dead = $delivery->status === DeliveryStatus::DEAD;
+
+        $text = match (true) {
+            WaitingDeliveries::isDue($delivery) => self::badge(self::t('orders_void_due')) . ' ' . self::t('orders_void_due_help'),
+            $dead => self::badge(self::t('orders_failed'), 'is-bad') . ' ' . self::problem(WaitingDeliveries::code($delivery), true) . ' ' . self::t('orders_stopped'),
+            default => self::badge(self::t('orders_waits'), 'is-warn') . ' ' . self::problem(WaitingDeliveries::code($delivery))
+                . (WaitingDeliveries::isCancellation($delivery) && $delivery->updatedAt !== null ? ' ' . self::t('orders_void_checked', ['time' => $ui->time($delivery->updatedAt->format(DATE_ATOM))]) : ''),
+        };
+
+        return $text . ' ' . self::link($ui->url(['tab' => 'deliveries', 'order' => $order, 'delivery' => $delivery->id]), 'orders_delivery');
+    }
+
+    private static function void(string $type, string $order, Ui $ui): string
+    {
+        $form = self::orderAction($type, $order, 'void', '<label>' . self::t('orders_reason') . '<input type="text" name="reason" required maxlength="500"></label>', 'orders_void', $ui);
+
+        return $form === '' ? '' : '<details class="af-act"><summary>' . self::t('orders_void') . '</summary><p class="af-small">' . self::t('orders_void_help') . '</p>' . $form . '</details>';
+    }
+
+    /** @return array{0: string, 1: string} source and local id */
+    private static function order(object $row): array
+    {
+        return [(string) preg_replace('/\.order$/D', '', (string) $row->local_type), (string) $row->local_id];
+    }
+
+    /** A status aZoho does not know is shown as Zoho names it. */
+    private static function status(string $status): string
+    {
+        return in_array($status, self::STATUSES, true) ? Lang::get('invoice_status_' . $status) : $status;
+    }
+}

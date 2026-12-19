@@ -13,9 +13,10 @@ use Elcreator\aFina\Jobs\JobHandlerInterface;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
-use Elcreator\aZoho\Routing\ConnectionRouter;
+use Illuminate\Support\Facades\DB;
 
 /** The `azoho.push` job: exports one order because a person asked, the way an event does, then wakes what waits for the order. */
 final class PushJob implements JobHandlerInterface
@@ -28,8 +29,27 @@ final class PushJob implements JobHandlerInterface
 
     public static function request(OrderSnapshot $order, Connection $connection): JobRequest
     {
-        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'source' => $order->source, 'order' => $order->localId],
-            new ExecutionContext('azoho', $connection->id(), $connection->environment()), hash('sha256', ConnectionRouter::orderType($order) . '-' . $order->localId),
+        return self::of($connection, $order->source, $order->localId);
+    }
+
+    /**
+     * Which of the orders have an export that is not finished.
+     *
+     * @param list<array{0: string, 1: string}> $orders source and local id
+     * @return list<array{0: string, 1: string}>
+     */
+    public static function unfinished(Connection $connection, array $orders): array
+    {
+        $keys = array_map(static fn (array $order) => (string) JobTable::activeKey(self::of($connection, ...$order)), $orders);
+        $active = $keys === [] ? [] : DB::table(JobTable::TABLE)->whereIn('active_key', $keys)->pluck('active_key')->all();
+
+        return array_values(array_intersect_key($orders, array_intersect($keys, $active)));
+    }
+
+    private static function of(Connection $connection, string $source, string $order): JobRequest
+    {
+        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'source' => $source, 'order' => $order],
+            new ExecutionContext('azoho', $connection->id(), $connection->environment()), hash('sha256', "{$source}.order-{$order}"),
             principal: PrincipalReference::system('azoho'));
     }
 

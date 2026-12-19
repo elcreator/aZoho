@@ -12,11 +12,16 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Manager\PackageTabs;
 use Elcreator\aFina\Manager\Ui;
 use Elcreator\aZoho\aZohoServiceProvider;
+use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Http\Controllers\ConnectionsController;
 use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\StatusJob;
+use Elcreator\aZoho\Manager\LogPanel;
+use Elcreator\aZoho\Manager\OrdersPanel;
+use Elcreator\aZoho\Manager\TasksPanel;
 use Elcreator\aZoho\Manager\ZohoTab;
+use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
@@ -53,11 +58,12 @@ beforeEach(function () {
     $this->registry = new JobHandlerRegistry();
     $this->registry->register(MetadataJob::TYPE, new MetadataJob($this->services['organizations'], $this->services['clients']));
     $this->jobs = new DatabaseTaskQueue($this->registry);
-    $this->poller = azohoPoller($this->services, azohoShop([azohoSimpleOrder()]));
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    $this->poller = azohoPoller($this->services, $this->shop);
     $this->registry->register(StatusJob::TYPE, new StatusJob($this->services['connections'], $this->poller, $this->services['clients']));
     $this->afina = '/manager/modules/' . md5('aFina');
-    $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $this->poller))
-        ->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
+    $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $this->poller,
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop)), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
     $this->urls = new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true);
     $this->post = fn (string $id, int $user = 7, string $accept = 'text/html') => (new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), $this->urls, $this->jobs))
         ->refreshMetadata(Request::create('/x', 'POST', [], [], [], ['HTTP_ACCEPT' => $accept]), $id);
@@ -88,8 +94,8 @@ it('raises no alarm on a running export for old reference data only', function (
     $on = ($this->html)(['connection' => $this->id]);
     $this->services['connections']->updateSettings(azohoConnections()->get($this->id), static fn (array $s) => ['export_enabled' => false] + $s);
 
-    expect($on)->toContain('Only the reference data from Zoho is old')->not->toContain('af-warn')->toContain('more than 24 hours ago')
-        ->and(($this->html)(['connection' => $this->id]))->toContain('af-warn')->toContain('can be switched on when the points to do');
+    expect($on)->toContain('Only the reference data from Zoho is old')->not->toContain('af-alert af-warn')->toContain('more than 24 hours ago')
+        ->and(($this->html)(['connection' => $this->id]))->toContain('af-alert af-warn')->toContain('can be switched on when the points to do');
 });
 
 it('shows the readiness also when the state of a refresh cannot be read', function () {
@@ -127,6 +133,21 @@ it('narrows to one connection, and says when there is none', function () {
     expect(substr_count(($this->html)(), '<section'))->toBe(3)
         ->and(substr_count(($this->html)(['connection' => $this->id]), '<section'))->toBe(1)
         ->and(($this->html)(['connection' => 'nothing']))->toContain('There is no Zoho connection yet.')->not->toContain('<section');
+});
+
+it('leads to the refresh only where its button is', function () {
+    $this->fake->freeze('2026-12-20T10:00:00Z');
+    $link = '>Refresh the reference data</a>';
+    $manager = ($this->html)(['connection' => $this->id]);
+    $viewer = ($this->html)(['connection' => $this->id], 8);
+    azohoConnections()->transitionStatus($this->id, 'paused');
+    $paused = ($this->html)(['connection' => $this->id]);
+    $row = explode('</tr>', explode('Zoho reference data', $paused)[1])[0];
+
+    expect($manager)->toContain('href="#organization-' . $this->id . '"' . $link)
+        ->and($viewer)->toContain('more than 24 hours ago')->not->toContain($link)
+        ->and($paused)->not->toContain($link)
+        ->and($row)->toContain('>Open the connection</a>');
 });
 
 it('offers the refresh to who may manage only', function () {
@@ -240,7 +261,7 @@ describe('the place of the tab', function () {
         $tab = $this->app->make(PackageTabs::class)->get('zoho');
         $html = ($tab->render)([], new Ui(null, $this->afina, 'x', 'zoho', []));
 
-        expect([$tab->permission, $tab->label, $tab->filters])->toBe([Permissions::VIEW, 'aZoho::global.tab_zoho', ['connection']])
+        expect([$tab->permission, $tab->label, $tab->filters])->toBe([Permissions::VIEW, 'aZoho::global.tab_zoho', ['connection', 'view', 'q', 'status', 'page']])
             ->and($html)->toContain('Ready to export')
             ->and($this->app->make(JobHandlerRegistry::class)->has(MetadataJob::TYPE))->toBeTrue()
             ->and(($this->open)()->headers->get('Location'))->toBe('https://shop.example.test' . $this->afina . '?tab=zoho')

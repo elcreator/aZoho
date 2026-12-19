@@ -49,10 +49,22 @@ final class MetadataJob implements JobHandlerInterface
     /** The last job of a type for a connection. The queue finds a job by its id only, so the id is read from its table. */
     public static function lastOf(TaskQueue $jobs, string $type, string $connectionId): ?JobStatus
     {
-        $id = DB::table(JobTable::TABLE)->where('job_type', $type)->where('deduplication_key', $connectionId)
-            ->orderByDesc('created_at')->orderByDesc('updated_at')->value('id');
+        $row = self::lastRow($type, $connectionId);
 
-        return $id === null ? null : $jobs->status(new JobId((string) $id));
+        return $row === null ? null : $jobs->status(new JobId((string) $row->id));
+    }
+
+    /**
+     * The id, status and updated_at of the last job of a type for a connection. The query sorts by creation alone, so that an
+     * index can carry the order; jobs of one second, few as only one at a time is unfinished, are told apart here.
+     */
+    public static function lastRow(string $type, string $connectionId): ?object
+    {
+        $rows = DB::table(JobTable::TABLE)->where('job_type', $type)->where('deduplication_key', $connectionId)
+            ->orderByDesc('created_at')->limit(10)->get(['id', 'status', 'created_at', 'updated_at'])->all();
+        usort($rows, static fn (object $a, object $b) => [$b->created_at, $b->updated_at] <=> [$a->created_at, $a->updated_at]);
+
+        return $rows[0] ?? null;
     }
 
     public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome

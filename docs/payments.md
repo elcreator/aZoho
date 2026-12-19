@@ -46,7 +46,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_PAYMENT_ALLOCATION` | the answer to a payment was lost, and Zoho has it for another customer, amount or day, or on other invoices, than it was sent |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery, and answer "Duplicate" when aZoho [asks about that payment](#when-azoho-asks) |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
-| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or several Zoho connections, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
+| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers, or one of them goes to another Zoho connection, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
 | `AZOHO_POLICY_PAYMENT_RATE` | the payment is in a foreign currency and Zoho does not tell the exchange rate of its invoice |
 
 ## Whose invoice it is

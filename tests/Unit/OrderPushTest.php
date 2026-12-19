@@ -83,7 +83,7 @@ it('refuses an order of another service at once, naming it, and claims one of Zo
     DB::table('afina_mappings')->where('domain', MappingDomains::ROUTE)->delete();
     $jobs = DB::table(JobTable::TABLE)->count();
     $set->rules = ['live' => [['provider' => 'zoho']]];
-    ($this->push)('814');
+    $this->jobs->enqueue(PushJob::request($this->shop->orders['814'], $this->connection, 'manager:7'));
     ($this->work)();
 
     expect([$undecided[0], $refused[0], $unrouted[0], $jobs])->toBe([409, 409, 409, 0])

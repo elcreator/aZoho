@@ -36,6 +36,8 @@ use Elcreator\aZoho\Routing\ConnectionRouter;
  */
 final class InvoiceDelivery
 {
+    private const ELSEWHERE = 'routed_elsewhere';
+
     public function __construct(
         private readonly ZohoConnections $connections,
         private readonly OrderSource $orders,
@@ -228,6 +230,7 @@ final class InvoiceDelivery
         $failures = [];
         $mine = [];
         $foreign = [];
+        $elsewhere = [];
 
         foreach ($orders as $at => [$source, $id]) {
             $order = null;
@@ -235,6 +238,12 @@ final class InvoiceDelivery
             try {
                 $order = $this->orders->get($id);
                 $skipped = $this->notMine($order, $source, $connection, $fires, $actor);
+
+                if ($payment !== null && count($orders) > 1 && ($skipped['skipped'] ?? null) === self::ELSEWHERE) {
+                    $this->assertOfZoho($order, $fires);
+                    $elsewhere[] = $order;
+                }
+
                 $receipts[$at] = $skipped ?? $export($order, $connection);
 
                 if ($skipped === null) {
@@ -263,7 +272,7 @@ final class InvoiceDelivery
         }
 
         return $payment === null || $mine === [] ? DeliveryOutcome::succeeded(self::receipt($receipts))
-            : $this->recordPayment($connection, $payment, $mine, $foreign, $receipts);
+            : $this->recordPayment($connection, $payment, $mine, $foreign, $elsewhere, $receipts);
     }
 
     /**
@@ -276,7 +285,7 @@ final class InvoiceDelivery
             $why = match (true) {
                 $order->source !== $source => 'other_source',
                 $order->environment !== $connection->environment() => 'other_environment',
-                $this->router->forOrder($order)->id() !== $connection->id() => 'routed_elsewhere',
+                $this->router->forOrder($order)->id() !== $connection->id() => self::ELSEWHERE,
                 default => null,
             };
         } catch (MappingException $e) {
@@ -286,6 +295,24 @@ final class InvoiceDelivery
         }
 
         return $why === null ? null : ['skipped' => $why, 'order' => $order->localId];
+    }
+
+    /**
+     * One order of a payment for several, which the routes lead to another connection: that stops the whole payment, unless another
+     * service has the order or gets it now.
+     *
+     * @throws NotOurOrder
+     */
+    private function assertOfZoho(OrderSnapshot $order, ?\Closure $fires): void
+    {
+        $routed = $this->router->forOrder($order);
+        $expected = $this->claims->expected($order);
+
+        if ($expected !== null && !$expected->undecided() && $fires !== null && InvoiceExporter::exportable($order) && $fires($order, $routed)) {
+            $this->claims->claim($order, $routed);
+        }
+
+        $this->claims->refuseForeign($order);
     }
 
     /**
@@ -383,9 +410,10 @@ final class InvoiceDelivery
     /**
      * @param array<int, OrderSnapshot> $orders the orders of the payment this connection takes, under the keys of their receipts
      * @param list<OrderSnapshot> $foreign its orders that other services invoice; their share is left out
+     * @param list<OrderSnapshot> $elsewhere its orders that go to another Zoho connection, as far as a service is chosen for them
      * @param array<int, array<string, mixed>> $receipts one per order of the payment
      */
-    private function recordPayment(Connection $connection, IntegrationEvent $payment, array $orders, array $foreign, array $receipts): DeliveryOutcome
+    private function recordPayment(Connection $connection, IntegrationEvent $payment, array $orders, array $foreign, array $elsewhere, array $receipts): DeliveryOutcome
     {
         try {
             // A cancelled order never gets an invoice, so its money has nothing to wait for and its share is left out; one on the way counts.
@@ -401,7 +429,7 @@ final class InvoiceDelivery
 
             $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)), $foreign);
         } catch (\Throwable $e) {
-            $wakeOn = self::paymentWakes($connection, array_values($orders));
+            $wakeOn = [...self::paymentWakes($connection, array_values($orders)), ...array_map(OrderClaims::subject(...), $elsewhere)];
 
             if ($e instanceof DeferredException) {
                 array_push($wakeOn, ...self::invoiceWakes($e, array_values($orders)));

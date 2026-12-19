@@ -431,6 +431,38 @@ describe('a payment of several orders', function () {
     });
 });
 
+describe('a payment of several orders over two Zoho connections', function () {
+    beforeEach(function () {
+        ($this->beside)();
+        $this->set->rules = ['live' => [['match' => ['domain' => 'b.example.test'], 'provider' => 'fakturoid'], ['provider' => 'zoho']]];
+        $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814', 'domain' => 'b.example.test']);
+        ($this->second)();
+        ($this->route)('domain:b.example.test', 'shop-us');
+        ($this->route)('default', 'shop-new');
+    });
+
+    it('records its share when the other order is of another service, although the routes lead that one to the other connection', function (bool $claimed) {
+        !$claimed || ($this->foreign)('814');
+        $outcome = ($this->pay)(['813', '814']);
+
+        expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+            ->and($outcome->receipt['orders'][1])->toMatchArray(['skipped' => 'other_issuer', 'issuer' => 'fakturoid', 'order' => '814'])
+            ->and(array_column(($this->records)('customerpayments'), 'amount'))->toEqual([123.0])
+            ->and(($this->owner)('814'))->toBe('fakturoid');
+    })->with(['chosen before' => [true], 'chosen now' => [false]]);
+
+    it('waits while nobody is chosen for the other order, and goes on once another service is', function () {
+        $this->set->rules = ['live' => [['match' => ['domain' => 'shop.example.test'], 'provider' => 'zoho']]];
+        $this->shop->orders['813'] = azohoSimpleOrder(['domain' => 'shop.example.test']);
+        $waits = ($this->pay)(['813', '814']);
+        $this->set->issuers->assign(($this->identity)('814'), 'fakturoid', 'manager:5', 'theirs');
+
+        expect($waits->kind)->toBe(DeliveryOutcome::PARKED)
+            ->and(array_map(static fn (Subject $s) => $s->toArray(), $waits->wakeOn))->toContain(OrderClaims::subject($this->shop->orders['814']))
+            ->and(($this->pay)(['813', '814'])->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+    });
+});
+
 describe('an order between two services', function () {
     it('claims again after a lost answer and recovers the same invoice', function () {
         ($this->beside)('zoho');
@@ -544,6 +576,21 @@ describe('over the worker of aFina', function () {
         expect($before)->toBe([[DeliveryStatus::SUCCEEDED], []])
             ->and(($this->states)())->toBe([DeliveryStatus::SUCCEEDED])
             ->and([count(($this->records)()), count(($this->records)('customerpayments')), count(($this->records)('creditnotes'))])->toBe([1, 1, 1]);
+    });
+
+    it('looks at a skipped cancellation again once the order is given to Zoho', function () {
+        ($this->beside)('zoho');
+        $this->set->issuers->assign(($this->identity)(), 'fakturoid', 'manager:5', 'theirs');
+        ($this->publish)(($this->cancelled)());
+        ($this->run)();
+        $receipt = fn () => json_decode((string) DB::table('afina_deliveries')->value('remote_receipt'), true);
+        $before = $receipt();
+        ($this->assign)('zoho');
+        ($this->run)();
+
+        expect($before['skipped'])->toBe('other_issuer')
+            ->and($receipt()['skipped'] ?? null)->not->toBe('other_issuer')
+            ->and(($this->states)())->toBe([DeliveryStatus::SUCCEEDED]);
     });
 
     it('runs a payment of several orders again when one of them is given to Zoho', function () {

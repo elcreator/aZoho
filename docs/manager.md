@@ -123,7 +123,7 @@ that reads Zoho at once. It changes nothing there.
 - The cancellation of the order, its payments and its refunds go as they would without it.
 
 **When it ends.** It holds while the content of both sides stays the same. Then the note is back with the new amounts, and you can
-accept the new difference:
+accept the new difference. It is back also when the totals are equal and only the content is another one:
 
 | What happens | The acceptance |
 | --- | --- |
@@ -137,8 +137,10 @@ accept the new difference:
 | Other taxes, delivery price or adjustment | ends, also with the same total |
 | Another buyer: customer, name, company, VAT or company id, or email of the order | ends, also with the same total |
 | Another currency or billing address, or a delivery country that is not the billing one | ends, also with the same total |
-| The totals become equal | ends; there is nothing to accept any more |
-| The invoice is voided or deleted in Zoho | ends; nothing is asked about such an invoice |
+| The total is changed in Zoho to the one of the order, or within the rounding tolerance of it | ends; nothing is left to accept, unless the order changed and the invoice did not follow: that is asked about again |
+| The order gets the total of the invoice | ends. A draft follows the order; a sent invoice is marked as not following it, with equal amounts, and you can accept that |
+| The order is again as it was invoiced, with the total of the invoice | ends; there is nothing to accept any more |
+| The invoice is voided or deleted in Zoho | ends; nothing is asked about such an invoice. A void one opened again in Zoho asks again |
 
 An ended acceptance never comes back, also when the old amounts do. A change of the order counts once aFina delivered it; a change in Zoho
 once the [status check](status.md) saw it, so without the check only what an export, a payment or a cancellation finds ends it. The order

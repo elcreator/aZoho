@@ -175,7 +175,6 @@ final class OrdersPanel
 
         // Nothing is left to correct on a void or deleted invoice.
         $differs = $open && (bool) $row->drift_flag;
-        // Also while the flag rests, as for other lines with the same total once the invoice was sent.
         $agreed = $open && $accepted !== [] && $accepted[0]->ended_at === null ? $accepted[0] : null;
 
         if ($differs && $agreed === null) {

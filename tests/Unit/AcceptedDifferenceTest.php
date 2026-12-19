@@ -233,6 +233,35 @@ it('ends with the difference, the void or the deletion, and a later difference a
     }, 'deleted', 1],
 ]);
 
+it('asks about the new difference also when the flag was gone', function (Closure $change, string $reason) {
+    $id = ($this->export)();
+    $this->fake->advance(600);
+    ($this->order)(['lines' => [azohoLine(['name' => 'Other'])]]);
+    ($this->accept)(invoice: '123');
+    DB::table('azoho_documents')->update(['drift_flag' => false, 'drift_note' => null]);
+    $change($this, $id);
+
+    expect(($this->ended)())->toBe($reason)->and(($this->row)($id))->toMatchObject(['drift_flag' => 1, 'drift_note' => 'order_changed']);
+    $this->fake->advance(600);
+    ($this->accept)(invoice: (string) ($this->row)($id)->total);
+    expect(($this->all)()[1]->ended_at)->toBeNull();
+})->with([
+    'the content in Zoho' => [function ($t, $id) { ($t->edit)($id, ['customer_id' => '999']); $t->fake->advance(600); ($t->poll)(); }, 'invoice_changed'],
+    'a cent in Zoho, which is within the tolerance' => [function ($t, $id) { ($t->edit)($id, ['total' => 123.01]); $t->fake->advance(600); ($t->poll)(); }, 'invoice_changed'],
+    'an order that is exported no more' => [fn ($t) => ($t->order)(['status' => 13, 'revision' => 3, 'lines' => [azohoLine(['name' => 'Third'])]]), 'order_changed'],
+    'a cancelled order' => [fn ($t) => azohoInvoices($t->services, $t->shop)['exporter']->accepted($t->shop->orders['813'] = azohoSimpleOrder(['status' => 9, 'revision' => 3, 'lines' => [azohoLine(['name' => 'Third'])]]), $t->connection), 'order_changed'],
+    'another version of the comparison' => [function ($t, $id) { DB::table('azoho_accepted_differences')->update(['hash_version' => 0]); ($t->edit)($id, []); $t->fake->advance(600); ($t->poll)(); }, 'format'],
+]);
+
+it('ends when a payment finds the draft equal before the change of the order is delivered', function () {
+    $id = ($this->differing)('manual');
+    ($this->accept)();
+    $this->shop->orders['813'] = azohoSimpleOrder(['revision' => 2, 'total' => new Money(13300, 'EUR'), 'shipping' => ['cost' => '33.00']]);
+    azohoInvoices($this->services, $this->shop)['exporter']->opensForPayment($this->shop->orders['813'], $this->connection);
+
+    expect(($this->ended)())->toBe('equal')->and(($this->row)($id)->drift_flag)->toBe(0);
+});
+
 it('ends as equal when the order takes the total of the invoice', function () {
     ($this->accepted)();
     ($this->order)(['total' => new Money(13300, 'EUR')]);

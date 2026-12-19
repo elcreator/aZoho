@@ -343,7 +343,7 @@ return [
     'orders_accepted_ended' => 'Ended on :time:',
     'orders_accepted_end_order_changed' => 'the order changed.',
     'orders_accepted_end_invoice_changed' => 'the invoice was changed in Zoho.',
-    'orders_accepted_end_equal' => 'the totals became equal.',
+    'orders_accepted_end_equal' => 'the totals are equal now.',
     'orders_accepted_end_void' => 'the invoice was voided.',
     'orders_accepted_end_deleted' => 'the invoice was deleted in Zoho.',
     'orders_accepted_end_format' => 'a new version of aZoho compares more of the invoice.',

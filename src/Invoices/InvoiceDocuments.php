@@ -95,8 +95,9 @@ final class InvoiceDocuments
      *
      * @param array{zoho_id: string, number: string, status: string, total: string, balance: string, exchange_rate?: ?string} $invoice
      * @param bool $first only when nothing is stored of the invoice yet
+     * @param bool $outdated whether the order changed and the invoice did not follow, which equal totals do not show
      */
-    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $invoice, string $orderTotal, string $tolerance, bool $first = false): object
+    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $invoice, string $orderTotal, string $tolerance, bool $first = false, bool $outdated = false): object
     {
         $now = Carbon::instance($this->clock->now());
         $drift = Decimal::sub($invoice['total'], $orderTotal);
@@ -114,8 +115,8 @@ final class InvoiceDocuments
             'balance' => $invoice['balance'],
             'local_total' => $orderTotal,
             'drift_amount' => $drift,
-            'drift_flag' => Decimal::cmp(Decimal::abs($drift), $tolerance) > 0,
-            'drift_note' => null,
+            'drift_flag' => $outdated || Decimal::cmp(Decimal::abs($drift), $tolerance) > 0,
+            'drift_note' => $outdated ? self::ORDER_CHANGED : null,
             'trigger_name' => $reference->metadata['trigger'] ?? null,
             'last_seen_at' => $now,
             'updated_at' => $now,
@@ -324,7 +325,7 @@ final class InvoiceDocuments
             'last_seen_at' => $now,
             'updated_at' => $now,
         ]);
-        $this->accepted->invoiceStored((object) (['total' => $invoice['total']] + (array) $row));
+        $this->accepted->invoiceStored((object) (['total' => $invoice['total'], 'drift_flag' => true] + (array) $row));
     }
 
     /** Corrects the amounts of a flagged invoice whose order has another total by now; the flag and the note stay for the export to decide. */
@@ -345,13 +346,21 @@ final class InvoiceDocuments
         }
 
         $drift = Decimal::sub(Decimal::of((string) $row->total), $orderTotal);
-        DB::table(self::TABLE)->where('id', $row->id)->update([
-            'local_total' => $orderTotal,
-            'drift_amount' => $drift,
-            'drift_flag' => Decimal::cmp(Decimal::abs($drift), $tolerance) > 0,
-            'drift_note' => null,
-            'updated_at' => Carbon::instance($this->clock->now()),
-        ]);
+        $differs = Decimal::cmp(Decimal::abs($drift), $tolerance) > 0;
+        DB::connection()->transaction(function () use ($row, $orderTotal, $drift, $differs): void {
+            DB::table(self::TABLE)->where('id', $row->id)->update([
+                'local_total' => $orderTotal,
+                'drift_amount' => $drift,
+                'drift_flag' => $differs,
+                'drift_note' => null,
+                'updated_at' => Carbon::instance($this->clock->now()),
+            ]);
+
+            // One for a change that is on no invoice, such as the language, is still in force here.
+            if (!$differs && ($open = $this->accepted->open((int) $row->id, true)) !== null) {
+                $this->accepted->end($open, AcceptedDifferences::EQUAL);
+            }
+        });
     }
 
     /**

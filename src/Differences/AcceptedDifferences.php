@@ -14,6 +14,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * The differences between an order and its invoice a person accepted. An acceptance lies beside `drift_flag` and changes no decision of the
  * export, the cancellation or a refund. It holds for one content of both sides and ends with it; ended ones stay as history.
+ *
+ * The flag stays while an acceptance is in force, and after it ended for another content, so that the new difference is asked about.
+ * What takes the flag, as the two are equal again, ends the acceptance too.
  */
 final class AcceptedDifferences
 {
@@ -76,10 +79,19 @@ final class AcceptedDifferences
         ]);
     }
 
-    /** Ends an acceptance, unless it ended meanwhile. */
+    /** Ends an acceptance, unless it ended meanwhile. Another content is a difference to ask about, also when the totals do not show it. */
     public function end(object $accepted, string $reason): void
     {
-        DB::table(self::TABLE)->where('id', $accepted->id)->whereNull('ended_at')->update(['open_document_id' => null, 'ended_at' => $this->now(), 'end_reason' => $reason]);
+        DB::connection()->transaction(function () use ($accepted, $reason): void {
+            // The invoice first, as everywhere, so that two runs do not block each other.
+            DB::table(InvoiceDocuments::TABLE)->where('id', $accepted->document_id)->lockForUpdate()->value('id');
+            $ended = DB::table(self::TABLE)->where('id', $accepted->id)->whereNull('ended_at')->update(['open_document_id' => null, 'ended_at' => $this->now(), 'end_reason' => $reason]);
+
+            if ($ended > 0 && in_array($reason, [self::ORDER_CHANGED, self::INVOICE_CHANGED, self::FORMAT], true)) {
+                // Only an order that is again as it was invoiced takes a flag with this note.
+                DB::table(InvoiceDocuments::TABLE)->where(['id' => $accepted->document_id, 'drift_flag' => false])->update(['drift_flag' => true, 'drift_note' => InvoiceDocuments::ORDER_CHANGED]);
+            }
+        });
     }
 
     /**
@@ -116,7 +128,10 @@ final class AcceptedDifferences
         });
     }
 
-    /** Ends the acceptance of an invoice that was just stored with another total, as void or as deleted. A payment or a sent draft ends nothing. */
+    /**
+     * Ends the acceptance of an invoice that was just stored with another total, as void, as deleted, or without its flag, as the totals
+     * agree within the tolerance by now. A payment or a sent draft ends nothing.
+     */
     public function invoiceStored(object $row): void
     {
         $accepted = $this->open((int) $row->id, true);
@@ -129,6 +144,8 @@ final class AcceptedDifferences
         $ended = match (true) {
             $row->status === InvoiceDocuments::VOID => self::VOID,
             $row->status === InvoiceDocuments::DELETED => self::DELETED,
+            // Equal totals were never the difference that was accepted.
+            !(bool) $row->drift_flag && Decimal::cmp((string) $accepted->order_total, (string) $accepted->invoice_total) !== 0 => self::EQUAL,
             Decimal::cmp($total, (string) $accepted->invoice_total) === 0 => null,
             Decimal::cmp($total, (string) $accepted->order_total) === 0 => self::EQUAL,
             default => self::INVOICE_CHANGED,

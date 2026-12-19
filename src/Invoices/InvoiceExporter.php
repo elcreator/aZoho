@@ -275,14 +275,15 @@ final class InvoiceExporter
     }
 
     /**
-     * Stores what became in Zoho of an invoice last seen as a draft.
+     * Stores what became in Zoho of an invoice last seen as a draft. Sending it does not make it follow a change of the order.
      *
      * @param array<string, mixed>|null $current null when it was deleted
      */
     private function noLongerDraft(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, ?array $current): object
     {
         if ($current !== null) {
-            return $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
+            return $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection),
+                outdated: $row->drift_note === InvoiceDocuments::ORDER_CHANGED);
         }
 
         $this->documents->status($row, InvoiceDocuments::DELETED);

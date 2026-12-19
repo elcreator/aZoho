@@ -188,6 +188,8 @@ refunds need the new column `azoho_documents.refund_total`.
 
 ### Fixed
 
+- A draft that did not follow a change of its order stays marked as differing after it was sent in Zoho by hand and a payment came, also when
+  the totals are equal. Before, the mark was lost although the lines still differed.
 - **The aZoho module in the manager showed raw JSON.** It now takes you to aFina's Connections tab, where Zoho
   connections are made and managed. With aFina's manager module turned off it lists the connections on a plain page,
   and a failed sign-in through the old aZoho callback is shown there in words. Scripts asking for JSON get the same

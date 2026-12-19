@@ -14,7 +14,9 @@ itself when nothing was paid on it. Before, the invoice stayed open. This is on 
 by earlier versions. To decide about each one yourself, set `cancel.draft` and `cancel.unpaid` to `manual` **before
 updating**. Orders cancelled before the update are left alone: nothing is voided by the update, and editing such
 an order voids nothing. A cancellation event still waiting in aFina, or redelivered, is acted on. The invoices still open for earlier
-cancellations have to be voided in Zoho by hand.
+cancellations have to be voided in Zoho by hand. The cancellation of an order that was paid now waits in aFina's Deliveries.
+While `refund.export` is off, which is the default, it ends only when you ignore it after settling the case in Zoho, or
+when aFina's limit for parked deliveries is reached.
 
 ### Added
 

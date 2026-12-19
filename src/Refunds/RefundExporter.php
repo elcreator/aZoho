@@ -123,9 +123,14 @@ final class RefundExporter
      * used up, one made by hand as far as it is applied to the invoice.
      *
      * @param array<string, mixed> $invoice as Zoho has it now
+     * @return bool|null null while a credit note aZoho made is not settled
      */
-    public function credited(Connection $connection, string $invoiceId, array $invoice): bool
+    public function credited(Connection $connection, string $invoiceId, array $invoice): ?bool
     {
+        if ($this->documents->pending($connection, $invoiceId)) {
+            return null;
+        }
+
         $total = Decimal::of($invoice['total'] ?? '0');
         $credited = Decimal::of($invoice['credits_applied'] ?? '0');
 
@@ -137,10 +142,10 @@ final class RefundExporter
                 continue;
             }
 
-            $metadata = array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$id], $connection->id(), $connection->environment()))[0]?->metadata ?? [];
+            $metadata = array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$id], $connection->id(), $connection->environment()))[0]->metadata ?? [];
 
             if (($metadata['settled'] ?? false) !== true || $creditNote['status'] === InvoiceDocuments::DRAFT || Decimal::cmp($creditNote['balance'], '0') !== 0) {
-                return false;
+                return null;
             }
 
             // What went to the invoice is in its `credits_applied` already.

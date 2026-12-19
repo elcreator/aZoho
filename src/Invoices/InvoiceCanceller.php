@@ -77,8 +77,15 @@ final class InvoiceCanceller
         if (($invoice['status'] ?? null) !== InvoiceDocuments::VOID) {
             $this->documents->status($row, (string) ($invoice['status'] ?? $row->status), is_numeric($invoice['balance'] ?? null) ? Decimal::of($invoice['balance']) : null);
 
-            if ($this->refunds->credited($connection, $reference->externalId, $invoice)) {
+            $credited = $this->refunds->credited($connection, $reference->externalId, $invoice);
+
+            if ($credited === true) {
                 return $this->receipt($order, $connection, 'credit_note');
+            }
+
+            if ($credited === null) {
+                throw new PolicyException(PolicyException::CANCEL_WITH_PAYMENTS, "Zoho invoice {$row->zoho_number} of the cancelled order {$order->localId} has a credit note that is not settled yet.",
+                    ['order' => $order->localId, 'invoice_id' => $reference->externalId]);
             }
 
             $this->assertVoidable($order, $connection, $reference, $row, $invoice, $confirmed);

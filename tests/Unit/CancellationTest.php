@@ -179,11 +179,38 @@ it('closes the cancellation of a paid order once its credit note is settled, not
     expect(($this->run)($event)->code)->toBe('AZOHO_POLICY_CANCEL_WITH_PAYMENTS');
 });
 
+it('does not void an unpaid invoice while its credit note is on the way', function (string $path, Fault $fault) {
+    ($this->invoice)();
+    $refund = fn () => ($this->delivery)()->refund($this->connection->id(), azohoRefund());
+    $this->fake->inject($fault, 'POST', $path);
+    expect($refund()->kind)->toBe(DeliveryOutcome::RETRY);
+    $event = ($this->cancel)();
+    $outcome = ($this->run)($event);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'])
+        ->and(($this->voids)())->toBe(0)
+        ->and($refund()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->run)($event)->receipt['cancelled'])->toBe('credit_note')
+        ->and(($this->voids)())->toBe(0);
+})->with([
+    'its create lost the answer' => ['/books/v3/creditnotes', Fault::timeoutAfterWrite()],
+    'it is not applied yet' => ['/books/v3/creditnotes/*/invoices', Fault::timeout()],
+]);
+
+it('parks when the reference of a credit note is gone', function () {
+    ($this->invoice)();
+    ($this->delivery)()->refund($this->connection->id(), azohoRefund());
+    DB::table('afina_external_refs')->where('entity_type', 'zoho.books.creditnote')->delete();
+
+    expect(($this->run)(($this->cancel)())->code)->toBe('AZOHO_POLICY_CANCEL_WITH_PAYMENTS');
+});
+
 it('closes with credits made by hand only when they cover the invoice', function (float $credits, string $code) {
     ($this->invoice)();
     ($this->edit)(['credits_applied' => $credits, 'payment_made' => 123 - $credits, 'balance' => 0.0, 'status' => 'paid']);
+    $outcome = ($this->run)(($this->cancel)());
 
-    expect(($this->run)(($this->cancel)())->code)->toBe($code);
+    expect([$outcome->code, $outcome->receipt['cancelled'] ?? null])->toBe([$code, $code === '' ? 'credit_note' : null]);
 })->with([[123.0, ''], [122.0, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS']]);
 
 it('counts a credit note applied to an unpaid invoice once', function (int $minor, string $code) {
@@ -191,8 +218,10 @@ it('counts a credit note applied to an unpaid invoice once', function (int $mino
     $this->shop->orders['813'] = azohoSimpleOrder();
     $refunded = ($this->delivery)()->refund($this->connection->id(), azohoRefund($minor, $minor === 12300 ? [] : ['lines' => [['line_key' => 'l1', 'amount_minor' => $minor, 'quantity' => '1']]]));
 
+    $outcome = ($this->run)(($this->cancel)());
+
     expect($refunded->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and(($this->run)(($this->cancel)())->code)->toBe($code);
+        ->and([$outcome->code, $outcome->receipt['cancelled'] ?? null])->toBe([$code, $code === '' ? 'credit_note' : null]);
 })->with(['all of it' => [12300, ''], 'a part' => [10000, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS']]);
 
 it('leaves the invoice to the accountant when told so, and closes when it is void', function (string $trigger, string $key) {

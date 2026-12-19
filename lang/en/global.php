@@ -80,7 +80,7 @@ return [
     'error_azoho_creditnote_draft' => 'Zoho keeps the credit note of this refund as a draft. Open it in Zoho; it is applied and refunded after that.',
     'error_azoho_creditnote_changed' => 'The credit note of this refund was voided, deleted or used in Zoho before aZoho finished it. Finish it in Zoho by hand and ignore this delivery.',
     'error_azoho_creditnote_settlement_refused' => 'Zoho has the credit note of this refund but refused to apply or refund it. Fix the cause shown in the details, then redeliver; no second credit note is created.',
-    'error_azoho_policy_cancel_with_payments' => 'The order is cancelled, but money was received for it or credits are on its Zoho invoice. aZoho does not touch such an invoice. Refund the money; a credit note for the whole invoice closes this. Otherwise correct the invoice in Zoho by hand.',
+    'error_azoho_policy_cancel_with_payments' => 'The order is cancelled, but money was received for it or credits are on its Zoho invoice. aZoho does not touch such an invoice. Refund the money; a credit note for the whole invoice closes this. If you settled it in Zoho by hand, ignore this delivery.',
     'error_azoho_policy_cancel_manual' => 'The order is cancelled and its Zoho invoice is left to you. Void the invoice in Zoho; this closes after that.',
     'error_azoho_policy_cancel_invoice_changed' => 'The order is cancelled, but its Zoho invoice is not as aZoho exported it, has another amount than the order, or was opened again. Check it and void it in Zoho by hand; this closes after that.',
     'error_azoho_policy_cancel_invoice_status' => 'The order is cancelled, but its Zoho invoice has a status aZoho does not void. Finish it in Zoho by hand; this closes once the invoice is void.',

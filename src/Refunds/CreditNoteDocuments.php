@@ -51,6 +51,12 @@ final class CreditNoteDocuments
         return array_map('strval', $this->counted($connection, $invoiceId)->where('status', '<>', self::PENDING)->pluck('zoho_id')->all());
     }
 
+    /** Whether a credit note of the invoice was sent, or is about to be, that Zoho has not confirmed yet. */
+    public function pending(Connection $connection, string $invoiceId): bool
+    {
+        return $this->counted($connection, $invoiceId)->where('status', self::PENDING)->exists();
+    }
+
     /**
      * Keeps `$amount` of the invoice for a refund, so two refunds at once cannot credit more than there is.
      *

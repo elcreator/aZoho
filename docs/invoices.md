@@ -112,6 +112,10 @@ after a growing pause, and ends once the invoice is void in Zoho:
 | `AZOHO_CONFIG_CANCEL_MODE` | `cancel.draft` or `cancel.unpaid` has another value than `void` or `manual` |
 | `AZOHO_POLICY_ORDER_REINSTATED` | the order is no longer cancelled, but its invoice is void or deleted |
 
+A paid order that is cancelled stays parked under `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` while `refund.export` is off, which is the
+default. aZoho does not see a credit note you made and refunded by hand for a paid invoice. Once you have settled the case in Zoho,
+ignore the delivery in aFina; otherwise it expires after aFina's limit for parked deliveries (90 days by default).
+
 A change in Zoho that keeps the total, currency, customer and reference, such as another line text, is not noticed.
 
 An order taken back from its cancellation gets no second invoice. Turn the void invoice back into a draft in Zoho and

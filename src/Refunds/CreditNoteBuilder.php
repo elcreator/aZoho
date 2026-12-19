@@ -30,7 +30,7 @@ final class CreditNoteBuilder
     /** What is taken over from an invoice line; everything else is computed by Zoho or belongs to the invoice. */
     private const LINE = ['item_id', 'name', 'description', 'quantity', 'unit', 'rate', 'discount', 'account_id', 'tax_id', 'tax_exemption_id', 'tax_treatment_code'];
 
-    private const DOCUMENT = ['currency_id', 'is_inclusive_tax', 'discount_type', 'is_discount_before_tax', 'vat_treatment', 'tax_treatment', 'place_of_supply'];
+    private const DOCUMENT = ['currency_id', 'is_inclusive_tax', 'discount_type', 'is_discount_before_tax', 'vat_treatment', 'tax_treatment', 'place_of_supply', 'tax_exemption_id'];
 
     /** Amounts of an invoice outside its lines. */
     private const OUTSIDE = ['shipping_charge', 'adjustment'];
@@ -59,10 +59,6 @@ final class CreditNoteBuilder
         } elseif ($named !== []) {
             $precision = InvoiceBuilder::precision($connection, $order->currency);
             $lines = $this->named($invoice, $order, $share, $named, $single, $inclusive, $precision);
-
-            if (array_filter($lines, static fn (array $line) => isset($line['discount'])) !== []) {
-                $document = ['discount_type' => 'item_level', 'is_discount_before_tax' => true] + $document;
-            }
         } else {
             [$lines, $reason] = $this->single($invoice, $order, $connection, $share, $inclusive);
             $document = array_diff_key($document, ['discount_type' => true, 'is_discount_before_tax' => true]);
@@ -187,17 +183,10 @@ final class CreditNoteBuilder
             throw new PolicyException(PolicyException::CREDIT_NET_PRICES, 'The Zoho invoice has net prices, and a part of one of its lines is refunded.');
         }
 
-        // The price of a piece rounded up and the cents too much as a discount: the line costs exactly what was refunded.
-        $rate = bcdiv($amount, $quantity, $precision);
+        // Pieces at the invoiced price only: another price, or the share of a discount, would be made up here.
+        $pieces = Decimal::round(Decimal::mul(Decimal::of($original['rate'] ?? '0'), $quantity), $precision);
 
-        if (Decimal::cmp(Decimal::mul($rate, $quantity), $amount) < 0) {
-            $rate = Decimal::add($rate, bcpow('10', (string) -$precision, $precision));
-        }
-
-        $excess = Decimal::round(Decimal::sub(Decimal::mul($rate, $quantity), $amount), $precision);
-
-        return array_diff_key(['quantity' => (float) $quantity, 'rate' => (float) $rate] + self::copy($original), ['discount' => true])
-            + (Decimal::cmp($excess, '0') > 0 ? ['discount' => (float) $excess] : []);
+        return (float) $discount === 0.0 && Decimal::cmp($amount, $pieces) === 0 ? ['quantity' => (float) $quantity] + self::copy($original) : null;
     }
 
     /**

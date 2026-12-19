@@ -146,7 +146,7 @@ Nothing here was sent to a real organization; only the fake confirms it. That is
 
 | Assumption | State | What aZoho does |
 | --- | --- | --- |
-| `POST /creditnotes` takes `customer_id, currency_id, date, reference_number, exchange_rate, notes, line_items, is_inclusive_tax, discount_type, is_discount_before_tax, vat_treatment, tax_treatment, place_of_supply` | to verify | Sends them as the invoice has them; compares total, currency and customer of the result before it settles |
+| `POST /creditnotes` takes `customer_id, currency_id, date, reference_number, exchange_rate, notes, line_items, is_inclusive_tax, discount_type, is_discount_before_tax, vat_treatment, tax_treatment, place_of_supply, tax_exemption_id` | to verify | Sends them as the invoice has them; compares total, currency and customer of the result before it settles |
 | `GET /invoices/{id}` returns `line_items` with `item_order, name, quantity, rate, discount, tax_id, tax_percentage, account_id`, and `is_inclusive_tax` | to verify | Copies a fixed list of fields, never `line_item_id` |
 | `reference_number` of a credit note takes 50 characters | to verify | Sends 47 or 43 |
 | `GET /creditnotes?reference_number=…` filters by the reference, soon after the create | to verify | Compares the reference itself; more than one page or no list is no answer |

@@ -7,7 +7,11 @@ use Elcreator\aFina\Connections\LinkingConnectionSource;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\EventRecord;
+use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\PaymentsSubscriber;
@@ -15,6 +19,7 @@ use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
+use Illuminate\Config\Repository;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -77,6 +82,18 @@ it('takes refunds in the consumer of the payments, so aFina holds one back behin
         ->and(Consumers::PAYMENTS_ALLOW)->toContain('/refunded_at', '/lines')
         ->and($outcome->receipt)->toHaveKey('creditnote_id')
         ->and(($this->records)('creditnotes'))->toHaveCount(1);
+});
+
+it('keeps the day and the lines of a refund in the minimised view of the consumer', function () {
+    $config = new Repository(['cms' => ['settings' => ['aFina' => ['minimisation' => []]]]]);
+    [, $id] = (new Consumers(fn () => ($this->delivery)()))->register(new SubscriptionRegistry(), $config, [$this->connection]);
+    $event = azohoRefund(2000, ['lines' => [['line_key' => 'l2', 'amount_minor' => 2000]], 'reason' => 'private']);
+    $record = new EventRecord($event, 1, EventValidator::aggregateKey($event->source, $event->source_entity_type, $event->source_entity_id), 1, EventValidator::payloadHash($event->payload), 'eu');
+    $view = Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation'))->project($record, $id)->event->payload;
+
+    expect($view['lines'])->toBe($event->payload['lines'])
+        ->and($view['refunded_at'])->toBe($event->payload['refunded_at'])
+        ->and($view)->not->toHaveKey('reason');
 });
 
 it('turns the refund of a paid order into a credit note of the invoice, refunded from the mapped account', function () {
@@ -258,7 +275,6 @@ it('credits the lines a partial refund names, with the taxes of the invoice', fu
 })->with([
     'a whole line' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2000, [['Hose', 1.0, 20.0, null, '9000000000111']]],
     'one of two pieces' => [[['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']], 5000, [['Water filter RO 500', 1.0, 50.0, null, '9000000000111']]],
-    'two pieces at a price that does not divide' => [[['line_key' => 'l1', 'amount_minor' => 9999, 'quantity' => '2']], 9999, [['Water filter RO 500', 2.0, 50.0, 0.01, '9000000000111']]],
     'both lines, in the order of the invoice' => [[['line_key' => 'l2', 'amount_minor' => 2000], ['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']], 7000,
         [['Water filter RO 500', 1.0, 50.0, null, '9000000000111'], ['Hose', 1.0, 20.0, null, '9000000000111']]],
 ]);
@@ -276,6 +292,7 @@ it('makes no credit note of lines it cannot tell for sure', function (array $lin
     'less than the refund' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2300, null],
     'more than the line' => [[['line_key' => 'l2', 'amount_minor' => 2100, 'quantity' => '1']], 2100, null],
     'more pieces than the line' => [[['line_key' => 'l2', 'amount_minor' => 2000, 'quantity' => '2']], 2000, null],
+    'pieces at another price than invoiced' => [[['line_key' => 'l1', 'amount_minor' => 4000, 'quantity' => '1']], 4000, null],
     'a part without its quantity' => [[['line_key' => 'l1', 'amount_minor' => 5000]], 5000, null],
     'the order changed since' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2000, fn ($t) => $t->shop->orders['813'] = azohoSimpleOrder(['lines' => [azohoLine(), azohoLine(['lineKey' => 'l2', 'name' => 'Other'])]])],
     'the invoice was edited in Zoho' => [[['line_key' => 'l2', 'amount_minor' => 2000]], 2000, function ($t) {

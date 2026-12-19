@@ -4,7 +4,8 @@ Back to the [README](../README.md). See also [Payments](payments.md), [Invoices]
 [Mappings](mappings.md) and [Configuration](configuration.md#refunds).
 
 A refund aFina records becomes a credit note in Zoho Books that corrects the invoice of its order. aZoho never gives
-money back itself: it only records a refund that happened.
+money back itself: it only records a refund that happened. aFina reports the refunds of payments it took. A refund
+entered in sCommerce for money aFina did not take makes no event, so make its credit note in Zoho by hand.
 
 > **Off by default.** `refund.export` is `false`. Credit notes were checked against aZoho's own fake of Zoho Books only, never
 > against a real organization. Turn it on with your accountant, for one refund first, and compare the result in Zoho.
@@ -16,6 +17,8 @@ money back itself: it only records a refund that happened.
    money goes back from. Without them no credit note is made that would need a refund.
 2. Set `refund.export` to `true`, for the package or for one connection.
 3. Decide about partial refunds (below).
+4. If your site has its own minimisation policy in aFina for the consumer `azoho/<connection>/payments.v1`, allow
+   `/refunded_at` and `/lines` there. Without them the credit note has the day of the event, and the lines a refund names are not seen.
 
 ## What is recorded
 
@@ -38,7 +41,7 @@ differently, leave partial refunds at `manual`.
 | The refund | Lines of the credit note |
 | --- | --- |
 | the whole invoice | all lines of the invoice as Zoho has them, with their taxes |
-| a part, naming order lines | those lines with the taxes of the invoice; a part of a line needs its quantity |
+| a part, naming order lines | those lines with the taxes of the invoice; a part of a line needs its quantity at the invoiced price of a piece, without a discount |
 | a part, without lines | `refund.partial_mode`: `manual` (default) leaves it to you, `single_line` makes one line |
 
 `single_line` takes the Zoho item of the `azoho.account` mapping `refund_line` and the tax of your

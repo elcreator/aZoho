@@ -46,7 +46,7 @@ them in `core/custom/config/cms/settings/aZoho.php`. Every option is listed in t
 Secrets never go into configuration files. OAuth client credentials come from the manager UI, the encrypted
 connection store or the environment variables `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET`.
 
-The migrations add four tables (`azoho_documents`, `azoho_oauth_states`, `azoho_rate_windows`,
+The migrations add five tables (`azoho_documents`, `azoho_accepted_differences`, `azoho_oauth_states`, `azoho_rate_windows`,
 `azoho_organization_claims`) and the manager permissions `azoho_view` and `azoho_manage`, granted to the
 Administrator role.
 

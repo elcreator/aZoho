@@ -212,6 +212,9 @@ Only the fake confirms this.
 | The rows have `invoice_id, invoice_number, status, total, balance, last_modified_time` | to verify | A missing field leaves what is stored |
 | A payment, credit, void or edit moves `last_modified_time` of its invoice; whether `overdue` does | to verify | An open invoice it misses is read by id after `reconcile.stale_days` |
 | The order of the list | not relied on | The start of the window stays until its last page is read |
+| `GET /invoices/{id}` tells the content in `currency_code, customer_id, customer_name, vat_reg_no, total, sub_total, tax_total, discount, shipping_charge, shipping_charge_tax_id, adjustment, is_inclusive_tax, vat_treatment, tax_treatment, place_of_supply, tax_exemption_id, taxes[].tax_amount, billing_address` and, for each of `line_items`, `item_id, name, description, quantity, rate, discount, tax_id, tax_percentage, tax_exemption_id, tax_treatment_code, item_total` | to verify | An accepted difference holds while these stay the same. A field Zoho names otherwise is not watched |
+| A payment, a credit or sending changes none of them | to verify | Else the difference is asked about again, never accepted by mistake |
+| An edit of the lines moves `last_modified_time`; whether a renamed contact does | to verify | Compares the content only after the time moved |
 | A deleted invoice is in no list, and `GET /invoices/{id}` answers 404 | to verify | Reads by id only after a list was answered in the same run |
 
 ## Connecting (`src/OAuth`, `src/Organization`)

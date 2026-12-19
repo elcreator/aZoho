@@ -40,12 +40,16 @@ check waits or runs, no second one is queued.
    change, or an hour before the last check when that is later, so the long one is read once.
 2. It reads up to 5 open invoices by id that it has not seen for `reconcile.stale_days`. A list never names a deleted invoice,
    so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
+3. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
+   changed since they were last compared, as the list does not show their lines. One whose total changed is not read: the list says enough.
+   An invoice Zoho gives no time of change for is read once a day.
+   The others wait for the next run, where those not tried for the longest time come first. Without accepted differences this costs nothing.
 
 | | Requests |
 | --- | --- |
 | a run without changes | 1 |
 | a day of such runs, by default | 96 |
-| the most in one run, by default | 30 |
+| the most in one run, by default | 30, and 10 more with many accepted differences |
 | the first list, once | 1 for each 200 invoices of the organization changed since aZoho last saw its oldest paid or void invoice |
 
 The first list counts every invoice of the organization, also those aZoho did not export. With 10,000 changed invoices it

@@ -64,7 +64,11 @@ beforeEach(function () {
         $controller = new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true), $this->jobs);
         $arguments = [Request::create('/x', 'POST', $body, [], [], ['HTTP_ACCEPT' => $accept]), $type, $order, new OrderSource($this->shop), azohoResolvers($this->services)['router']];
 
-        return $action === 'void' ? $controller->voidOrder(...[...$arguments, new WaitingDeliveries()]) : $controller->pushOrder(...$arguments);
+        return match ($action) {
+            'void' => $controller->voidOrder(...[...$arguments, new WaitingDeliveries()]),
+            'accept-difference' => $controller->acceptDifference(...[...$arguments, azohoAcceptor($this->services, $this->shop)]),
+            default => $controller->pushOrder(...$arguments),
+        };
     };
     $this->invoice = fn (string $order = '813', string $trigger = 'on_order') => azohoInvoices($this->services, $this->shop)['exporter']->export($this->shop->orders[$order], $this->connection, $trigger);
     $this->orders = function (int $count): void {
@@ -404,6 +408,218 @@ describe('the void of a cancelled order', function () {
             ->and(DB::table('afina_deliveries')->value('next_at'))->toBe($next)
             ->and(DB::table('afina_delivery_actions')->count())->toBe(0)
             ->and(($this->voids)())->toBe(0);
+    });
+});
+
+describe('accepting a difference', function () {
+    beforeEach(function () {
+        // As the status check stores a total somebody raised in Zoho.
+        $this->differ = function (): void {
+            ($this->invoice)();
+            ($this->remote)(['total' => 133.0, 'balance' => 133.0]);
+            $this->fake->advance(600);
+            DB::table(InvoiceDocuments::TABLE)->update(['total' => '133', 'exported_total' => '123', 'drift_amount' => '10', 'drift_flag' => true, 'drift_note' => InvoiceDocuments::EDITED]);
+        };
+        $this->form = ['invoice_total' => '133.0000', 'order_total' => '123.0000', 'reason' => 'Agreed <b>by phone</b>'];
+        $this->list = fn (string $status = '', int $user = 7): string => ($this->html)(['view' => 'orders', 'status' => $status], $user);
+    });
+
+    it('takes the order off what needs somebody, and says who accepted it, when and why', function () {
+        ($this->differ)();
+        $before = ($this->list)();
+        $count = substr_count($before, '<tr');
+        $response = ($this->act)('accept-difference', body: $this->form);
+        $this->fake->clearJournal();
+        $after = ($this->list)();
+
+        expect($before)->toContain('class="azoho-needs"')->toContain('The total was changed in Zoho')->toContain('/orders/scommerce.order/813/accept-difference"')
+                ->toContain('name="invoice_total" value="133')->toContain('name="order_total" value="123')->toContain('name="_token" value="csrf-of-the-session"')
+            ->and($response->getStatusCode())->toBe(200)
+            ->and(json_decode((string) $response->getContent(), true))->toBe(['ok' => true, 'accepted' => 1])
+            ->and($after)->not->toContain('class="azoho-needs"')->not->toContain('The total was changed in Zoho')->not->toContain('accept-difference')->not->toContain('aZoho::global')
+                ->toContain('Difference accepted')->toContain('Invoice 133.00 EUR, order 123.00 EUR, accepted by manager 7 on 2026-12-10 10:10:00 UTC.')->toContain('Agreed &lt;b&gt;by phone')
+            ->and($this->fake->calls())->toBe([])
+            ->and(substr_count(($this->list)('differs'), '<tr'))->toBe(0)
+            ->and(substr_count(($this->list)('differs_accepted'), '<tr'))->toBe($count);
+    });
+
+    it('sends a person back to the order, and says so when it was refused', function () {
+        ($this->differ)();
+        $done = ($this->act)('accept-difference', body: $this->form, accept: 'text/html');
+        $again = ($this->act)('accept-difference', body: ['reason' => 'Other'] + $this->form, accept: 'text/html');
+
+        expect($done->getStatusCode())->toBe(303)->and($done->headers->get('Location'))->toContain('q=813')
+            ->and($again->getStatusCode())->toBe(409)->and((string) $again->getContent())->toContain('accepted already');
+    });
+
+    it('shows the difference again with the new amounts once it ended, beside the earlier acceptance', function () {
+        ($this->differ)();
+        ($this->act)('accept-difference', body: $this->form);
+        $this->shop->orders['813'] = azohoSimpleOrder(['total' => new \Elcreator\aFina\Events\Money(12000, 'EUR')]);
+        azohoDelivery($this->services, $this->shop)->order($this->connection->id(), azohoOrderEvent());
+        $html = ($this->list)('differs');
+
+        expect($html)->toContain('class="azoho-needs"')->toContain('invoice 133.00 EUR, order 120.00 EUR')->toContain('/accept-difference"')
+            ->toContain('Earlier acceptances: 1')->toContain('Invoice 133.00 EUR, order 123.00 EUR')->toContain('the order changed.')->toContain('Agreed &lt;b&gt;by phone');
+    });
+
+    it('tells that an accepted draft is sent in Zoho only', function () {
+        ($this->differ)();
+        DB::table(InvoiceDocuments::TABLE)->update(['status' => 'draft']);
+        ($this->remote)(['status' => 'draft']);
+        ($this->act)('accept-difference', body: $this->form);
+
+        expect(($this->list)())->toContain('aZoho does not send this draft');
+    });
+
+    it('still shows an acceptance of other lines after the draft was sent and the totals agree', function () {
+        ($this->invoice)('813', 'manual');
+        $this->package = ['policy' => ['update_draft' => false]];
+        $this->fake->advance(600);
+        $this->shop->orders['813'] = azohoSimpleOrder(['lines' => [azohoLine(['name' => 'Other'])]]);
+        azohoDelivery($this->services, $this->shop, $this->package)->order($this->connection->id(), azohoOrderEvent());
+        ($this->act)('accept-difference', body: ['invoice_total' => '123'] + $this->form);
+        ($this->remote)(['status' => 'sent']);
+        azohoDelivery($this->services, $this->shop, $this->package)->payment($this->connection->id(), azohoCapture());
+
+        expect((int) DB::table(InvoiceDocuments::TABLE)->value('drift_flag'))->toBe(1)
+            ->and(($this->list)('differs_accepted'))->toContain('Difference accepted')->toContain('Agreed')->not->toContain('class="azoho-needs"')
+            ->and(($this->list)('differs'))->not->toContain('Difference accepted');
+    });
+
+    it('holds or ends as it should, and every end that may leave a difference asks again', function (string $kind, Closure $change, ?string $ended, bool $flag, string $shown) {
+        $this->now = fn (): array => ['last_modified_time' => $this->fake->now()->format('Y-m-d\TH:i:sO')];
+        $this->zoho = fn (array $values) => ($this->remote)($values + ($this->now)());
+        $this->check = function (): void {
+            $this->fake->advance(600);
+            azohoPoller($this->services, $this->shop, $this->package)->poll(azohoConnections()->get($this->connection->id()));
+            $this->fake->advance(600);
+        };
+        $this->save = function (array $order, int $revision = 3): void {
+            $this->shop->orders['813'] = azohoSimpleOrder($order + ['revision' => $revision]);
+            azohoDelivery($this->services, $this->shop, $this->package)->order($this->connection->id(), azohoOrderEvent());
+        };
+        $this->line = fn (array $values): array => ['line_items' => [$values + array_values($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'])[0]['line_items'][0]]];
+        $this->again = function (): int {
+            $row = DB::table(InvoiceDocuments::TABLE)->where('doc_type', 'invoice')->first();
+
+            return ($this->act)('accept-difference', body: ['invoice_total' => (string) $row->total, 'order_total' => (string) $row->local_total, 'reason' => 'R'])->getStatusCode();
+        };
+        $this->package = ['policy' => ['update_draft' => $kind === 'draft']];
+        ($this->invoice)('813', in_array($kind, ['draft', 'sent by hand'], true) ? 'manual' : 'on_order');
+        $this->fake->advance(600);
+
+        if (in_array($kind, ['total', 'draft'], true)) {
+            ($this->zoho)(['total' => 133.0, 'balance' => 133.0]);
+            ($this->check)();
+        } else {
+            ($this->save)($kind === 'language' ? ['lang' => 'en'] : ['lines' => [azohoLine(['name' => 'Other'])]], 2);
+            $this->fake->advance(600);
+        }
+
+        expect(($this->again)())->toBe(200);
+
+        if ($kind === 'sent by hand') {
+            // The payment reads the invoice, whose total is the one of the order.
+            ($this->zoho)(['status' => 'sent']);
+            azohoDelivery($this->services, $this->shop, $this->package)->payment($this->connection->id(), azohoCapture());
+            $this->fake->advance(600);
+        }
+
+        $change->call($this);
+        $row = DB::table(InvoiceDocuments::TABLE)->where('doc_type', 'invoice')->first();
+
+        expect(DB::table('azoho_accepted_differences')->orderBy('id')->value('end_reason'))->toBe($ended)
+            ->and((bool) $row->drift_flag)->toBe($flag)
+            ->and(str_contains(($this->list)('differs'), '/accept-difference"'))->toBe($shown === 'differs')
+            ->and(str_contains(($this->list)(), 'class="azoho-needs"'))->toBe($shown === 'differs' || $row->status === InvoiceDocuments::DELETED)
+            ->and(str_contains(($this->list)('differs_accepted'), 'Difference accepted'))->toBe($shown === 'accepted');
+
+        if ($shown === 'differs') {
+            $this->fake->advance(600);
+            // The first try may only correct the total the list shows of the order.
+            expect(in_array(200, [($this->again)(), ($this->again)()], true))->toBeTrue()
+                ->and(DB::table('azoho_accepted_differences')->whereNull('ended_at')->count())->toBe(1);
+        }
+    })->with(function () {
+        $zoho = fn (array $values): Closure => function () use ($values): void { ($this->zoho)($values); ($this->check)(); };
+        $line = function (): void { ($this->zoho)(($this->line)(['name' => 'Third'])); ($this->check)(); };
+        $order = fn (array $values): Closure => function () use ($values): void { ($this->save)($values); };
+        $third = ['lines' => [azohoLine(['name' => 'Third'])]];
+        $format = function (): void { DB::table('azoho_accepted_differences')->update(['hash_version' => 0]); ($this->zoho)([]); ($this->check)(); };
+        $delete = function (): void { $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'] = []; $this->fake->advance(8 * 86400); ($this->check)(); };
+        $reopen = function (): void { ($this->zoho)(['status' => 'void']); ($this->check)(); ($this->zoho)(['status' => 'sent']); ($this->check)(); };
+
+        yield 'another total: paid in part' => ['total', $zoho(['status' => 'partially_paid', 'balance' => 33.0]), null, true, 'accepted'];
+        yield 'another total: the same again' => ['total', function (): void { ($this->again)(); }, null, true, 'accepted'];
+        yield 'another total: accepted anew before the check' => ['total', function (): void { ($this->zoho)(($this->line)(['name' => 'Third'])); $this->fake->advance(600); ($this->again)(); }, 'invoice_changed', true, 'accepted'];
+        yield 'another total: a third one' => ['total', $zoho(['total' => 140.0]), 'invoice_changed', true, 'differs'];
+        yield 'another total: equal in Zoho' => ['total', $zoho(['total' => 123.0]), 'equal', false, 'none'];
+        yield 'another total: equal but for the rounding' => ['total', $zoho(['total' => 123.03]), 'equal', false, 'none'];
+        yield 'another total: the order takes it' => ['total', $order(['total' => new \Elcreator\aFina\Events\Money(13300, 'EUR')]), 'equal', true, 'differs'];
+        yield 'another total: the order changes' => ['total', $order(['total' => new \Elcreator\aFina\Events\Money(12000, 'EUR')]), 'order_changed', true, 'differs'];
+        yield 'a draft: the order changes, its total was edited in Zoho' => ['draft', $order($third), 'order_changed', true, 'differs'];
+        yield 'a draft: rewritten as nobody edited it' => ['draft', function () use ($third): void {
+            DB::table(InvoiceDocuments::TABLE)->update(['drift_note' => null, 'exported_total' => null]);
+            ($this->save)($third);
+        }, 'order_changed', false, 'none'];
+        yield 'another language: the order is as it was invoiced again' => ['language', $order([]), 'equal', false, 'none'];
+
+        foreach (['lines', 'sent by hand'] as $kind) {
+            yield "{$kind}: nothing happens" => [$kind, fn () => ($this->check)(), null, true, 'accepted'];
+            yield "{$kind}: another line in Zoho" => [$kind, $line, 'invoice_changed', true, 'differs'];
+            yield "{$kind}: one cent in Zoho" => [$kind, $zoho(['total' => 123.01]), 'invoice_changed', true, 'differs'];
+            yield "{$kind}: another total in Zoho" => [$kind, $zoho(['total' => 140.0]), 'invoice_changed', true, 'differs'];
+            yield "{$kind}: another line of the order" => [$kind, $order($third), 'order_changed', true, 'differs'];
+            yield "{$kind}: another total of the order" => [$kind, $order(['total' => new \Elcreator\aFina\Events\Money(12000, 'EUR')]), 'order_changed', true, 'differs'];
+            yield "{$kind}: another line of the failed order" => [$kind, $order(['status' => 13] + $third), 'order_changed', true, 'differs'];
+            yield "{$kind}: the order is as it was invoiced again" => [$kind, $order([]), 'order_changed', false, 'none'];
+            yield "{$kind}: another version of aZoho" => [$kind, $format, 'format', true, 'differs'];
+            yield "{$kind}: void" => [$kind, $zoho(['status' => 'void']), 'void', true, 'none'];
+            yield "{$kind}: void and open again" => [$kind, $reopen, 'void', true, 'differs'];
+        }
+
+        // The status check does not read a paid one again.
+        yield 'lines: deleted' => ['lines', $delete, 'deleted', true, 'none'];
+    });
+
+    it('asks nothing about a void or deleted invoice', function (string $status) {
+        ($this->differ)();
+        DB::table(InvoiceDocuments::TABLE)->update(['status' => $status]);
+
+        expect(($this->list)())->not->toContain('The total was changed')->not->toContain('accept-difference')
+            ->and(substr_count(($this->list)('differs'), '<tr'))->toBe(0);
+    })->with([InvoiceDocuments::VOID, InvoiceDocuments::DELETED]);
+
+    it('is refused without the permission, a reason or what was shown, and promises no retry', function () {
+        ($this->differ)();
+        $post = function (...$arguments): array {
+            $response = ($this->act)('accept-difference', ...$arguments);
+
+            return [$response->getStatusCode(), json_decode((string) $response->getContent(), true)['error']];
+        };
+
+        expect($post(user: 8, body: $this->form))->toBe([403, 'azoho.access.forbidden'])
+            ->and(($this->list)('', 8))->toContain('The total was changed in Zoho')->not->toContain('accept-difference')
+            ->and($post(body: ['reason' => ' '] + $this->form))->toBe([422, 'azoho.order.reason_missing'])
+            ->and($post(body: ['reason' => 'R']))->toBe([409, 'azoho.difference.changed'])
+            ->and($post(body: ['invoice_total' => ['133']] + $this->form))->toBe([409, 'azoho.difference.changed'])
+            ->and($post(order: '999', body: $this->form))->toBe([404, 'azoho.order.not_found']);
+
+        $this->fake->inject(\Elcreator\aZoho\Testing\Fault::serverError(), 'GET', '/books/v3/invoices/*', 10);
+        expect(json_decode((string) ($this->act)('accept-difference', body: $this->form)->getContent(), true))->toBe(['ok' => false, 'error' => 'azoho.http.5xx', 'message' => 'Zoho had a server error.'])
+            ->and(DB::table('azoho_accepted_differences')->count())->toBe(0);
+    });
+
+    it('keeps the name of the manager', function () {
+        $access = new ManagerAccess(fn () => 7);
+        expect($access->name(7))->toBeNull();
+        Schema::create('users', function ($t) { $t->unsignedInteger('id'); $t->string('username'); });
+        DB::table('users')->insert(['id' => 7, 'username' => 'eva']);
+        expect($access->name(7))->toBe('eva');
+        Schema::table('user_attributes', fn ($t) => $t->string('fullname')->default(''));
+        DB::table('user_attributes')->where('internalKey', 7)->update(['fullname' => 'Eva Nová']);
+        expect($access->name(7))->toBe('Eva Nová')->and($access->name(99))->toBeNull();
     });
 });
 

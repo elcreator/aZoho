@@ -31,6 +31,7 @@ use Elcreator\aZoho\Console\PollCommand;
 use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
+use Elcreator\aZoho\Differences\DifferenceAcceptor;
 use Elcreator\aZoho\Http\KernelThrottleStore;
 use Elcreator\aZoho\Http\ThrottleStore;
 use Elcreator\aZoho\Http\ZohoClientFactory;
@@ -211,6 +212,13 @@ class aZohoServiceProvider extends ServiceProvider
             self::package($app),
             // A payment that came before the invoice goes on at once.
             static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(Consumers::invoiceSubject($order->source, $order->localId)),
+        ));
+        $this->app->singleton(DifferenceAcceptor::class, static fn ($app) => new DifferenceAcceptor(
+            $app->make(InvoiceExporter::class),
+            $app->make(InvoiceDocuments::class),
+            $app->make(OrderSource::class),
+            $app->make(ZohoClientFactory::class),
+            self::package($app),
         ));
         $this->app->singleton(PaymentExporter::class, static fn ($app) => new PaymentExporter(
             $app->make(InvoiceExporter::class),

@@ -28,4 +28,6 @@ Route::post('/connections/{id}/metadata/enqueue', [TabActionsController::class, 
 Route::post('/orders/{type}/{order}/push', [TabActionsController::class, 'pushOrder'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_push');
 // Looks again at the waiting cancellation of the order, which voids its invoice when nothing forbids it.
 Route::post('/orders/{type}/{order}/void', [TabActionsController::class, 'voidOrder'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_void');
+// Accepts that the invoice of the order differs from it, as both are now; changes nothing in Zoho.
+Route::post('/orders/{type}/{order}/accept-difference', [TabActionsController::class, 'acceptDifference'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_accept_difference');
 Route::post('/connections/{id}/disconnect', [ConnectionsController::class, 'disconnect'])->where('id', $uuid)->name('azoho.manager.disconnect');

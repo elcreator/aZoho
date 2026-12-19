@@ -491,6 +491,21 @@ it('sends nothing for an order that became wrong after a create that never arriv
         ->and(($this->export)())->toMatchArray(['number' => 'INV-000001', 'status' => 'sent']);
 });
 
+it('still flags a change of the order the draft did not get, once the draft was sent by hand and paid', function () {
+    $export = azohoInvoices($this->services, $shop = azohoShop([azohoSimpleOrder()]), $package = ['policy' => ['update_draft' => false]])['exporter'];
+    $id = $export->export($shop->orders['813'], $this->connection, InvoiceTrigger::MANUAL)['invoice_id'];
+    $shop->orders['813'] = $changed = azohoSimpleOrder(['lines' => [azohoLine(['name' => 'Other'])]]);
+    $export->orderChanged($changed, $this->connection);
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    $invoices[$id]['status'] = 'sent';
+
+    expect($export->opensForPayment($changed, $this->connection))->toBeFalse()
+        ->and((array) ($this->row)())->toMatchArray(['status' => 'sent', 'drift_flag' => 1, 'drift_note' => 'order_changed']);
+    // Until the order is again as it was invoiced.
+    $export->orderChanged(azohoSimpleOrder(), $this->connection);
+    expect((int) ($this->row)()->drift_flag)->toBe(0);
+});
+
 it('looks at the draft in Zoho before it finalizes it', function (string $change, string $status, ?string $drift) {
     ($this->export)(['invoice' => ['create_as_draft_only' => true]]);
     $id = ($this->row)()->zoho_id;

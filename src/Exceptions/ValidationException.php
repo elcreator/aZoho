@@ -40,6 +40,15 @@ final class ValidationException extends AZohoException
     /** No cancellation of the order waits that could void its invoice, or the order is not cancelled. */
     public const VOID_NOT_WAITING = 'azoho.order.void_not_waiting';
 
+    /** The order has no open invoice that differs from it, so there is nothing to accept. */
+    public const DIFFERENCE_NONE = 'azoho.difference.none';
+
+    /** The invoice has another currency in Zoho than the order, so their amounts say nothing beside each other. */
+    public const DIFFERENCE_CURRENCY = 'azoho.difference.currency';
+
+    /** The order or its invoice is not the one whose difference a person was shown. */
+    public const DIFFERENCE_CHANGED = 'azoho.difference.changed';
+
     /** An action a person has to give a reason for came without one. */
     public const REASON_MISSING = 'azoho.order.reason_missing';
 

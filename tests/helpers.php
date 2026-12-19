@@ -611,6 +611,14 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), azohoPackage($package), $services['logger']);
 }
 
+/** The acceptance of differences, wired as the provider wires it. */
+function azohoAcceptor(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Differences\DifferenceAcceptor
+{
+    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders] = azohoInvoices($services, $shop, $package);
+
+    return new \Elcreator\aZoho\Differences\DifferenceAcceptor($exporter, $documents, $orders, $services['clients'], azohoPackage($package));
+}
+
 /** A payment of order 813 in aFina's ledger. */
 function azohoShopPayment(int $captured, int $refunded): void
 {

@@ -83,6 +83,8 @@ final class InvoiceDelivery
     private function cancelled(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
     {
         ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+        // Nothing else looks at a cancelled order again.
+        $this->exporter->accepted($order, $connection);
 
         return $before === InvoiceCanceller::CANCELLED || ($after !== null && $after !== InvoiceCanceller::CANCELLED)
             ? ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId]

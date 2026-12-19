@@ -10,6 +10,7 @@ use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Manager\Ui;
 use Elcreator\aZoho\Delivery\OrdersSubscriber;
 use Elcreator\aZoho\Delivery\WaitingDeliveries;
+use Elcreator\aZoho\Differences\AcceptedDifferences;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Jobs\PushJob;
@@ -30,8 +31,9 @@ final class OrdersPanel
 
     private const PAGE = 20;
 
-    /** The filter value for invoices that differ from their order. */
+    /** The filter values for open invoices that differ from their order, and for those whose difference was accepted. */
     private const DIFFERS = 'differs';
+    private const ACCEPTED = 'differs_accepted';
 
     private const STATUSES = [InvoiceDocuments::DRAFT, 'sent', 'viewed', 'unpaid', 'overdue', 'partially_paid', 'paid', InvoiceDocuments::VOID, InvoiceDocuments::DELETED];
 
@@ -56,7 +58,7 @@ final class OrdersPanel
             default => [self::first($all)],
         };
         $page = self::page($filters);
-        $choices = [self::DIFFERS => Lang::get('orders_differs')];
+        $choices = [self::DIFFERS => Lang::get('orders_differs'), self::ACCEPTED => Lang::get('orders_differs_accepted')];
 
         foreach (self::STATUSES as $value) {
             $choices[$value] = self::status($value);
@@ -87,6 +89,7 @@ final class OrdersPanel
         $rows = array_slice($rows, 0, self::PAGE);
         $complete = true;
         $cells = [];
+        $accepted = AcceptedDifferences::of(array_map(static fn (object $row) => (int) $row->id, $rows));
 
         foreach ($shown as $connection) {
             $mine = array_filter($rows, static fn (object $row) => $row->connection_id === $connection->id());
@@ -102,7 +105,7 @@ final class OrdersPanel
 
             foreach ($mine as $at => $row) {
                 $key = WaitingDeliveries::key(...self::order($row));
-                $cells[$at] = $this->row($connection, $row, $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1, $manage, $ui);
+                $cells[$at] = $this->row($connection, $row, $accepted[(int) $row->id] ?? [], $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1, $manage, $ui);
             }
         }
 
@@ -123,7 +126,11 @@ final class OrdersPanel
         $q === '' || $query->where('local_type', $type)->where('local_id', $q);
 
         if ($status !== '') {
-            $status === self::DIFFERS ? $query->where('drift_flag', true) : $query->where('status', $status);
+            match ($status) {
+                self::DIFFERS => AcceptedDifferences::whereOpen($query->where('drift_flag', true)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED]), false),
+                self::ACCEPTED => AcceptedDifferences::whereOpen($query),
+                default => $query->where('status', $status),
+            };
         }
 
         return $query->orderByDesc('id')->offset(($page - 1) * self::PAGE)->limit(self::PAGE + 1)
@@ -144,10 +151,11 @@ final class OrdersPanel
     }
 
     /**
+     * @param list<object> $accepted every acceptance of the difference of this invoice, the latest first
      * @param list<DeliveryRecord> $waiting
      * @return array{0: list<string>, 1: bool} the cells, and whether the order needs somebody
      */
-    private function row(Connection $connection, object $row, array $waiting, bool $queued, bool $named, bool $manage, Ui $ui): array
+    private function row(Connection $connection, object $row, array $accepted, array $waiting, bool $queued, bool $named, bool $manage, Ui $ui): array
     {
         $url = ZohoLinks::invoice($connection, (string) $row->zoho_id);
         $money = static fn (mixed $amount): string => Decimal::round(Decimal::of((string) $amount), InvoiceBuilder::precision($connection, (string) $row->currency)) . ' ' . $row->currency;
@@ -165,7 +173,11 @@ final class OrdersPanel
             $attention[] = self::t('orders_deleted');
         }
 
-        if ((bool) $row->drift_flag) {
+        // Nothing is left to correct on a void or deleted invoice.
+        $differs = $open && (bool) $row->drift_flag;
+        $agreed = $open && $accepted !== [] && $accepted[0]->ended_at === null ? $accepted[0] : null;
+
+        if ($differs && $agreed === null) {
             $attention[] = self::t(match ($row->drift_note) {
                 InvoiceDocuments::ORDER_CHANGED => 'orders_drift_changed',
                 InvoiceDocuments::EDITED => 'orders_drift_edited',
@@ -176,6 +188,8 @@ final class OrdersPanel
 
         $due = array_filter($waiting, WaitingDeliveries::isDue(...));
         $needs = $attention !== [] || count($waiting) > count($due);
+        $agreed === null || $attention[] = self::badge(self::t('orders_accepted'), 'is-ok') . ' ' . self::acceptance($agreed, $money, $ui)
+            . ($row->status === InvoiceDocuments::DRAFT ? ' ' . self::t('orders_accepted_draft') : '') . ($url === null ? '' : ' ' . self::link($url, 'orders_open', true));
         $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
         $actions = '';
         // The router refuses an action over any other connection.
@@ -189,6 +203,18 @@ final class OrdersPanel
 
         if ($manage && $open && $due === [] && array_filter($waiting, WaitingDeliveries::isCancellation(...)) !== []) {
             $actions .= self::void((string) $row->local_type, (string) $row->local_id, $ui);
+        }
+
+        if ($manage && $differs && $agreed === null && $row->local_total !== null) {
+            $actions .= self::accept($row, $ui);
+        }
+
+        $past = array_filter($accepted, static fn (object $one) => $one->ended_at !== null);
+
+        if ($past !== []) {
+            $attention[] = '<details class="af-act"><summary>' . self::t('orders_accepted_past', ['n' => count($past)]) . '</summary>' . implode('', array_map(static fn (object $one) => '<p class="af-small">'
+                . self::acceptance($one, $money, $ui) . ' ' . self::t('orders_accepted_ended', ['time' => $ui->time($one->ended_at . ' UTC')]) . ' '
+                . self::t('orders_accepted_end_' . $one->end_reason) . '</p>', $past)) . '</details>';
         }
 
         return [[self::e((string) $row->local_id) . ($named ? '<div class="af-small af-muted">' . self::e(self::name($connection)) . '</div>' : '')
@@ -253,6 +279,27 @@ final class OrdersPanel
         $form = self::orderAction($type, $order, 'void', '<label>' . self::t('orders_reason') . '<input type="text" name="reason" required maxlength="500"></label>', 'orders_void', $ui);
 
         return $form === '' ? '' : '<details class="af-act"><summary>' . self::t('orders_void') . '</summary><p class="af-small">' . self::t('orders_void_help') . '</p>' . $form . '</details>';
+    }
+
+    /** @param \Closure(mixed): string $money */
+    private static function acceptance(object $accepted, \Closure $money, Ui $ui): string
+    {
+        return self::t('orders_accepted_text', [
+            'invoice' => $money($accepted->invoice_total),
+            'order' => $money($accepted->order_total),
+            'user' => ($accepted->accepted_by_name ?? '') !== '' ? $accepted->accepted_by_name : Lang::get('orders_accepted_manager', ['id' => $accepted->accepted_by]),
+            'time' => $ui->time($accepted->accepted_at . ' UTC'),
+        ]) . ' ' . self::t('orders_accepted_reason') . ' ' . self::e((string) $accepted->reason);
+    }
+
+    /** The form names the totals the person sees, so that no other pair is accepted. */
+    private static function accept(object $row, Ui $ui): string
+    {
+        $fields = '<input type="hidden" name="invoice_total" value="' . self::e(Decimal::of((string) $row->total)) . '"><input type="hidden" name="order_total" value="' . self::e(Decimal::of((string) $row->local_total)) . '">'
+            . '<label>' . self::t('orders_reason') . '<input type="text" name="reason" required maxlength="500"></label>';
+        $form = self::orderAction((string) $row->local_type, (string) $row->local_id, 'accept-difference', $fields, 'orders_accept', $ui);
+
+        return $form === '' ? '' : '<details class="af-act"><summary>' . self::t('orders_accept') . '</summary><p class="af-small">' . self::t('orders_accept_help') . '</p>' . $form . '</details>';
     }
 
     /** @return array{0: string, 1: string} source and local id */

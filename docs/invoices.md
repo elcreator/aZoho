@@ -81,6 +81,7 @@ when:
   changed in Zoho is left as it is and flagged, until its total is the one of the order again.
 - An invoice that is **sent or paid** is never rewritten, only flagged as `order_changed`. Correct it in Zoho. The flag
   goes away if the order returns to what was invoiced.
+- A difference you [accepted](manager.md#accepting-a-difference) leaves the invoice as it is, also a draft, until the order or the invoice changes.
 - A **cancelled** order voids its unpaid invoice, see below.
 - Payment and delivery changes do not touch the invoice; captured money is [recorded on it](payments.md).
 

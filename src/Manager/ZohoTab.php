@@ -13,6 +13,7 @@ use Elcreator\aZoho\aZohoServiceProvider;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Http\Controllers\TabActionsController;
 use Elcreator\aZoho\Jobs\MetadataJob;
+use Elcreator\aZoho\Jobs\StatusJob;
 use Elcreator\aZoho\Readiness\Readiness;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Readiness\ReadinessItem;
@@ -20,6 +21,7 @@ use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\ZohoLinks;
+use Elcreator\aZoho\Sync\StatusPoller;
 use Illuminate\Container\Container;
 
 /**
@@ -33,11 +35,14 @@ final class ZohoTab
     public const LABEL = 'aZoho::global.tab_zoho';
     public const FILTERS = ['connection'];
 
+    private const DELETED_SHOWN = 10;
+
     public function __construct(
         private readonly ZohoConnections $connections,
         private readonly ReadinessChecker $readiness,
         private readonly ManagerAccess $access,
         private readonly TaskQueue $jobs,
+        private readonly StatusPoller $poller,
     ) {
     }
 
@@ -102,6 +107,7 @@ final class ZohoTab
             . self::badge(self::e($connection->status()), $connection->status() === 'active' ? 'is-ok' : 'is-warn') . ' '
             . self::badge(self::t('module_col_export') . ': ' . self::t($exporting ? 'module_export_on' : 'module_export_off'), $exporting ? 'is-ok' : '') . '</p>'
             . $this->readiness($connection, $this->readiness->check($connection), $exporting, $ui)
+            . $this->invoices($connection, $exporting, $ui)
             . $this->organization($connection, $manage, $ui) . '</section>';
     }
 
@@ -141,6 +147,36 @@ final class ZohoTab
         };
 
         return $href === null ? '' : ' <a href="' . self::e($href) . '">' . self::t('readiness_fix_' . $item->fix) . '</a>';
+    }
+
+    /** When the exported invoices were last checked in Zoho, what keeps the check from running, and the invoices deleted there. */
+    private function invoices(Connection $connection, bool $exporting, Ui $ui): string
+    {
+        $deleted = $this->poller->deleted($connection, self::DELETED_SHOWN + 1);
+        $wanted = $this->poller->wanted($connection);
+
+        if (!$exporting && $deleted === []) {
+            return '';
+        }
+
+        $checked = $this->poller->checkpoint($connection)?->lastSuccessAt;
+        $job = $wanted ? StatusJob::last($this->jobs, $connection->id()) : null;
+        $alert = static fn (string $class, string $html) => '<p class="af-alert ' . $class . '" role="status">' . $html . '</p>';
+        $html = '<h3>' . self::t('poll_title') . '</h3><p class="af-muted">' . ($checked === null ? self::t('poll_never') : self::t('poll_last', ['time' => $ui->time($checked->toIso8601String())]))
+            . ($wanted || $checked === null ? '' : ' ' . self::t('poll_off')) . '</p>'
+            . match ($job?->state) {
+                JobStatus::RETRY => $alert('af-warn', self::t('poll_retry', ['error' => (string) $job->lastError])),
+                JobStatus::DEAD => $alert('af-error', self::t('poll_failed', ['error' => $job->remedy !== null ? Lang::get($job->remedy) : (string) $job->lastError])),
+                default => '',
+            };
+
+        if ($deleted === []) {
+            return $html;
+        }
+
+        $names = array_map(static fn (object $row) => trim($row->zoho_number . ' (' . Lang::get('poll_order', ['order' => $row->local_id]) . ')'), array_slice($deleted, 0, self::DELETED_SHOWN));
+
+        return $html . $alert('af-warn', self::t('poll_deleted', ['list' => implode(', ', $names) . (count($deleted) > self::DELETED_SHOWN ? ', …' : '')]));
     }
 
     private function organization(Connection $connection, bool $manage, Ui $ui): string

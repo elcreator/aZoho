@@ -589,3 +589,12 @@ function azohoRefundItem(array $services, Connection $connection): string
 {
     return (string) $services['clients']->forConnection($connection)->post('/items', ['name' => 'Refund', 'rate' => 0])->json('item.item_id');
 }
+
+/** The status check of exported invoices, wired as the provider wires it. */
+function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Sync\StatusPoller
+{
+    ['exporter' => $exporter, 'documents' => $documents] = azohoInvoices($services, $shop, $package);
+
+    return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), azohoPackage($package), $services['logger']);
+}

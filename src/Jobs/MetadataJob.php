@@ -40,10 +40,16 @@ final class MetadataJob implements JobHandlerInterface
             $connection->id(), principal: PrincipalReference::system('azoho'));
     }
 
-    /** The last refresh asked for, null when there is none. The queue finds a job by its id only, so the id is read from its table. */
+    /** The last refresh asked for, null when there is none. */
     public static function last(TaskQueue $jobs, string $connectionId): ?JobStatus
     {
-        $id = DB::table(JobTable::TABLE)->where('job_type', self::TYPE)->where('deduplication_key', $connectionId)
+        return self::lastOf($jobs, self::TYPE, $connectionId);
+    }
+
+    /** The last job of a type for a connection. The queue finds a job by its id only, so the id is read from its table. */
+    public static function lastOf(TaskQueue $jobs, string $type, string $connectionId): ?JobStatus
+    {
+        $id = DB::table(JobTable::TABLE)->where('job_type', $type)->where('deduplication_key', $connectionId)
             ->orderByDesc('created_at')->orderByDesc('updated_at')->value('id');
 
         return $id === null ? null : $jobs->status(new JobId((string) $id));

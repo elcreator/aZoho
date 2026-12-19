@@ -140,7 +140,7 @@ cancelled even when you open the invoice again.
 ## No second invoice
 
 Every step is recorded before it is sent. After a timeout or a crash aZoho looks in Zoho for an invoice with the
-reference and the customer it sent, even if the order changed since, and adopts it. It sends again only when Zoho has none. If Zoho has several, it
+reference and the customer it sent, even if the order changed since, and adopts it. It sends again only when Zoho still has none 10 minutes after the request. If Zoho has several, it
 chooses none and waits (`azoho.operation.in_doubt_ambiguous`): delete or re-reference the wrong one. With
 `dedupe.custom_field_api_name` aZoho also writes its own key into that custom field and recognises its invoice by it.
 

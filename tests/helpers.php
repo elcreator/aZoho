@@ -563,6 +563,18 @@ function azohoOrderEvent(string $type = 'OrderUpdated', string $orderId = '813',
     return azohoEvent($type, 'scommerce', 'order', $orderId, $payload + ['environment' => 'live']);
 }
 
+/** Runs it as if the kernel's clock were that much later, e.g. when a request without an answer can no longer arrive. */
+function azohoLater(int $seconds, callable $call): mixed
+{
+    Carbon::setTestNow(Carbon::now()->addSeconds($seconds));
+
+    try {
+        return $call();
+    } finally {
+        Carbon::setTestNow();
+    }
+}
+
 /** What an event does to the invoices of a connection, over {@see azohoInvoices()}. */
 function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
 {

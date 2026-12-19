@@ -128,9 +128,14 @@ it('A4: a crash before the reference or the row is stored continues from the sto
 it('sends again only after Zoho proved the invoice absent', function () {
     $this->fake->inject(Fault::timeout(), 'POST', AZOHO_INVOICES);
     azohoCatch(fn () => ($this->export)());
-    $receipt = ($this->export)();
+    // It may still arrive: a second one now could be one too many.
+    $early = azohoCatch(fn () => ($this->export)());
+    $sent = count($this->fake->calls('POST', AZOHO_INVOICES));
+    $receipt = azohoLater(610, $this->export);
 
-    expect($receipt)->toMatchArray(['adopted' => false, 'number' => 'INV-000001'])
+    expect($early)->toBeInstanceOf(InDoubtException::class)
+        ->and($sent)->toBe(1)
+        ->and($receipt)->toMatchArray(['adopted' => false, 'number' => 'INV-000001'])
         ->and($this->fake->records('invoices'))->toHaveCount(1);
 });
 
@@ -157,7 +162,7 @@ it('tells its own invoice by the dedupe field from one made by hand with the sam
     $contact = array_values($this->fake->records('contacts'))[0]['contact_id'];
     $byHand = $this->services['clients']->forConnection($this->connection)
         ->post('/invoices', ['customer_id' => $contact, 'reference_number' => 'DEMO-813', 'line_items' => [['name' => 'By hand', 'rate' => 1]]])->json('invoice.invoice_id');
-    $receipt = ($this->export)($package);
+    $receipt = azohoLater(610, fn () => ($this->export)($package));
 
     expect($receipt['invoice_id'])->not->toBe($byHand)
         ->and($receipt['adopted'])->toBeFalse()
@@ -477,7 +482,7 @@ it('sends nothing for an order that became wrong after a create that never arriv
     azohoCatch(fn () => ($this->export)());
     $order = $this->shop->orders['813'];
     ($this->change)(['total' => new Money(1, 'EUR')]);
-    $e = azohoCatch(fn () => ($this->export)());
+    $e = azohoLater(610, fn () => azohoCatch(fn () => ($this->export)()));
     $none = $this->fake->records('invoices');
     $this->shop->orders['813'] = $order;
 

@@ -338,13 +338,12 @@ final class InvoiceExporter
         }
 
         $client = $this->clients->forConnection($connection);
-        $lost = false;
         $ambiguous = [];
 
         try {
             // One create per order: an order corrected after a refusal is not another request.
             $invoice = $this->operations->write($connection, 'invoice.create', $key, ['order' => ConnectionRouter::orderType($order) . '-' . $order->localId],
-                function () use ($order, $client, $draft, $refused, $none, $connection, &$lost): array {
+                function () use ($order, $client, $draft, $refused, $none, $connection): array {
                     if ($draft === null) {
                         throw $refused;
                     }
@@ -352,23 +351,20 @@ final class InvoiceExporter
                     $this->references->attach(new ReferenceBinding($this->query($order, $connection, self::ATTEMPT), self::attemptId($order, $connection), self::sent($order, $draft)));
 
                     if (!$this->stillExportable($order)) {
-                        // The cancellation then waits for the one sent before.
-                        throw $lost ? new InDoubtException('The order may not be invoiced any more, and an invoice sent a moment ago may still appear in Zoho.') : $none;
+                        throw $none;
                     }
 
                     return $this->send($client, $draft, $connection);
                 },
-                function (OperationContext $context) use ($order, $client, $draft, $connection, $key, $adopt, &$lost, &$ambiguous): Recovery {
+                function (OperationContext $context) use ($order, $client, $draft, $connection, $key, &$ambiguous): Recovery {
                     $found = $this->search($client, $this->attempt($order, $connection) ?? self::sent($order, $draft), $connection, $key);
 
                     if ($found === null) {
                         return Recovery::inconclusive('Zoho returned more invoices than one page for the reference.');
                     }
 
-                    $lost = $found === [] && ZohoOperations::mayStillLand($context->lastDispatchedAt ?? $context->createdAt);
-
-                    // Nobody looks for it again after this.
-                    if ($lost && $adopt) {
+                    // Neither a second one nor the end of a cancellation may come before it.
+                    if ($found === [] && ZohoOperations::mayStillLand($context->lastDispatchedAt ?? $context->createdAt)) {
                         return Recovery::inconclusive('The invoice was sent a moment ago and may still appear in Zoho.');
                     }
 

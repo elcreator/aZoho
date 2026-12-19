@@ -335,6 +335,55 @@ it('ends with a rewrite that was on its way when somebody accepted', function ()
     expect($state)->toBe('done')->and(($this->ended)())->not->toBeNull()->and(($this->all)())->toHaveCount(1);
 });
 
+it('keeps an acceptance of the draft as it was just rewritten, and ends one of the draft before', function (bool $after, float $total, bool $readable, ?string $ended) {
+    $this->package = ['invoice' => ['create_as_draft_only' => true]];
+    $id = ($this->export)();
+    $this->package = [];
+    DB::table('azoho_documents')->update(['total' => $total, 'drift_flag' => true, 'drift_note' => 'order_changed']);
+    ($this->edit)($id, ['total' => $total, 'balance' => $total]);
+    $this->fake->advance(600);
+    $this->shop->orders['813'] = azohoSimpleOrder(['revision' => 2, 'lang' => 'en']);
+    $state = 'waiting';
+    $accept = function () use (&$state, $total, $readable, $id): void {
+        $state = 'done';
+        ($this->accept)(invoice: (string) $total);
+        $readable || $this->fake->inject(Fault::serverError(), 'GET', "/books/v3/invoices/{$id}", 50);
+    };
+    $this->http->globalRequestMiddleware(function ($request) use (&$state, $accept, $after) {
+        if ($state === 'waiting' && $request->getMethod() === 'PUT') {
+            $state = 'sent';
+            $after || $accept();
+        }
+
+        return $request;
+    });
+    $this->http->globalResponseMiddleware(function ($response) use (&$state, $accept, $after, $total, $id) {
+        if ($state !== ($after ? 'sent' : 'done') || !isset(($body = json_decode((string) $response->getBody(), true))['invoice']) || $this->fake->calls('PUT') === []) {
+            return $response;
+        }
+
+        // Zoho calculates the same total as before for the new content.
+        $lines = [['name' => 'Rewritten'] + ($this->remote)($id)['line_items'][0]];
+        ($this->edit)($id, ['total' => $total, 'balance' => $total, 'line_items' => $lines]);
+        $state = 'answered';
+        !$after || $accept();
+
+        return $response->withBody(GuzzleHttp\Psr7\Utils::streamFor(json_encode(['invoice' => ($this->remote)($id)] + $body)));
+    });
+    $this->fake->clearJournal();
+    ($this->deliver)();
+
+    expect($state)->not->toBe('waiting')->and(($this->all)())->toHaveCount(1)->and(($this->ended)())->toBe($ended)
+        ->and($this->fake->calls('PUT'))->toHaveCount(1)
+        // Only a draft that differs no more is sent.
+        ->and(($this->remote)($id)['status'])->toBe($total === 123.0 ? 'sent' : 'draft');
+})->with([
+    'accepted after the rewrite' => [true, 133.0, true, null],
+    'accepted before it' => [false, 133.0, true, 'invoice_changed'],
+    'after it, but nothing differs any more' => [true, 123.0, true, 'equal'],
+    'Zoho does not tell which one it was' => [true, 133.0, false, 'invoice_changed'],
+]);
+
 it('leaves a refund as it is without an acceptance, and holds after it', function (bool $accept) {
     $this->package = ['refund' => ['export' => true]];
     $id = ($this->differing)();

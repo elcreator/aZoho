@@ -142,7 +142,7 @@ accept the new difference:
 
 An ended acceptance never comes back, also when the old amounts do. A change of the order counts once aFina delivered it; a change in Zoho
 once the [status check](status.md) saw it, so without the check only what an export, a payment or a cancellation finds ends it. The order
-of the lines does not matter.
+of the lines does not matter. When you accept while aZoho is just rewriting the draft, it holds only if it was made for the rewritten one.
 
 **Earlier acceptances** on the order lists the ended ones with their amounts, reason, and when and why they ended. They are kept in
 `azoho_accepted_differences`. The content itself is kept as a hash only; do not write personal data into the reason.

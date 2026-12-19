@@ -71,6 +71,7 @@ final class AcceptedDifferences
             'local_id' => $row->local_id,
             'currency' => $row->currency,
             'hash_version' => Content::VERSION,
+            'compare_tried_at' => $this->now(),
             'accepted_at' => $this->now(),
         ]);
     }
@@ -135,6 +136,12 @@ final class AcceptedDifferences
         $ended === null || $this->end($accepted, $ended);
     }
 
+    /** Puts an acceptance behind the others in {@see changed()}; before Zoho is asked, so that one it cannot answer for does not hold them up. */
+    public function trying(object $accepted): void
+    {
+        DB::table(self::TABLE)->where('id', $accepted->id)->update(['compare_tried_at' => $this->now()]);
+    }
+
     /**
      * Compares the invoice Zoho gave by id with the accepted one.
      *
@@ -172,13 +179,13 @@ final class AcceptedDifferences
             : $modified->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 
-    /** @return list<object> `azoho_documents` rows of accepted invoices Zoho changed since their content was compared */
+    /** @return list<object> `azoho_documents` rows of accepted invoices Zoho changed since their content was compared, the one waiting longest first */
     public function changed(string $connectionId, int $limit): array
     {
         return DB::table(self::TABLE . ' as a')->join(InvoiceDocuments::TABLE . ' as d', 'd.id', '=', 'a.open_document_id')
             ->where('a.connection_id', $connectionId)->whereNotNull('d.zoho_last_modified_at')
             ->where(static fn (Builder $q) => $q->whereNull('a.compared_modified_at')->orWhereColumn('a.compared_modified_at', '<', 'd.zoho_last_modified_at'))
-            ->orderBy('a.id')->limit($limit)->get(['d.*'])->all();
+            ->orderBy('a.compare_tried_at')->orderBy('a.id')->limit($limit)->get(['d.*'])->all();
     }
 
     /**

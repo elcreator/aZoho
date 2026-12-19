@@ -173,7 +173,7 @@ it('keeps one acceptance in force for an invoice beside the ended ones, re-runna
     $accepted->up();
     $accepted->up();
     $row = ['document_id' => 1, 'connection_id' => '0b7c5d2e-1f3a-4c5b-9d6e-7f8091a2b3c4', 'zoho_id' => '46', 'local_type' => 'scommerce.order', 'local_id' => '813', 'currency' => 'EUR', 'order_total' => 1,
-        'invoice_total' => 2, 'hash_version' => 1, 'order_hash' => str_repeat('a', 64), 'invoice_hash' => str_repeat('b', 64), 'accepted_by' => 7, 'reason' => 'R', 'accepted_at' => '2026-12-19 10:00:00'];
+        'invoice_total' => 2, 'hash_version' => 1, 'order_hash' => str_repeat('a', 64), 'invoice_hash' => str_repeat('b', 64), 'compare_tried_at' => '2026-12-19 10:00:00', 'accepted_by' => 7, 'reason' => 'R', 'accepted_at' => '2026-12-19 10:00:00'];
     DB::table('azoho_accepted_differences')->insert([['open_document_id' => null] + $row, ['open_document_id' => null] + $row, ['open_document_id' => 1] + $row]);
 
     expect(fn () => DB::table('azoho_accepted_differences')->insert(['open_document_id' => 1] + $row))->toThrow(QueryException::class)

@@ -42,7 +42,7 @@ check waits or runs, no second one is queued.
    so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
 3. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
    changed since they were last compared, as the list does not show their lines. One whose total changed is not read: the list says enough.
-   The others wait for the next run. Without accepted differences this costs nothing.
+   The others wait for the next run, where those not tried for the longest time come first. Without accepted differences this costs nothing.
 
 | | Requests |
 | --- | --- |

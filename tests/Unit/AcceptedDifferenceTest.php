@@ -7,8 +7,10 @@ use Elcreator\aFina\Commerce\ShippingMethod;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aZoho\Differences\Content;
+use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -402,6 +404,43 @@ it('goes on in the next run with the invoices a stopped check did not compare', 
     ($this->poll)();
     expect(($this->ended)())->toBe('invoice_changed');
 });
+
+it('gives every accepted invoice its turn when others cannot be compared', function (int $broken, Closure $break) {
+    $first = ($this->differing)();
+    ($this->accept)();
+    $document = (array) ($this->row)($first);
+    $acceptance = (array) ($this->all)()[0];
+    $ids = [$first];
+
+    for ($i = 2; $i <= $broken + 1; $i++) {
+        $ids[] = $id = $first . $i;
+        $copy = ['id' => 100 + $i, 'zoho_id' => $id, 'local_id' => (string) (900 + $i)];
+        DB::table('azoho_documents')->insert($copy + $document);
+        DB::table('azoho_accepted_differences')->insert(['document_id' => 100 + $i, 'open_document_id' => 100 + $i] + $copy + $acceptance);
+        $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$id] = ['invoice_id' => $id] + ($this->remote)($first);
+    }
+
+    $last = array_pop($ids);
+    array_walk($ids, fn (string $id) => $break($this, $id));
+    ($this->edit)($last, ['customer_id' => '999']);
+
+    foreach ([1, 2] as $run) {
+        $this->fake->advance(900);
+
+        try {
+            ($this->poll)();
+        } catch (AZohoException) {
+        }
+    }
+
+    expect(DB::table('azoho_accepted_differences')->whereNotNull('ended_at')->pluck('end_reason', 'zoho_id')->all())->toBe([$last => 'invoice_changed']);
+})->with([
+    'as many as one run reads, answered without their content' => [StatusPoller::COMPARES, fn ($t, $id) => ($t->edit)($id, ['line_items' => null])],
+    'one Zoho fails on every time, which ends the run' => [1, function ($t, $id) {
+        ($t->edit)($id, []);
+        $t->fake->inject(Fault::serverError(), 'GET', "/books/v3/invoices/{$id}", 50);
+    }],
+]);
 
 it('keeps an acceptance when Zoho answers without the invoice', function () {
     $id = ($this->differing)();

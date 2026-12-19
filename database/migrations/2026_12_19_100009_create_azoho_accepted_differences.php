@@ -32,6 +32,8 @@ return new class extends Migration {
             $table->unsignedBigInteger('order_revision')->default(0);
             // `last_modified_time` of the invoice its content was last compared at; null: compare again.
             $table->dateTime('compared_modified_at')->nullable();
+            // When its content was last compared or that was tried: the one waiting longest is next.
+            $table->dateTime('compare_tried_at');
             $table->unsignedInteger('accepted_by');
             $table->string('accepted_by_name', 100)->nullable();
             $table->string('reason', 500);

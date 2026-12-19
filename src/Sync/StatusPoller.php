@@ -257,6 +257,7 @@ final class StatusPoller
 
             $readAt = $this->clients->clock()->now();
             $accepted = $this->documents->accepted->open((int) $row->id);
+            $accepted === null || $this->documents->accepted->trying($accepted);
             $invoice = $this->invoices->raw($connection, (string) $row->zoho_id);
             $result['reread']++;
 

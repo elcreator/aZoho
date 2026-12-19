@@ -164,9 +164,21 @@ Details: [Payments](payments.md).
 Refunds also follow `payments.allow_default_account`, `payments.default_account_id`, `payments.defer_max_days` and
 `fx.payment_rate_source`. Details: [Refunds and credit notes](refunds.md).
 
+### Status check
+
+| Key | Type, default | Per connection | Meaning |
+| --- | --- | --- | --- |
+| `poll.enabled` | bool, `true` | yes | Checks in Zoho what became of the exported invoices. `false` sends no request for it. |
+| `poll.interval_minutes` | int, `15` | no | Minutes between two checks, 1 to 60 (more counts as 60). `0` leaves the check out of the scheduler; `azoho:poll` still runs it. |
+| `poll.overlap_seconds` | int, `300` | yes | How far before the last known change a check begins. Less than 60 counts as 60. |
+| `poll.max_pages` | int, `25` | yes | Pages of 200 invoices one run reads at most. The next run goes on there. |
+| `reconcile.stale_days` | int, `7` | yes | An open invoice not seen for so many days is read by id, which finds a deleted one. `0` switches that off. |
+
+Details: [Status of exported invoices](status.md).
+
 ### Not read yet
 
-These options belong to features that are not built: shipment triggers, retainers, fees, credit notes for a refused void, polling and webhooks. They have
+These options belong to features that are not built: shipment triggers, retainers, fees, credit notes for a refused void and webhooks. They have
 defaults in `config/aZoho.php` and no effect today.
 
 | Key | Default |
@@ -178,11 +190,7 @@ defaults in `config/aZoho.php` and no effect today.
 | `deposit.retainer_on_order` | `false` |
 | `fees.mode` | `none` |
 | `cancel.fallback_credit_note` | `false` |
-| `poll.interval_minutes` | `15` |
-| `poll.overlap_seconds` | `300` |
-| `poll.max_pages` | `25` |
 | `poll.adopt_by_reference` | `false` |
-| `reconcile.stale_days` | `7` |
 | `backfill.batch` | `200` |
 | `webhooks.enabled` | `false` |
 | `mcp.enabled` | `true` |

@@ -76,11 +76,6 @@ it('runs the deliveries again that wait for the order', function () {
 
     expect(DB::table('afina_wake_signals')->pluck('subject_key')->all())->toContain(Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '813'])->key());
 });
-    ($this->push)();
-    ($this->work)();
-
-    expect(implode("\n", $woken))->toContain('scommerce')->toContain('813');
-});
 
 it('makes no invoice for a cancelled order and says why an order stops', function () {
     $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9]);

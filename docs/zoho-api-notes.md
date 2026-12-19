@@ -195,6 +195,18 @@ Zoho's documentation confirms `POST /invoices/{id}/status/void`. The rest is con
 | An invoice fully paid and refunded by a credit note stays `paid` | to verify | Reads the credit notes themselves to see that they cover it |
 | A void invoice can become a draft again (`status/draft`) | verified (endpoint) | Never sends it; the docs tell the accountant to do it |
 
+### Status check (`src/Sync`)
+
+Only the fake confirms this.
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| `GET /invoices?last_modified_time=…` lists the invoices changed at or after that time, given as `2026-12-10T10:00:00+0000` | to verify | Stops after one page and says so when a row is more than a day older |
+| The rows have `invoice_id, invoice_number, status, total, balance, last_modified_time` | to verify | A missing field leaves what is stored |
+| A payment, credit, void or edit moves `last_modified_time` of its invoice; whether `overdue` does | to verify | An open invoice it misses is read by id after `reconcile.stale_days` |
+| The order of the list | not relied on | The start of the window stays until its last page is read |
+| A deleted invoice is in no list, and `GET /invoices/{id}` answers 404 | to verify | Reads by id only after a list was answered in the same run |
+
 ## Connecting (`src/OAuth`, `src/Organization`)
 
 - Callback rules (§7.2): one-time hashed state (10 minutes, bound to manager, connection and data centre), the

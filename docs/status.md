@@ -1,0 +1,66 @@
+# Status of exported invoices
+
+Your accountant works in Zoho Books: sends an invoice, enters a bank payment, voids or deletes a document. aZoho reads
+that back for the invoices it exported.
+
+> Tested against the fake of Zoho Books only. What is assumed is listed in
+> [Zoho API notes](zoho-api-notes.md#status-check-srcsync).
+
+## What it does
+
+The check **only reads Zoho** and looks only at invoices aZoho exported. Others are ignored.
+
+| In Zoho the invoice | aZoho |
+| --- | --- |
+| was sent, viewed, paid, became overdue, got another number | stores the status, number, total and balance. A draft that was sent becomes issued in aFina's documents |
+| was voided | stores it and cancels the document in aFina, once. aFina's event wakes deliveries that wait for the order |
+| was deleted | stores `deleted_remote`, writes one warning to the log and names the invoice on the [Zoho tab](manager.md). The document in aFina stays as it is |
+| was edited to another total | stores the new total and flags the invoice as `edited_in_zoho` when the difference to the order is more than `rounding.tolerance_max`. A flag `order_changed` stays |
+
+It never creates an invoice again, not for a void or deleted one either. A **paid invoice never becomes a payment of the
+order**: to aFina and the shop the order stays as paid or unpaid as it was. Record money you received outside the shop
+in the shop.
+
+An edit in Zoho still counts as one afterwards: a draft whose total you changed is not rewritten when the order changes,
+and an invoice with another total is not voided when the order is cancelled.
+
+When an export, a payment, a refund or a cancellation stores an invoice while a check is running, the check leaves that
+invoice alone and looks at it again next time.
+
+## When it runs and what it costs
+
+The CMS scheduler queues a check every `poll.interval_minutes` (15) for each active connection that exports and has
+exported an invoice; aFina's job worker runs it (`afina:jobs:drain`). `php artisan azoho:poll [key]` queues one now. While a
+check waits or runs, no second one is queued.
+
+1. It lists the invoices of the organization changed since the last check, 200 a request, at most `poll.max_pages` (25) a run.
+   A longer list goes on in the next run. The first check goes back to when aZoho last saw its invoices, at most
+   `reconcile.stale_days` (7).
+2. It reads up to 5 open invoices by id that it has not seen for `reconcile.stale_days`. A list never names a deleted invoice,
+   so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
+
+| | Requests |
+| --- | --- |
+| a run without changes | 1 |
+| a day of such runs, by default | 96 |
+| the most in one run, by default | 30 |
+
+They count against the same limits as the exports ([Zoho API limits](rate-limits.md)). Once 75 % of `rate.per_day` is used,
+the check stops until the next day and leaves the rest to the exports. After a limit of Zoho it waits as long as Zoho
+says and goes on at the page it had reached.
+
+With many open invoices, a deleted one is found later than after 7 days: 5 a run are 480 a day. A paid invoice deleted between
+two checks together with its payment is not noticed.
+
+## Switching it off
+
+- `poll.enabled` = `false`, in the package config or in the `azoho` object of one connection: no request is sent for it.
+- `poll.interval_minutes` = `0`: only `azoho:poll` starts a check.
+- `reconcile.stale_days` = `0`: invoices are not read by id, so deleted ones are not found.
+
+Without the check aZoho still updates an invoice whenever it exports, records a payment or cancels.
+
+## Not covered yet
+
+The status of customer payments and credit notes in Zoho is not read back. A payment entered or removed in Zoho shows in
+the status and balance of its invoice.

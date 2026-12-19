@@ -18,8 +18,23 @@ cancellations have to be voided in Zoho by hand. The cancellation of an order th
 While `refund.export` is off, which is the default, it ends only when you ignore it after settling the case in Zoho, or
 when aFina's limit for parked deliveries is reached.
 
+**Upgrade note: a check that starts by itself.** For every connection that exports and has exported an invoice, aZoho now asks
+Zoho every 15 minutes what became of its invoices. It only reads. It needs at least 1 request a run (96 a day), one more for each
+further 200 changed invoices of the organization, and up to 5 for open invoices not seen for 7 days; it stops for the day
+at 75 % of `rate.per_day`. The first runs also learn what happened before the update: an
+invoice voided in Zoho meanwhile becomes cancelled in aFina's documents and one sent there becomes issued, each with
+aFina's usual event once, and deleted ones are named on the Zoho tab. To switch it off, set `poll.enabled` to `false`, for all or for one connection,
+**before updating**. If your Zoho plan allows few requests, set `rate.per_day` to it or raise `poll.interval_minutes`. Run the migrations: exports need
+the new column `azoho_documents.exported_total`.
+
 ### Added
 
+- **Status of exported invoices.** aZoho reads back when an invoice was sent, paid, voided, edited or deleted in Zoho and
+  keeps its status, number, total and balance. aFina's documents follow a void and a sent draft once. A paid invoice never
+  becomes a payment of the order, and a void or deleted one is never created again. Invoices aZoho did not export are ignored. Runs as the job `azoho.sync`, every
+  `poll.interval_minutes` or with `azoho:poll`. New option `poll.enabled`; `poll.interval_minutes`, `poll.overlap_seconds`, `poll.max_pages` and
+  `reconcile.stale_days` are read now. Checked against the fake only. See [Status of exported invoices](docs/status.md).
+- `POST orders/{type}/{order}/push` of the aZoho module queues the export of one order, as `azoho:invoice:export` does at once.
 - **A Zoho tab in aFina's manager module** (aFina with package tabs, permission `azoho_view`): for each connection a
   readiness check that says what the invoice export still needs and links to where it is set, the organization as Zoho
   described it, and **Refresh reference data**, which queues the new job `azoho.metadata`. Opening the tab never calls

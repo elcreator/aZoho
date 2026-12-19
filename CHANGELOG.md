@@ -45,7 +45,9 @@ the new column `azoho_documents.exported_total`.
   and unchanged (`cancel.draft`, `cancel.unpaid`: `void` or `manual`). An invoice with payments or credits is never touched:
   the delivery waits for a person, or for settled credit notes that cover the whole invoice. A changed invoice, an unknown
   status and a refusal of Zoho wait too, each with its own code. A void and a credit note of the same invoice exclude each
-  other, also when both are handled at once (new column `azoho_documents.voiding_until`, run the migrations). An order taken back from its cancellation gets no second
+  other, also when both are handled at once (new column `azoho_documents.voiding_until`, run the migrations). An export
+  running while its order is cancelled creates or sends nothing more, or the cancellation waits for what is on its way. A create without an
+  answer that left no invoice in Zoho is sent again after 10 minutes, no longer at once. An order taken back from its cancellation gets no second
   invoice. Voiding was checked against the fake only. See [When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
 - **Credit notes for refunds**, off by default (`refund.export`). A refund becomes one Zoho credit note per order, built from
   the invoice as Zoho has it, applied to what is left to pay and refunded for the rest from your mapped account. Refunds of

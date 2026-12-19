@@ -4,9 +4,11 @@
 
 namespace Elcreator\aZoho\Operations;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationConflictException;
+use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
 use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -17,6 +19,7 @@ use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\TransientException;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Zoho writes through the kernel OperationRunner (§21, KR-1), keyed
@@ -33,6 +36,9 @@ final class ZohoOperations
     public const SCOPE = 'azoho';
 
     private const MAX_KEY = 191;
+
+    /** How long Zoho may still apply a write whose answer was lost. */
+    private const LANDING_SECONDS = 600;
 
     public function __construct(private readonly OperationRunner $runner)
     {
@@ -55,12 +61,32 @@ final class ZohoOperations
         return strlen($key) <= self::MAX_KEY ? $key : $build('h-' . substr(hash('sha256', $subject), 0, 32));
     }
 
+    /** Whether Zoho may still apply a write that was handed to its effect at `$sentAt` and got no answer. */
+    public static function mayStillLand(?\DateTimeInterface $sentAt): bool
+    {
+        return $sentAt !== null && $sentAt >= Carbon::now()->subSeconds(self::LANDING_SECONDS);
+    }
+
+    /**
+     * Whether one of these writes is running, or got no answer and may still be applied. Read from the table, as asking
+     * the runner would record a write nobody wants.
+     *
+     * @param list<string> $keys
+     */
+    public function open(array $keys): bool
+    {
+        return DB::table('afina_operations')->whereIn('idempotency_key', $keys)
+            ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value])
+            ->where('last_dispatched_at', '>=', Carbon::now()->subSeconds(self::LANDING_SECONDS))
+            ->exists();
+    }
+
     /**
      * Runs one write and returns what the effect (or the recovery) returned.
      *
      * @param array<string, mixed> $body what makes the request this one; its hash guards the key
      * @param callable(): array<string, mixed> $effect sends the write; returns the minimal result
-     * @param callable(): Recovery $recover looks the record up in Zoho after an unknown outcome
+     * @param callable(OperationContext): Recovery $recover looks the record up in Zoho after an unknown outcome
      * @param OperationClass $class FINANCIAL_WRITE for a write that finalizes a document or moves money (§21.1)
      * @return array<string, mixed>
      * @throws AZohoException the effect's own failure, InDoubtException while the outcome is open,
@@ -86,7 +112,7 @@ final class ZohoOperations
 
                     throw new OperationNotSentException($e->deliveryReason());
                 }
-            }, static fn () => $recover());
+            }, static fn (OperationContext $context) => $recover($context));
         } catch (OperationConflictException) {
             throw new ConflictException(ConflictException::REQUEST_CHANGED, "The operation {$key} was recorded with another request.", ['key' => $key]);
         }

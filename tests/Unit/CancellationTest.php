@@ -2,6 +2,7 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use Carbon\Carbon;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentStatus;
@@ -41,6 +42,13 @@ beforeEach(function () {
             'before' => $before === null ? null : json_encode(['status' => $before]), 'after' => json_encode(['status' => $after])]);
 
         return $event;
+    };
+    // Every way an order gets its invoice; each call is one more delivery of the same event.
+    $this->exports = function (string $path, array $package = []): Closure {
+        $events = ['order' => azohoOrderEvent('OrderCreated'), 'payment' => azohoCapture()];
+        $package = array_replace_recursive(['invoice' => ['trigger' => $path === 'order' ? 'on_order' : 'on_payment']], $package);
+
+        return fn () => $path === 'manual' ? ($this->invoice)('manual') : ($this->delivery)($package)->{$path}($this->connection->id(), $events[$path]);
     };
     $this->cancel = fn (array $order = []) => ($this->change)(3, 9, $order);
     $this->run = fn (IntegrationEvent $event, array $package = []): DeliveryOutcome => ($this->delivery)($package)->order($this->connection->id(), $event);
@@ -418,17 +426,190 @@ it('keeps open what was opened again in Zoho, and voids it at the next cancellat
         ->and(($this->voids)())->toBe(2);
 });
 
-it('finds and voids the invoice whose create lost its answer before the order was cancelled', function (Fault $fault, array $receipt, int $creates) {
-    $this->fake->inject($fault, 'POST', '/books/v3/invoices');
+it('finds and voids the invoice whose create lost its answer before the order was cancelled', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/invoices');
     expect(fn () => ($this->invoice)())->toThrow(Elcreator\aZoho\Exceptions\InDoubtException::class);
+    $event = ($this->cancel)();
 
-    expect(($this->run)(($this->cancel)())->receipt)->toMatchArray($receipt)
+    // Zoho answered too late and does not show the invoice yet.
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    [$made, $invoices] = [$invoices, []];
+    expect(($this->run)($event)->kind)->toBe(DeliveryOutcome::RETRY);
+    $invoices = $made;
+
+    expect(($this->run)($event)->receipt)->toMatchArray(['cancelled' => 'void', 'status' => 'void'])
+        ->and(($this->creates)())->toBe(1);
+});
+
+it('closes the cancellation without an invoice once a lost create can no longer arrive', function (bool $crash) {
+    $crash ? ($this->meanwhile)('before', 'POST', '/books/v3/invoices', fn () => throw new RuntimeException('killed')) : $this->fake->inject(Fault::timeout(), 'POST', '/books/v3/invoices');
+    expect(fn () => ($this->invoice)())->toThrow(Elcreator\aZoho\Exceptions\InDoubtException::class);
+    // A process that dies leaves the operation as running.
+    !$crash ?: DB::table('afina_operations')->where('target', 'invoice.create')->update(['state' => 'running', 'lease_token' => 'dead', 'lease_until' => Carbon::now()->addSeconds(300)]);
+    $event = ($this->cancel)();
+    $kinds = [];
+
+    foreach ([0, 310, 610] as $seconds) {
+        $kinds[] = azohoLater($seconds, fn () => ($this->run)($event)->kind);
+    }
+
+    expect($kinds)->toBe([DeliveryOutcome::RETRY, DeliveryOutcome::RETRY, DeliveryOutcome::SUCCEEDED])
+        ->and(($this->invoice)()['skipped'])->toBe(InvoiceExporter::SKIPPED_STATUS)
+        ->and($this->fake->records('invoices'))->toBe([]);
+})->with(['lost' => false, 'crashed' => true]);
+
+it('leaves no invoice open when a lost one arrives after the export ran again', function (array $order) {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/invoices');
+    $export = ($this->exports)('order');
+    expect($export()->kind)->toBe(DeliveryOutcome::RETRY);
+    // Zoho does not show it yet.
+    $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+    [$late, $invoices] = [$invoices, []];
+    $good = $this->shop->orders['813'];
+    $this->shop->orders['813'] = azohoSimpleOrder($order);
+    expect($export()->kind)->toBe(DeliveryOutcome::RETRY);
+    $this->shop->orders['813'] = $good;
+    $event = ($this->cancel)();
+    expect(($this->run)($event)->kind)->toBe(DeliveryOutcome::RETRY);
+    $invoices += $late;
+
+    expect(($this->run)($event)->receipt['cancelled'])->toBe('void')
         ->and(($this->creates)())->toBe(1)
-        ->and($this->fake->records('invoices'))->toHaveCount($creates);
-})->with([
-    'made' => [Fault::timeoutAfterWrite(), ['cancelled' => 'void', 'status' => 'void'], 1],
-    'not made' => [Fault::timeout(), ['skipped' => 'no_invoice'], 0],
+        ->and(array_column($invoices, 'status'))->toBe(['void']);
+})->with(['unchanged' => [[]], 'no longer right' => [['total' => new Money(1, 'EUR')]]]);
+
+it('waits for a lost sending also when the next export finds the order cancelled', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/invoices/*/status/sent');
+    expect(fn () => ($this->invoice)())->toThrow(Elcreator\aZoho\Exceptions\InDoubtException::class);
+    ($this->edit)(['status' => 'draft']);
+    $event = null;
+    $this->shop->onRead = function () use (&$event) { $event ??= ($this->cancel)(); };
+
+    expect(fn () => ($this->invoice)())->toThrow(Elcreator\aZoho\Exceptions\InDoubtException::class);
+    expect($event)->not->toBeNull()
+        ->and(count($this->fake->calls('POST', '/books/v3/invoices/*/status/sent')))->toBe(1)
+        ->and(($this->run)($event)->kind)->toBe(DeliveryOutcome::RETRY);
+    ($this->edit)(['status' => 'sent']);
+
+    expect(($this->run)($event)->receipt['cancelled'])->toBe('void');
+});
+
+it('sends no draft whose cancellation is about to void it', function () {
+    ($this->invoice)('on_order', ['invoice' => ['mark_sent' => false]]);
+    $stale = $this->shop->orders['813'];
+    $late = null;
+    ($this->meanwhile)('before', 'POST', AZOHO_VOID, function () use (&$late, $stale) {
+        $late = azohoInvoices($this->services, $this->shop)['exporter']->export($stale, $this->connection, 'on_order');
+    });
+
+    expect(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('void')
+        ->and($late['status'])->toBe('draft')
+        ->and($this->fake->calls('POST', '/books/v3/invoices/*/status/sent'))->toBe([])
+        ->and(DB::table('azoho_documents')->value('status'))->toBe('void');
+});
+
+it('creates no invoice for an order cancelled while its export was preparing one', function (string $path) {
+    $export = ($this->exports)($path);
+    $cancelled = null;
+    ($this->meanwhile)('after', 'GET', '/books/v3/contacts', function () use (&$cancelled) { $cancelled = ($this->run)(($this->cancel)()); });
+    $export();
+
+    expect($cancelled?->receipt)->toBe(['skipped' => 'no_invoice', 'order' => '813'])
+        ->and(($this->creates)())->toBe(0);
+
+    // Its delivery comes again, and so may the cancellation.
+    $last = $export();
+    expect($last instanceof DeliveryOutcome ? $last->kind : $last['skipped'])->toBe($path === 'manual' ? InvoiceExporter::SKIPPED_STATUS : DeliveryOutcome::SUCCEEDED)
+        ->and(($this->run)(($this->cancel)())->receipt)->toBe(['skipped' => 'no_invoice', 'order' => '813'])
+        ->and(($this->creates)())->toBe(0);
+})->with(['order', 'payment', 'manual']);
+
+it('lets the cancellation wait for an invoice on its way, which stays a draft and is voided then', function (string $path, array $package, string $code) {
+    $export = ($this->exports)($path);
+    $event = $first = null;
+    ($this->meanwhile)('before', 'POST', '/books/v3/invoices', function () use (&$event, &$first) { $first = ($this->run)($event = ($this->cancel)()); });
+    $export();
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(($this->remote)()['status'])->toBe('draft');
+    $last = ($this->run)($event, $package);
+
+    expect($last->code)->toBe($code)
+        ->and(($this->voids)())->toBe($code === '' ? 1 : 0)
+        ->and(($this->creates)())->toBe(1);
+})->with(['order', 'payment', 'manual'])->with([
+    'void' => [[], ''],
+    'manual' => [['cancel' => ['draft' => 'manual']], 'AZOHO_POLICY_CANCEL_MANUAL'],
 ]);
+
+it('does not void a draft as one while another run is sending it', function (string $operation, array $package) {
+    $export = ($this->exports)('order', $package);
+    $event = $first = null;
+    ($this->meanwhile)('before', 'POST', $operation, function () use (&$event, &$first) { $first = ($this->run)($event = ($this->cancel)()); });
+    $export();
+
+    expect($first?->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(($this->remote)()['status'])->toBe('sent')
+        ->and(($this->run)($event, ['cancel' => ['unpaid' => 'manual']])->code)->toBe('AZOHO_POLICY_CANCEL_MANUAL')
+        ->and(($this->voids)())->toBe(0)
+        ->and(($this->run)($event)->receipt['cancelled'])->toBe('void');
+})->with([
+    'marked as sent' => ['/books/v3/invoices/*/status/sent', []],
+    'mailed' => ['/books/v3/invoices/*/email', ['invoice' => ['send_email' => true]]],
+]);
+
+it('sends no invoice that was voided after the export read it', function () {
+    $export = ($this->exports)('order');
+    $cancelled = null;
+    ($this->meanwhile)('after', 'GET', '/books/v3/invoices/*', function () use (&$cancelled) { $cancelled = ($this->run)(($this->cancel)()); });
+    $outcome = $export();
+
+    expect($cancelled?->receipt['cancelled'])->toBe('void')
+        ->and([$outcome->kind, $outcome->receipt['status'] ?? null])->toBe([DeliveryOutcome::SUCCEEDED, 'void'])
+        ->and(array_filter($this->fake->calls('POST'), fn ($call) => str_ends_with($call->path, '/status/sent')))->toBe([])
+        ->and(DB::table('azoho_documents')->value('status'))->toBe('void');
+});
+
+it('voids a draft whose sending got no answer only when it can no longer be applied', function () {
+    $this->fake->inject(Fault::timeout(), 'POST', '/books/v3/invoices/*/status/sent');
+    expect(fn () => ($this->invoice)())->toThrow(Elcreator\aZoho\Exceptions\InDoubtException::class);
+    $event = ($this->cancel)();
+    expect(($this->run)($event)->kind)->toBe(DeliveryOutcome::RETRY)->and(($this->voids)())->toBe(0);
+
+    expect(azohoLater(610, fn () => ($this->run)($event))->receipt['cancelled'] ?? null)->toBe('void');
+});
+
+it('keeps what the cancellation stored when it took the invoice over from a run that had just created it', function () {
+    $cancelled = null;
+    DB::connection()->setEventDispatcher(new Illuminate\Events\Dispatcher());
+    DB::listen(function ($query) use (&$cancelled) {
+        if ($cancelled === null && str_starts_with($query->sql, 'update') && str_contains($query->sql, 'afina_operations') && in_array('succeeded', $query->bindings, true)
+            && ($this->creates)() === 1) {
+            $cancelled = false;
+            $cancelled = ($this->run)(($this->cancel)());
+        }
+    });
+    ($this->invoice)();
+
+    expect($cancelled->receipt['cancelled'])->toBe('void')
+        ->and(($this->remote)()['status'])->toBe('void')
+        ->and(DB::table('azoho_documents')->value('status'))->toBe('void');
+});
+
+it('waits with the money of a cancelled order while its invoice is on its way', function (string $type) {
+    $outcome = null;
+    $event = $type === 'payment' ? azohoCapture() : azohoRefund();
+    $run = fn () => ($this->delivery)()->{$type}($this->connection->id(), $event);
+    ($this->meanwhile)('before', 'POST', '/books/v3/invoices', function () use (&$outcome, $run) {
+        ($this->cancel)();
+        $outcome = $run();
+    });
+    ($this->invoice)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        // With the invoice there, the payment waits for a person and the refund credits it.
+        ->and($run()->receipt['skipped'] ?? null)->toBeNull();
+})->with(['payment', 'refund']);
 
 it('makes no second invoice for an order taken back from its cancellation', function () {
     ($this->invoice)();

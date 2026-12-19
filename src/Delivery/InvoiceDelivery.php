@@ -223,14 +223,14 @@ final class InvoiceDelivery
      */
     private function recordPayment(Connection $connection, IntegrationEvent $payment, array $orders, array $receipts, \Closure $done): DeliveryOutcome
     {
-        $invoiced = array_filter($orders, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->reference($order, $connection) !== null);
-
-        // A cancelled order never gets an invoice, so its money has nothing to wait for and its share is left out.
-        if ($invoiced === []) {
-            return DeliveryOutcome::succeeded($done($receipts));
-        }
-
         try {
+            // A cancelled order never gets an invoice, so its money has nothing to wait for and its share is left out; one on the way counts.
+            $invoiced = array_filter($orders, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->adoptLost($order, $connection) !== null);
+
+            if ($invoiced === []) {
+                return DeliveryOutcome::succeeded($done($receipts));
+            }
+
             if (count($orders) !== count($receipts)) {
                 throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment also covers orders this Zoho connection does not take.');
             }

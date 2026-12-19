@@ -89,9 +89,10 @@ final class RefundExporter
         $reference = $this->references->find($this->query($refund, $connection));
 
         if ($reference === null) {
-            $invoice = $this->invoices->reference($order, $connection);
+            $exportable = InvoiceExporter::exportable($order);
+            $invoice = $exportable ? $this->invoices->reference($order, $connection) : $this->invoices->adoptLost($order, $connection);
 
-            if ($invoice === null && !InvoiceExporter::exportable($order)) {
+            if ($invoice === null && !$exportable) {
                 // Cancelled before it was invoiced: there is nothing to credit, and no invoice to wait for.
                 return ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId];
             }

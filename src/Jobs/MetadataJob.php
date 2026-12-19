@@ -55,15 +55,16 @@ final class MetadataJob implements JobHandlerInterface
     }
 
     /**
-     * The id, status and updated_at of the last job of a type for a connection. In two steps, so that an index can carry the
-     * order by creation: jobs of one second are told apart by their last change.
+     * The id, status and updated_at of the last job of a type for a connection. The query sorts by creation alone, so that an
+     * index can carry the order; jobs of one second, few as only one at a time is unfinished, are told apart here.
      */
     public static function lastRow(string $type, string $connectionId): ?object
     {
-        $jobs = static fn () => DB::table(JobTable::TABLE)->where('job_type', $type)->where('deduplication_key', $connectionId);
-        $created = $jobs()->orderByDesc('created_at')->value('created_at');
+        $rows = DB::table(JobTable::TABLE)->where('job_type', $type)->where('deduplication_key', $connectionId)
+            ->orderByDesc('created_at')->limit(10)->get(['id', 'status', 'created_at', 'updated_at'])->all();
+        usort($rows, static fn (object $a, object $b) => [$b->created_at, $b->updated_at] <=> [$a->created_at, $a->updated_at]);
 
-        return $created === null ? null : $jobs()->where('created_at', $created)->orderByDesc('updated_at')->first(['id', 'status', 'updated_at']);
+        return $rows[0] ?? null;
     }
 
     public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome

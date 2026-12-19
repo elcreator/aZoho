@@ -648,6 +648,6 @@ it('tells the last of two checks of one second, and lets an index carry the orde
     DB::connection()->enableQueryLog();
 
     expect(MetadataJob::lastRow(StatusJob::TYPE, $this->connection->id())->id)->toBe('a')
-        ->and(DB::connection()->getQueryLog()[0]['query'])->toEndWith('order by "created_at" desc limit 1')
+        ->and(DB::connection()->getQueryLog()[0]['query'])->toEndWith('order by "created_at" desc limit 10')
         ->and(MetadataJob::lastRow(MetadataJob::TYPE, $this->connection->id()))->toBeNull();
 });

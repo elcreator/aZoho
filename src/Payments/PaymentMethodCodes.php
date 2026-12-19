@@ -4,6 +4,7 @@
 
 namespace Elcreator\aZoho\Payments;
 
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
@@ -11,9 +12,10 @@ use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Illuminate\Contracts\Container\Container;
 
 /**
- * The payment method codes aFina can tell without an order: the active aFina methods of the sCommerce
- * checkout, else what the connected payment providers offer. The shop's own methods (cash, bank transfer)
- * are not among them: aFina lists those per order only. Both layers are optional, so they are looked up by binding.
+ * The payment method codes aFina can take payments with now, as far as it can tell without an order: the
+ * available aFina methods of the sCommerce checkout, else what the connected payment providers offer.
+ * The shop's own methods (cash, bank transfer) are not among them: aFina lists those per order only. Both layers
+ * are optional, so they are looked up by binding.
  */
 final class PaymentMethodCodes
 {
@@ -36,10 +38,11 @@ final class PaymentMethodCodes
     /** @return list<string> */
     private function checkout(): array
     {
-        // Test orders are paid through the same checkout methods.
+        // Test orders are paid through the same checkout methods. A row that is switched on is not
+        // available while its connection takes no payments.
         $rows = $this->app->make(PaymentMethodCatalog::class)->methods($this->app->make(CheckoutPayments::class));
 
-        return array_map(static fn (array $row) => (string) $row['method'], array_filter($rows, static fn (array $row) => (bool) $row['active']));
+        return array_map(static fn (array $row) => (string) $row['method'], array_filter($rows, static fn (array $row) => (bool) $row['available']));
     }
 
     /** @return list<string> */
@@ -49,11 +52,18 @@ final class PaymentMethodCodes
         $codes = [];
 
         foreach ($this->app->make(ConnectionRepository::class)->list() as $connection) {
-            if ($connection->environment() === $environment && $connection->status() !== 'disabled' && $registry->has($connection->provider())) {
+            if ($connection->environment() === $environment && self::takesPayments($connection) && $registry->has($connection->provider())) {
                 $codes = [...$codes, ...array_map('strval', array_values($registry->manifest($connection->provider())->paymentMethods))];
             }
         }
 
         return $codes;
+    }
+
+    /** As aFina's PaymentInitiator decides before it starts a payment. */
+    private static function takesPayments(Connection $connection): bool
+    {
+        // An older aFina has no provisional account keys.
+        return $connection->status() === 'active' && !(method_exists($connection, 'accountKeyProvisional') && $connection->accountKeyProvisional());
     }
 }

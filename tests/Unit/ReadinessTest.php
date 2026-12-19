@@ -8,6 +8,8 @@ use Elcreator\aFina\Console\ConnectionUpdateCommand;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
+use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Payments\PaymentMethodCodes;
@@ -134,6 +136,45 @@ it('checks the methods the connected payment providers offer, when payments are 
         ->and($noAccount->detail)->toContain('azoho.deposit_account[card]')->not->toContain('payment_mode[card]')
         ->and($zohoChooses->state)->toBe('ok')
         ->and(($this->item)('payment_methods')->state)->toBe('ok');
+});
+
+it('asks for no mapping of a method whose payment connection takes no payments', function () {
+    $registry = new ProviderRegistry();
+    $registry->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
+    Container::getInstance()->instance(ProviderRegistry::class, $registry);
+    azohoMapping('payment_mode', 'cash', 'cash', $this->id);
+    azohoMapping('azoho.deposit_account', 'cash', '9000000000901', $this->id);
+    $payments = azohoConnections()->upsert(new ConnectionChange(MockPaymentProvider::ID, 'payment', 'live', 'acc-1', 'active', []))->id();
+    $seen = ['active' => ($this->item)('payment_methods')->state];
+
+    foreach (['degraded', 'paused', 'needs_reauth', 'error', 'pending_auth', 'disabled'] as $status) {
+        azohoConnections()->transitionStatus($payments, $status);
+        $seen[$status] = ($this->item)('payment_methods')->state;
+    }
+
+    // Active, but no account is bound yet: aFina starts no payment on it.
+    azohoConnections()->upsert(new ConnectionChange(MockPaymentProvider::ID, 'payment', 'live', '', 'active', [], provisionalAccount: true));
+    $seen['provisional'] = ($this->item)('payment_methods')->state;
+
+    expect($seen)->toBe(['active' => 'missing', 'degraded' => 'ok', 'paused' => 'ok', 'needs_reauth' => 'ok', 'error' => 'ok',
+        'pending_auth' => 'ok', 'disabled' => 'ok', 'provisional' => 'ok']);
+});
+
+it('counts a checkout method only while aFina can take payments with it', function () {
+    $row = static fn (string $method, bool $active, bool $available) => ['method' => $method, 'active' => $active, 'available' => $available];
+    Container::getInstance()->instance(CheckoutPayments::class, new stdClass());
+    Container::getInstance()->instance(PaymentMethodCatalog::class, new class ([$row('card', true, true), $row('paused', true, false), $row('off', false, false)]) {
+        public function __construct(private array $rows)
+        {
+        }
+
+        public function methods(object $checkout): array
+        {
+            return $this->rows;
+        }
+    });
+
+    expect((new PaymentMethodCodes(Container::getInstance()))->active('live'))->toBe(['card']);
 });
 
 it('asks for no payment mappings when payments are not exported', function () {

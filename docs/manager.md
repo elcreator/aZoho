@@ -17,7 +17,7 @@ For each connection the tab lists what the invoice export needs and links to whe
 | Organization | An organization is chosen and the connection check has confirmed it. |
 | Zoho reference data | The snapshot of taxes, currencies and accounts is less than 24 hours old. |
 | Currencies | `azoho.currency` maps the currency of the organization, or every currency in `readiness.currencies`, to a currency the organization has. |
-| Payment methods | `payment_mode` and `azoho.deposit_account` map every payment method aFina names, or `*`. Not asked for with `payments.export` = `false`; the account not with `payments.allow_default_account`. |
+| Payment methods | `payment_mode` and `azoho.deposit_account` map every payment method aFina can take payments with now, or `*`. Not asked for with `payments.export` = `false`; the account not with `payments.allow_default_account`. |
 | Taxes | Every country, customer kind and line kind in use has a complete `azoho.tax` mapping ([Taxes](taxes.md)). `readiness.countries` sets the countries. |
 | Service items | `azoho.account` maps `shipping`, unless `shipping.mode` is `shipping_charge`; `adjustment` with `cost_mismatch.policy` = `adjustment_line`; `adhoc` with `items.mode` = `adhoc`. |
 | Order routing | Without `azoho.route` mappings, no other connection of the environment exports. With them, one leads to this connection and none names a connection that does not exist. |
@@ -30,7 +30,9 @@ What the check cannot see:
 - Which currencies the shop sells in. List them in `readiness.currencies`, else only the currency of the
   organization is checked.
 - The shop's own payment methods, such as cash or a bank transfer. aFina names the methods of its payment providers
-  only. Map the others too, or add a `*` row. When aFina names no method at all, one mapping of each kind is enough.
+  only, and only while their connection is active. Map the others too, or add a `*` row: a payment taken earlier
+  through a connection that is paused now is still exported and needs its mapping. When
+  aFina names no method at all, one mapping of each kind is enough.
 - Whether a mapped tax or account is the right one. Only your accountant knows.
 
 Routes are shared by all connections, and aFina's Mappings tab edits the mappings of one connection. Add and correct

@@ -9,7 +9,7 @@
     "ext-bcmath": "*",
     "ext-json": "*",
     "evolution-cms/evolution": "^3.5.9",
-    "elcreator/afina": "@dev"
+    "elcreator/afina": "^0.1.81 || dev-main"
   },
   "require-dev": {
     "pestphp/pest": "^4.0"

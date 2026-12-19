@@ -5,8 +5,8 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
-**Upgrade note: aFina now chooses the invoicing service of each order.** Update aFina first, to the release that brings document issuers with
-legal duties and the public order status history, and run its migrations; aZoho does not work with an older one.
+**Upgrade note: aFina now chooses the invoicing service of each order.** Update aFina to 0.1.81 or later
+and run its migrations; aZoho does not work with an older one and Composer refuses it.
 
 - If Zoho Books is your only invoicing service, set nothing. One thing changes: an order without the buyer's country now waits in
   aFina's Reviews instead of getting an invoice.

@@ -105,6 +105,7 @@ whose first export waits, for example for a mapping, has no invoice and so no ro
 | --- | --- |
 | The order changed after its invoice, the total was changed in Zoho, or the two differ | Zoho. A draft that differs is not sent by aZoho. The note goes once an export or the status check finds them equal, not always at once, or when you [accept the difference](#accepting-a-difference) |
 | The invoice was deleted in Zoho | your accountant decides; aZoho creates no second one ([Status](status.md)) |
+| Another service issues the documents of the order | nothing to do without an open Zoho invoice. With one, void it in Zoho if it should not count; until then both exist |
 | **Waits for you** or **Failed**, with the code of an order change, payment or refund | the delivery in aFina, which the link opens |
 
 Only the latest 200 waiting or failed payments and refunds of a connection are matched to orders; the list says so when there are
@@ -117,7 +118,8 @@ A list ends at page 500; the filter finds older records.
 Buttons, which only queue work, except for **Accept the difference** ([below](#accepting-a-difference)), and only for a connection that is active with the export switched on:
 
 - **Export now** / **Export again** queues the job `azoho.push`, as `azoho:invoice:export` does at once
-  ([Invoices](invoices.md#when-an-order-is-invoiced)). Not offered for a void or deleted invoice.
+  ([Invoices](invoices.md#when-an-order-is-invoiced)). Not offered for a void or deleted invoice, nor for an
+  order that [another service invoices](routing.md#zoho-or-another-invoicing-service): the order then names that service.
 - **Try the void again** is offered only while the cancellation of an order waits. It asks for a reason and makes that
   delivery run now, with the same event, checks and refund hold as before, so it voids nothing that the cancellation itself would not: an invoice
   with money on it, a changed one, one left to you by `cancel.draft` / `cancel.unpaid` = `manual`, or one whose cancellation aFina

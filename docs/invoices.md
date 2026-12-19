@@ -33,6 +33,11 @@ Never exported: deleted, cancelled and failed orders, the old orders aFina impor
 payments a provider imports.
 `azoho:invoice:export` works for any other order, whatever its trigger.
 
+In a shop with several invoicing services an order gets its Zoho invoice only when aFina chose Zoho Books for it. An export by hand of
+another order is refused and names the service that has it (`azoho.order.other_issuer`), or says that nobody is chosen yet
+(`azoho.order.issuer_undecided`) or that you decided on no service (`azoho.order.no_issuer`). See
+[Zoho or another invoicing service](routing.md#zoho-or-another-invoicing-service).
+
 Scripts can queue the same export with `POST orders/scommerce.order/{order}/push` of the aZoho module
 (`azoho_manage`, `Accept: application/json`), as **Export now** on the [Zoho tab](manager.md#orders) does, which answers `{"ok": true, "job": "..."}`. It uses the keys of an event, so
 the order never gets a second invoice; payments and other deliveries that wait for the order run again afterwards.

@@ -16,6 +16,7 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 
 - **Connect**: OAuth with a server-based or self client, organization choice, metadata snapshot, reconnect and disconnect. See [Connecting Zoho Books](docs/connecting.md).
 - **Check before you start**: the Zoho tab in aFina's manager module shows what a connection still lacks; the export cannot be switched on before. See [The Zoho tab](docs/manager.md).
+- **Several invoicing services**: aFina chooses one for each order, and aZoho leaves the others' orders alone. See [Zoho or another invoicing service](docs/routing.md#zoho-or-another-invoicing-service).
 - **Route**: one order, one connection, per environment (`live` or `test`). See [Environments and routing](docs/routing.md).
 - **Contacts and items**: found or adopted in Zoho, never merged or deleted. See [Contacts and items](docs/contacts-and-items.md).
 - **Taxes**: mapped rows or your own resolver; aZoho never decides a tax. See [Taxes](docs/taxes.md).
@@ -32,7 +33,8 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 
 - PHP 8.3+ with the `bcmath` extension
 - Evolution CMS 3.5.9+
-- the aFina kernel (`elcreator/afina`) with connection status transitions and the connection throttle (aFina card K33)
+- the aFina kernel (`elcreator/afina`): the release that brings document issuers with legal duties and the public order
+  status history, or a later one
 
 Optional, never required: sCommerce (the order source, through the aFina sCommerce adapter, needs PHP 8.4), sTask
 (task UI only) and eMCP (read-only tools for AI agents).

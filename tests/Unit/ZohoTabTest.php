@@ -294,7 +294,7 @@ describe('the place of the tab', function () {
 
                         public function __call(string $name, array $arguments): self
                         {
-                            $name !== 'cron' || $this->added[$this->command] = $arguments[0];
+                            !in_array($name, ['cron', 'everyMinute'], true) || $this->added[$this->command] = $arguments[0] ?? '* * * * *';
 
                             return $this;
                         }
@@ -307,7 +307,7 @@ describe('the place of the tab', function () {
         expect($added)->toBe($expected)
             ->and($this->app->make(JobHandlerRegistry::class)->has(StatusJob::TYPE))->toBeTrue()
             ->and($this->app->make(StatusPoller::class)->wanted(azohoConnections()->get($this->id)))->toBeFalse();
-    })->with(['default' => [15, ['azoho:poll' => '*/15 * * * *']], 'off' => [0, []]]);
+    })->with(['default' => [15, ['azoho:issuer:refresh' => '* * * * *', 'azoho:poll' => '*/15 * * * *']], 'off' => [0, ['azoho:issuer:refresh' => '* * * * *']]]);
 
     it('is not there on an aFina without package tabs, and the module page leads to the connections', function () {
         ($this->boot)(false);

@@ -4,6 +4,7 @@
 
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
@@ -25,6 +26,8 @@ use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+
+require_once __DIR__ . '/../issuers.php';
 
 beforeEach(function () {
     azohoBoot();
@@ -66,6 +69,29 @@ it('exports an order on request as a draft, without a second invoice next to an 
         ->and($job->result)->toMatchArray(['status' => 'draft', 'trigger' => 'manual'])
         ->and($event->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->creates)())->toBe(1);
+});
+
+it('refuses an order of another service at once, naming it, and claims one of Zoho for the person who asked', function () {
+    $set = azohoIssuers($this->services);
+    $set->registry->register(new AzohoOtherIssuer());
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
+    $undecided = ($this->push)();
+    $set->rules = ['live' => [['provider' => 'fakturoid']]];
+    $refused = ($this->push)();
+    azohoMapping(MappingDomains::ROUTE, 'country:CZ', 'shop-new');
+    $unrouted = ($this->push)();
+    DB::table('afina_mappings')->where('domain', MappingDomains::ROUTE)->delete();
+    $jobs = DB::table(JobTable::TABLE)->count();
+    $set->rules = ['live' => [['provider' => 'zoho']]];
+    ($this->push)('814');
+    ($this->work)();
+
+    expect([$undecided[0], $refused[0], $unrouted[0], $jobs])->toBe([409, 409, 409, 0])
+        ->and($undecided[1]['message'])->toContain('has not chosen yet')
+        ->and($refused[1]['message'])->toStartWith('Fakturoid issues the documents of this order')
+        ->and($unrouted[1]['message'])->toBe($refused[1]['message'])
+        ->and(array_column($this->fake->records('invoices'), 'reference_number'))->toBe(['DEMO-814'])
+        ->and($set->issuers->assignment(new OrderIdentity('live', 'scommerce', '814'))->assignedBy)->toBe('manager:7');
 });
 
 it('runs the deliveries again that wait for the order', function () {

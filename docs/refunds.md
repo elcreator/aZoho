@@ -120,6 +120,9 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |
 
+A refund of an order that [another service invoices](routing.md#zoho-or-another-invoicing-service) is skipped, and runs again if you give
+the order to Zoho. An order Zoho has an invoice of is corrected here in any case.
+
 A refund of an order cancelled before it was invoiced has nothing to correct and is skipped. While that invoice is on its
 way, the refund is retried.
 

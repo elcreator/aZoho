@@ -7,6 +7,9 @@ use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\Issuers\IssuerDecision;
+use Elcreator\aFina\Documents\Issuers\IssuerHolding;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\DatabaseTaskQueue;
@@ -38,6 +41,8 @@ use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+
+require_once __DIR__ . '/../issuers.php';
 
 beforeEach(function () {
     $this->app = azohoBoot();
@@ -182,6 +187,35 @@ describe('orders', function () {
             ->and($response->headers->get('Location'))->toBe('https://shop.example.test' . $this->afina . '?tab=zoho&view=orders&q=813')
             ->and($after)->toContain('An export is waiting or running')->not->toContain('/push"')
             ->and(($this->html)(['q' => '813'], 8))->not->toContain('method="post"');
+    });
+
+    it('names the other service that has an order, without offering its export', function () {
+        $set = azohoIssuers($this->services);
+        $set->registry->register($other = new AzohoOtherIssuer());
+        $undecided = ($this->html)(['q' => '813']);
+        $set->issuers->assign(new OrderIdentity('live', 'scommerce', '813'), 'fakturoid', 'manager:7', 'theirs');
+        $foreign = ($this->html)(['q' => '813']);
+        $set->issuers->assign(new OrderIdentity('live', 'scommerce', '813'), IssuerDecision::NOBODY, 'manager:7', 'nobody');
+        $nobody = ($this->html)(['q' => '813']);
+
+        expect($undecided)->toContain('has not chosen yet which service')->toContain('/push"')
+            ->and($foreign)->toContain('Fakturoid issues the documents of this order')->not->toContain('/push"')
+            ->and($nobody)->toContain('no service issues documents for this order')->not->toContain('/push"');
+
+        // An invoice Zoho has of an order another service got, too: it stays visible and closable, but is not exported again.
+        $set->issuers->assign(new OrderIdentity('live', 'scommerce', '813'), 'zoho', 'manager:7', 'ours');
+        ($this->invoice)();
+        $mine = ($this->html)(['view' => 'orders']);
+        $other->holdings['813'] = IssuerHolding::document('f-1');
+        DB::table('afina_document_issuers')->delete();
+        $set->issuers->claim($this->shop->orders['813'], 'fakturoid', 'f-1');
+        $set->issuers->assign(new OrderIdentity('live', 'scommerce', '813'), 'fakturoid', 'manager:7', 'theirs');
+        $both = ($this->html)(['view' => 'orders']);
+        DB::table(InvoiceDocuments::TABLE)->update(['status' => InvoiceDocuments::VOID]);
+
+        expect($mine)->toContain('/push"')->not->toContain('Fakturoid')
+            ->and($both)->toContain('This invoice is still in Zoho Books')->not->toContain('/push"')
+            ->and(($this->html)(['view' => 'orders']))->toContain('Fakturoid issues the documents of this order.')->not->toContain('still in Zoho Books');
     });
 
     it('names the reason an order without an invoice waits for', function () {

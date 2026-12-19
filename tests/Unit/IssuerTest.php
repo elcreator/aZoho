@@ -4,15 +4,29 @@
 
 use Carbon\Carbon;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\Subject;
-use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
+use Elcreator\aFina\Documents\Issuers\IssuerDecision;
 use Elcreator\aFina\Documents\Issuers\IssuerHolding;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aZoho\aZohoServiceProvider;
+use Elcreator\aZoho\Console\IssuerCommand;
+use Elcreator\aZoho\Delivery\OrdersSubscriber;
+use Elcreator\aZoho\Delivery\PaymentsSubscriber;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Issuer\AnswerWatch;
 use Elcreator\aZoho\Issuer\OrderClaims;
@@ -20,8 +34,13 @@ use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
+use Illuminate\Config\Repository;
+use Illuminate\Console\OutputStyle;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 require_once __DIR__ . '/../issuers.php';
 
@@ -467,5 +486,120 @@ describe('an order between two services', function () {
         $outcome = ($this->order)(($this->cancelled)());
 
         expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)->and(($this->records)()[0]['status'])->toBe('void');
+    });
+});
+
+describe('an invoice closed in Zoho', function () {
+    it('frees the order for another service when it is void, not when it is deleted', function (bool $void) {
+        ($this->beside)('zoho');
+        $this->package['invoice'] = ['trigger' => 'on_order'];
+        ($this->order)(azohoOrderEvent('OrderCreated'));
+        $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
+        $id = array_key_first($invoices);
+        if ($void) {
+            $invoices[$id] = ['status' => 'void', 'last_modified_time' => $this->fake->now()->format('Y-m-d\TH:i:sO')] + $invoices[$id];
+        } else {
+            unset($invoices[$id]);
+        }
+        // An open invoice nobody has seen for days is read by its id.
+        DB::table('azoho_documents')->update(['last_seen_at' => '2026-11-01 10:00:00']);
+        azohoPoller($this->services, $this->shop)->poll(azohoConnections()->get($this->connection->id()));
+        Carbon::setTestNow(Carbon::now()->addHours(2));
+        // aFina keeps the document of a deleted invoice as issued, so a person has to say what became of it.
+        $refused = $void ? null : azohoCatch(fn () => ($this->assign)('fakturoid'));
+        !$void || ($this->assign)('fakturoid');
+
+        expect(($this->holds)())->toBeNull()
+            ->and(($this->owner)())->toBe($void ? 'fakturoid' : 'zoho')
+            ->and($refused === null)->toBe($void);
+    })->with(['void' => [true], 'deleted' => [false]]);
+});
+
+describe('over the worker of aFina', function () {
+    beforeEach(function () {
+        $this->run = function (): void {
+            foreach (range(1, 4) as $_) {
+                Carbon::setTestNow(Carbon::now()->addHours(2));
+                (new DeliveryWorker($this->registry, new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50, minimiser: $this->full))->run(20);
+            }
+        };
+        $this->registry = new SubscriptionRegistry();
+        $this->registry->register(new OrdersSubscriber($this->connection->id(), $this->delivery), $this->connection->id(), 'live');
+        $this->registry->register(new PaymentsSubscriber($this->connection->id(), $this->delivery), $this->connection->id(), 'live');
+        $this->full = new Minimiser(array_fill_keys([OrdersSubscriber::consumer($this->connection->id()), PaymentsSubscriber::consumer($this->connection->id())], ['mode' => 'full']));
+        $this->publish = fn (IntegrationEvent $event) => (new OutboxPublisher($this->registry, 'eu'))->publish($event);
+        $this->states = fn () => DB::table('afina_deliveries')->pluck('status')->unique()->values()->all();
+        ($this->refundLine)();
+    });
+
+    it('runs the skipped payment and refund again when the order is given to Zoho', function () {
+        ($this->beside)('fakturoid', 'zoho');
+        ($this->publish)(azohoCapture(payload: ['ledger_kind' => 'final', 'fees' => []]));
+        ($this->publish)(azohoRefund(payload: ['ledger_kind' => 'final', 'fees' => []]));
+        ($this->run)();
+        $before = [($this->states)(), ($this->records)()];
+        ($this->assign)('zoho');
+        ($this->run)();
+
+        expect($before)->toBe([[DeliveryStatus::SUCCEEDED], []])
+            ->and(($this->states)())->toBe([DeliveryStatus::SUCCEEDED])
+            ->and([count(($this->records)()), count(($this->records)('customerpayments')), count(($this->records)('creditnotes'))])->toBe([1, 1, 1]);
+    });
+
+    it('runs a payment of several orders again when one of them is given to Zoho', function () {
+        ($this->beside)('zoho');
+        $this->set->issuers->assign(($this->identity)(), 'fakturoid', 'manager:5', 'theirs');
+        ($this->publish)(azohoCapture(['813', '814'], ['ledger_kind' => 'final', 'fees' => []]));
+        ($this->run)();
+        $before = array_column(($this->records)(), 'reference_number');
+        ($this->assign)('zoho');
+        ($this->run)();
+
+        expect($before)->toBe(['DEMO-814'])
+            ->and(array_column(($this->records)(), 'status'))->toBe(['paid', 'paid'])
+            ->and(($this->records)('customerpayments'))->toHaveCount(2);
+    });
+
+    it('invoices an undecided order once it is given to Zoho, and ends it once it is another service\'s', function (string $to, int $invoices) {
+        ($this->beside)();
+        ($this->publish)(azohoCapture(payload: ['ledger_kind' => 'final', 'fees' => []]));
+        ($this->run)();
+        $parked = DB::table('afina_deliveries')->value('park_code');
+        ($this->assign)($to);
+        ($this->run)();
+
+        expect($parked)->toBe('ISSUER_NOT_CHOSEN')
+            ->and(($this->states)())->toBe([DeliveryStatus::SUCCEEDED])
+            ->and(($this->records)())->toHaveCount($invoices);
+    })->with([['zoho', 1], ['fakturoid', 0], [IssuerDecision::NOBODY, 0]]);
+});
+
+describe('the package', function () {
+    it('is an issuer of aFina only while it is on', function (bool $enabled) {
+        $app = new Container();
+        $app->instance('config', new Repository(['cms' => ['settings' => ['aZoho' => ['enabled' => $enabled]]]]));
+        $app->singleton(IssuerRegistry::class);
+        $app->instance(ConnectionRepository::class, azohoConnections());
+        (new aZohoServiceProvider($app))->register();
+        $issuer = $app->make(IssuerRegistry::class)->get('zoho');
+
+        expect($issuer?->label())->toBe($enabled ? 'Zoho Books' : null);
+    })->with(['on' => [true], 'off' => [false]]);
+
+    it('has aFina look again from the console, and says where something changed', function () {
+        $this->app = Container::getInstance();
+        $this->app->instance(AnswerWatch::class, $this->watch);
+        $run = function (): string {
+            $command = new IssuerCommand();
+            $command->setLaravel($this->app);
+            $command->setInput(new ArrayInput([], $command->getDefinition()));
+            $command->setOutput(new OutputStyle(new ArrayInput([]), $output = new BufferedOutput()));
+            $this->app->call([$command, 'handle']);
+
+            return $output->fetch();
+        };
+        $run();
+
+        expect($run())->toBe('')->and([($this->route)('default', 'shop-new'), $run()][1])->toContain('live: changed');
     });
 });

@@ -12,6 +12,7 @@ use Elcreator\aFina\Manager\Ui;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Jobs\StatusJob;
+use Elcreator\aZoho\Routing\ConnectionRouter;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -38,6 +39,7 @@ final class TasksPanel
             $names[$connection->id()] = self::name($connection);
         }
 
+        $manage = $manage && array_filter($all, ConnectionRouter::exports(...)) !== [];
         $page = self::page($filters);
         $rows = DB::table(JobTable::TABLE)->where('backend', JobTable::BACKEND)->whereIn('status', self::STATES)->whereIn('job_type', array_keys(self::TYPES))
             ->orderByDesc('updated_at')->orderByDesc('id')->offset(($page - 1) * self::PAGE)->limit(self::PAGE + 1)

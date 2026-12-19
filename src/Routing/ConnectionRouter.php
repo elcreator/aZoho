@@ -114,9 +114,15 @@ final class ConnectionRouter
         ]));
     }
 
+    /** Whether the connection takes orders at all. */
+    public static function exports(Connection $connection): bool
+    {
+        return $connection->status() === 'active' && ($connection->config()['export_enabled'] ?? false) === true;
+    }
+
     private function usable(Connection $connection, OrderSnapshot $order, string $rule): Connection
     {
-        if ($connection->status() === 'active' && ($connection->config()['export_enabled'] ?? false) === true) {
+        if (self::exports($connection)) {
             return $connection;
         }
 

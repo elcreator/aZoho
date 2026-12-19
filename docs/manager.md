@@ -95,10 +95,10 @@ more. aFina's Deliveries shows all. Above 100 the counts say `100+`. The orders 
 
 A list ends at page 500; the filter finds older records.
 
-Buttons, each of which only queues work:
+Buttons, each of which only queues work, and only for a connection that is active with the export switched on:
 
 - **Export now** / **Export again** queues the job `azoho.push`, as `azoho:invoice:export` does at once
-  ([Invoices](invoices.md#when-an-order-is-invoiced)). Not offered for a void or deleted invoice or on a connection that is not active.
+  ([Invoices](invoices.md#when-an-order-is-invoiced)). Not offered for a void or deleted invoice.
 - **Try the void again** is offered only while the cancellation of an order waits. It asks for a reason and makes that
   delivery run now, with the same event, checks and refund hold as before, so it voids nothing that the cancellation itself would not: an invoice
   with money on it, a changed one, one left to you by `cancel.draft` / `cancel.unpaid` = `manual`, or one whose cancellation aFina

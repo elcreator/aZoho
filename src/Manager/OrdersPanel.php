@@ -14,6 +14,7 @@ use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Support\ZohoLinks;
@@ -177,10 +178,12 @@ final class OrdersPanel
         $needs = $attention !== [] || count($waiting) > count($due);
         $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
         $actions = '';
+        // The router refuses an action over any other connection.
+        $manage = $manage && ConnectionRouter::exports($connection);
 
         if ($queued) {
             $attention[] = self::badge(self::t('orders_queued'));
-        } elseif ($manage && $open && $connection->status() === 'active') {
+        } elseif ($manage && $open) {
             $actions .= self::push((string) $row->local_type, (string) $row->local_id, 'orders_push_again', $ui, true);
         }
 
@@ -218,7 +221,7 @@ final class OrdersPanel
         return '<p>' . self::t($known === null ? 'orders_unknown' : 'orders_none', ['order' => $q]) . ' '
             . self::link($ui->url(['tab' => 'deliveries', 'order' => $q]), 'orders_deliveries') . '</p>'
             . implode('', array_map(static fn (DeliveryRecord $delivery) => '<p class="af-alert af-warn">' . self::waits($delivery, $q, $ui) . '</p>', $waits))
-            . ($queued ? '<p>' . self::badge(self::t('orders_queued')) . '</p>' : ($manage && $known !== null ? self::push($known, $q, 'orders_push', $ui) : ''));
+            . ($queued ? '<p>' . self::badge(self::t('orders_queued')) . '</p>' : ($manage && $known !== null && array_filter($connections, ConnectionRouter::exports(...)) !== [] ? self::push($known, $q, 'orders_push', $ui) : ''));
     }
 
     /** `{source}.order` of an order of the shop; null when it has none or cannot say. */

@@ -339,6 +339,28 @@ describe('the void of a cancelled order', function () {
             ->and($after)->toContain('/void"')->toContain('AZOHO_POLICY_CANCEL_MANUAL')->toMatch('/Last tried 20[0-9 :-]+ UTC/');
     });
 
+    it('is not offered, and neither is an export, over a connection that takes no orders', function (Closure $stop) {
+        ($this->invoice)();
+        $this->package = ['cancel' => ['unpaid' => 'manual']];
+        ($this->cancel)();
+        ($this->act)('push');
+        DB::table(JobTable::TABLE)->where('job_type', PushJob::TYPE)->update(['status' => 'dead', 'active_key' => null, 'last_error' => 'AZOHO_TAX_UNMAPPED: x']);
+        $this->shop->orders['900'] = azohoSimpleOrder(['localId' => '900', 'reference' => 'SK-900']);
+        $orders = ['view' => 'orders', 'connection' => $this->connection->id()];
+        $offered = fn (array $filters): array => preg_match_all('~/(\d+/(?:void|push))"~', ($this->html)($filters), $m) ? $m[1] : [];
+        $all = fn (): array => array_map($offered, [$orders, ['view' => 'orders', 'q' => '900'], ['view' => 'tasks']]);
+        $before = $all();
+        $stop($this->services['connections'], $this->connection);
+
+        expect($before)->toBe([['813/push', '813/void'], ['900/push'], ['813/push']])
+            ->and($all())->toBe([[], [], []])
+            ->and(($this->html)($orders))->toContain('AZOHO_POLICY_CANCEL_MANUAL')
+            ->and(($this->act)('void')->getStatusCode())->not->toBe(200);
+    })->with([
+        'export switched off' => [fn ($connections, $connection) => $connections->updateSettings($connection, static fn (array $s) => ['export_enabled' => false] + $s)],
+        'not active' => [fn ($connections, $connection) => azohoConnections()->transitionStatus($connection->id(), 'degraded')],
+    ]);
+
     it('does not override the settings or an unconfirmed cancellation', function (array $cancel, bool $known, string $code) {
         ($this->invoice)();
         $this->package = ['cancel' => $cancel];

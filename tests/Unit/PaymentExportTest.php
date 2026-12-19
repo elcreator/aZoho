@@ -828,6 +828,21 @@ describe('a payment whose answer was lost', function () {
         'read, but the others do not tell' => [3, false, 'AZOHO_POLICY_PAYMENT_ALLOCATION'],
     ]);
 
+    it('waits for a person when more payments look like it than are read', function () {
+        $this->fake->listDescriptions = false;
+        ($this->edit)(['created_time' => '2026-12-01T10:00:00+0000']);
+        $payments = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'];
+        $sent = $payments[array_key_first($payments)];
+
+        foreach (range(1, 11) as $id) {
+            $payments[(string) $id] = ['payment_id' => (string) $id, 'description' => 'by hand', 'created_time' => '2026-12-10T10:00:00+0000'] + $sent;
+        }
+
+        expect(($this->pay)(azohoCapture())->code)->toBe('AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS')
+            ->and($this->fake->calls('GET', '/books/v3/customerpayments/*'))->toHaveCount(10)
+            ->and(($this->posts)())->toBe(1);
+    });
+
     it('is not sent again while a payment of the reference cannot be read or does not tell', function (Closure $hide, string $kind) {
         $this->fake->listDescriptions = false;
         ($this->edit)(['customer_id' => '42']);

@@ -11,7 +11,8 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 **Upgrade note: payments check whose the invoice is.** A payment now waits in aFina's Deliveries (`AZOHO_POLICY_INVOICE_CUSTOMER`)
 when its Zoho invoice belongs to another customer than the order. This also covers invoices exported before the update, for example
-one you moved to another customer, or one whose order got another customer afterwards; payments of such invoices were recorded for the customer Zoho showed. Payments
+one you moved to another customer, or one whose order got another customer afterwards; payments of such invoices were recorded for the customer Zoho showed. An invoice exported before
+the update whose customer's contact was erased in aFina also waits if its order changed since, as nothing tells any more whether it is the same customer. Payments
 already recorded are not looked at. There is no setting and no migration. See [Payments](docs/payments.md#whose-invoice-it-is).
 
 **Upgrade note for sites that already export:** from this version a cancelled order voids its invoice in Zoho Books by

@@ -91,7 +91,7 @@ final class InvoiceCanceller
             $this->assertVoidable($order, $connection, $reference, $row, $invoice, $confirmed);
         }
 
-        $this->void($order, $connection, $event, $reference, $invoice);
+        $this->void($order, $connection, $event, $reference, $row, $invoice);
         $this->documents->status($row, InvoiceDocuments::VOID, '0');
         $this->documents->register($connection, $order, $reference, $this->documents->find($connection, $reference->externalId));
 
@@ -195,7 +195,7 @@ final class InvoiceCanceller
     }
 
     /** @param array<string, mixed> $invoice as Zoho has it now */
-    private function void(OrderSnapshot $order, Connection $connection, IntegrationEvent $event, ExternalReference $reference, array $invoice): void
+    private function void(OrderSnapshot $order, Connection $connection, IntegrationEvent $event, ExternalReference $reference, object $row, array $invoice): void
     {
         $client = $this->clients->forConnection($connection);
         $id = $reference->externalId;
@@ -206,8 +206,8 @@ final class InvoiceCanceller
         try {
             $this->operations->write($connection, 'invoice.void', ZohoOperations::key($connection->id(), 'invoice.void', ConnectionRouter::orderType($order) . '-' . $order->localId, $event->event_id),
                 ['invoice_id' => $id],
-                static function () use ($client, $id, $done, $void): array {
-                    $done || $client->post('/invoices/' . rawurlencode($id) . '/status/void');
+                function () use ($client, $row, $id, $done, $void): array {
+                    $done || $this->documents->voiding($row, static fn () => $client->post('/invoices/' . rawurlencode($id) . '/status/void'));
 
                     return $void;
                 },

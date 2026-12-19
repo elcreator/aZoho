@@ -28,7 +28,7 @@ use Elcreator\aZoho\Exceptions\ZohoAuthException;
  * - in doubt: a retry, timed like a transient one; the next attempt runs through OperationRunner,
  *   which looks the document up before any re-send (§21.3);
  * - no connection takes the order (§10): a deferred wait of 15 minutes, never a drop;
- * - what comes by itself later, such as the invoice of a payment: parked until it does;
+ * - what comes by itself later, such as the invoice of a payment: parked until it does, or looked at again at `retryAt`;
  * - what the owner corrects in the mappings, the settings, the order or Zoho (CORRECTABLE), when
  *   the caller names what wakes it: parked under its code, so the export runs again by itself;
  * - everything else (validation, policy, configuration): permanent.
@@ -104,7 +104,8 @@ final class OutcomeMapper
                 ? $this->secondsUntil($error->retryAt)
                 : ($attempt !== null ? $this->times->transientDelay($attempt) : null)),
             $wakeOn !== [] && $error instanceof DeferredException => DeliveryOutcome::park(strtoupper(str_replace('.', '_', $error->errorCode)), $error->getMessage(), $wakeOn,
-                $until, $error->messageKey()),
+                // A short wait must not leave its deadline to the delivery: aFina never moves one later.
+                $error->retryAt === null ? $until : null, $error->messageKey(), $error->retryAt),
             $wakeOn !== [] && ($error instanceof MappingException || in_array($error->errorCode, self::CORRECTABLE, true)) => DeliveryOutcome::park(
                 strtoupper(str_replace('.', '_', $error->errorCode)), $error->getMessage(), $wakeOn, remedy: $error->messageKey()),
             default => DeliveryOutcome::permanent($reason, $error->userMessage(), $error->errorCode),

@@ -13,11 +13,16 @@ final class DeferredException extends AZohoException
     /** A refund came before the invoice of its order. */
     public const REFUND_INVOICE_MISSING = 'azoho.refund.invoice_missing';
 
+    /** A refund came while the invoice of its order is being voided. */
+    public const REFUND_INVOICE_VOIDING = 'azoho.refund.invoice_voiding';
+
     /**
      * @param array<string, mixed> $context
      * @param array{source: string, entity_type: string, entity_id: string}|null $subject what it waits for; the context is masked, so not to be read from there
+     * @param \DateTimeImmutable|null $retryAt when to look again, for what no event tells of
      */
-    public function __construct(string $errorCode, string $message, array $context = [], public readonly ?array $subject = null)
+    public function __construct(string $errorCode, string $message, array $context = [], public readonly ?array $subject = null,
+        public readonly ?\DateTimeImmutable $retryAt = null)
     {
         parent::__construct($errorCode, $message, true, $context);
     }

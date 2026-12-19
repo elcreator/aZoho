@@ -73,6 +73,7 @@ It is parked in aFina's Deliveries with the reason:
 | Code | What happened |
 | --- | --- |
 | `AZOHO_REFUND_INVOICE_MISSING` | the order has no invoice yet; the refund goes on once it has one |
+| `AZOHO_REFUND_INVOICE_VOIDING` | the order was cancelled and its invoice is being voided; aZoho looks again every minute, until the void is settled or 10 minutes after it was last sent |
 | `AZOHO_POLICY_REFUND_ON_DRAFT` | the invoice is still a draft |
 | `AZOHO_POLICY_REFUND_ON_VOID`, `AZOHO_POLICY_REFUND_INVOICE_DELETED` | the invoice was voided or deleted in Zoho |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED`, `AZOHO_REFUND_LINE_UNMAPPED` | a mapping is missing |

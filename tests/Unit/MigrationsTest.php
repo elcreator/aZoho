@@ -198,3 +198,19 @@ it('never drops exported documents to change the id columns', function () {
     expect(fn () => $migration->down())->toThrow(RuntimeException::class)
         ->and(DB::table('azoho_documents')->count())->toBe(1);
 });
+
+it('adds and drops the void marker of an invoice without touching its row', function () {
+    ($this->tables)()->up();
+    DB::table('azoho_documents')->insert(azohoDocument());
+    $migration = require azohoPath('database/migrations/2026_12_19_100006_documents_voiding_until.php');
+    $migration->up();
+    $migration->up();
+
+    expect(DB::table('azoho_documents')->first())->toMatchObject(['voiding_until' => null, 'zoho_id' => '460000000000001']);
+
+    $migration->down();
+    $migration->down();
+
+    expect(Schema::hasColumn('azoho_documents', 'voiding_until'))->toBeFalse()
+        ->and(DB::table('azoho_documents')->count())->toBe(1);
+});

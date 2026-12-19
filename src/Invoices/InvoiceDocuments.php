@@ -26,6 +26,10 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Minimisation\PanScanner;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\PolicyException;
+use Elcreator\aZoho\Refunds\CreditNoteDocuments;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Clock;
 use Elcreator\aZoho\Support\Decimal;
@@ -61,6 +65,9 @@ final class InvoiceDocuments
     public const EDITED = 'edited_in_zoho';
 
     private const EMITTED_CREATED = 1;
+
+    /** Longer than one request to Zoho can take with a token refresh; also what ends the hold of a void that never ended. */
+    private const VOIDING_SECONDS = 600;
 
     public function __construct(
         private readonly EventPublisher $publisher,
@@ -116,6 +123,49 @@ final class InvoiceDocuments
         $now = Carbon::instance($this->clock->now());
         DB::table(self::TABLE)->where('id', $row->id)->update(['status' => $status, 'finalized' => $status !== self::DRAFT, 'last_seen_at' => $now, 'updated_at' => $now]
             + ($balance === null ? [] : ['balance' => $balance]));
+    }
+
+    /**
+     * Sends the void of the invoice while no refund can credit it. Refunds and voids of an invoice decide one after
+     * another under the lock of its row, which is not held while Zoho is asked. A refund stays held back until `voiding_until`,
+     * also after a void that went through, for one that read the invoice before; a void Zoho surely did not apply ends that at once.
+     *
+     * @param \Closure(): void $send
+     * @throws PolicyException CANCEL_WITH_PAYMENTS when a credit note came first
+     * @throws AZohoException what $send throws
+     */
+    public function voiding(object $row, \Closure $send): void
+    {
+        $until = $this->clock->now()->modify('+' . self::VOIDING_SECONDS . ' seconds')->format('Y-m-d H:i:s');
+        $before = DB::connection()->transaction(static function () use ($row, $until): ?string {
+            $current = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first();
+
+            if (DB::table(self::TABLE)->where(['connection_id' => $row->connection_id, 'doc_type' => CreditNoteDocuments::TYPE, 'parent_zoho_id' => $row->zoho_id])
+                ->whereNotIn('status', [self::VOID, self::DELETED])->exists()) {
+                throw new PolicyException(PolicyException::CANCEL_WITH_PAYMENTS, "A credit note of Zoho invoice {$row->zoho_number} was made or is on the way.", ['invoice_id' => $row->zoho_id]);
+            }
+
+            DB::table(self::TABLE)->where('id', $row->id)->update(['voiding_until' => $until]);
+
+            return $current?->voiding_until;
+        });
+
+        try {
+            $send();
+        } catch (InDoubtException $e) {
+            throw $e;
+        } catch (AZohoException $e) {
+            // Back to what an earlier void in doubt left; not when another void took over since.
+            DB::table(self::TABLE)->where(['id' => $row->id, 'voiding_until' => $until])->update(['voiding_until' => $before]);
+
+            throw $e;
+        }
+    }
+
+    /** Whether a void of the invoice may have been on the way at `$at`, a time of the {@see Clock}, or since. */
+    public static function voidingAfter(?object $row, \DateTimeImmutable $at): bool
+    {
+        return ($row->voiding_until ?? null) !== null && (string) $row->voiding_until >= $at->format('Y-m-d H:i:s');
     }
 
     /** Flags an invoice the order no longer matches; nothing is corrected in Zoho (§9.2). */

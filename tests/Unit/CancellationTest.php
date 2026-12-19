@@ -22,7 +22,8 @@ const AZOHO_VOID = '/books/v3/invoices/*/status/void';
 beforeEach(function () {
     azohoBoot();
     $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
-    $this->services = azohoServices($this->fake, azohoHttp($this->fake));
+    $this->http = azohoHttp($this->fake);
+    $this->services = azohoServices($this->fake, $this->http);
     $this->connection = azohoConnected($this->services, $this->fake);
     azohoInvoiceMappings($this->connection);
     $this->shop = azohoShop([azohoSimpleOrder()]);
@@ -50,6 +51,24 @@ beforeEach(function () {
         $invoices = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'];
         $id = array_key_first($invoices);
         $invoices[$id] = $values + $invoices[$id];
+    };
+    $this->refund = fn (?IntegrationEvent $event = null): DeliveryOutcome => ($this->delivery)()->refund($this->connection->id(), $event ?? azohoRefund());
+    // Steps in once, before Zoho gets the next such request or right after it answered one.
+    $this->meanwhile = function (string $when, string $method, string $path, Closure $step): void {
+        $state = 'waiting';
+        $run = function () use (&$state, $step): void { $state = 'done'; $step(); };
+        $this->http->globalRequestMiddleware(function ($request) use (&$state, $when, $method, $path, $run) {
+            if ($state === 'waiting' && $request->getMethod() === $method && fnmatch($path, $request->getUri()->getPath())) {
+                $when === 'before' ? $run() : $state = 'asked';
+            }
+
+            return $request;
+        });
+        $this->http->globalResponseMiddleware(function ($response) use (&$state, $run) {
+            $state !== 'asked' || $run();
+
+            return $response;
+        });
     };
     $this->document = fn () => (new DocumentQueries())->findByExternal('zoho', $this->connection->id(), 'live', (string) ($this->remote)()['invoice_id']);
 });
@@ -209,6 +228,103 @@ it('does not void an unpaid invoice while its credit note is on the way', functi
     'its create lost the answer' => ['/books/v3/creditnotes', Fault::timeoutAfterWrite()],
     'it is not applied yet' => ['/books/v3/creditnotes/*/invoices', Fault::timeout()],
 ]);
+
+it('holds a refund back while the invoice is being voided, and lets it look again by itself', function () {
+    ($this->invoice)();
+    $refunds = [];
+    ($this->meanwhile)('before', 'POST', AZOHO_VOID, function () use (&$refunds) { $refunds[] = ($this->refund)(); });
+    $cancelled = ($this->run)(($this->cancel)());
+
+    expect($refunds)->toHaveCount(1)
+        ->and([$refunds[0]->kind, $refunds[0]->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_INVOICE_VOIDING'])
+        ->and($refunds[0]->wakeAt?->format('H:i:s'))->toBe('10:01:00')
+        ->and($refunds[0]->until)->toBeNull()
+        ->and($cancelled->receipt['cancelled'])->toBe('void')
+        ->and(($this->refund)()->code)->toBe('AZOHO_POLICY_REFUND_ON_VOID')
+        ->and($this->fake->calls('POST', '/books/v3/creditnotes'))->toBe([]);
+});
+
+it('sends no credit note for an invoice that was voided after the refund read it', function () {
+    ($this->invoice)();
+    $event = ($this->cancel)();
+    $cancelled = null;
+    ($this->meanwhile)('after', 'GET', '/books/v3/invoices/*', function () use (&$cancelled, $event) { $cancelled = ($this->run)($event); });
+
+    expect(($this->refund)()->code)->toBe('AZOHO_REFUND_INVOICE_VOIDING')
+        ->and($cancelled->receipt['cancelled'])->toBe('void')
+        ->and(($this->refund)()->code)->toBe('AZOHO_POLICY_REFUND_ON_VOID')
+        ->and($this->fake->calls('POST', '/books/v3/creditnotes'))->toBe([]);
+});
+
+it('sends no void once a refund kept its amount after the checks of the cancellation', function (?Fault $fault, string $refunded, string $cancelled) {
+    ($this->invoice)();
+    $fault === null || $this->fake->inject($fault, 'POST', '/books/v3/creditnotes');
+    $refund = null;
+    // The lookup of the void's operation is the first thing after the checks.
+    DB::connection()->setEventDispatcher(new Illuminate\Events\Dispatcher());
+    DB::listen(function ($query) use (&$refund) {
+        if ($refund === null && str_contains($query->sql, 'afina_operations') && str_contains((string) json_encode($query->bindings), 'invoice.void')) {
+            $refund = false;
+            $refund = ($this->refund)();
+        }
+    });
+    $event = ($this->cancel)();
+    $outcome = ($this->run)($event);
+
+    expect($refund->kind)->toBe($refunded)
+        ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'])
+        ->and(($this->voids)())->toBe(0)
+        ->and(($this->run)($event)->receipt['cancelled'] ?? null)->toBe($cancelled ?: null)
+        ->and(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->run)($event)->receipt['cancelled'])->toBe('credit_note')
+        ->and(($this->voids)())->toBe(0);
+})->with([
+    'the credit note is settled' => [null, DeliveryOutcome::SUCCEEDED, 'credit_note'],
+    'its answer is lost' => [Fault::timeoutAfterWrite(), DeliveryOutcome::RETRY, ''],
+]);
+
+it('lets refunds go on at once when Zoho refused the void', function (Fault $fault, int $pause) {
+    ($this->invoice)();
+    $this->fake->inject($fault, 'POST', AZOHO_VOID);
+
+    expect(($this->run)(($this->cancel)())->kind)->not->toBe(DeliveryOutcome::SUCCEEDED);
+    $this->fake->advance($pause);
+    expect(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+})->with(['refused' => [Fault::invalidJson(400), 0], 'over the rate limit' => [Fault::rateLimited(), 61]]);
+
+it('holds refunds back after a void without an answer, but never for good', function (bool $crash) {
+    ($this->invoice)();
+    $event = ($this->cancel)();
+    $crash ? ($this->meanwhile)('before', 'POST', AZOHO_VOID, fn () => throw new RuntimeException('killed')) : $this->fake->inject(Fault::timeout(), 'POST', AZOHO_VOID);
+    expect(($this->run)($event)->kind)->toBe(DeliveryOutcome::RETRY);
+
+    // The other writers of the stored invoice, and a later void that Zoho refuses, leave the hold alone.
+    ($this->invoice)('manual');
+    ['documents' => $documents, 'exporter' => $exporter] = azohoInvoices($this->services, $this->shop);
+    $row = DB::table('azoho_documents')->where('doc_type', 'invoice')->first();
+    $documents->status($row, 'sent', '123');
+    $documents->store($this->connection, $this->shop->orders['813'], $exporter->reference($this->shop->orders['813'], $this->connection),
+        ['zoho_id' => $row->zoho_id, 'number' => $row->zoho_number, 'status' => 'sent', 'total' => '123', 'balance' => '123'], '123', '0.01');
+    $this->fake->advance(300)->inject(Fault::invalidJson(400), 'POST', AZOHO_VOID);
+    expect(($this->run)($event)->code)->toBe('AZOHO_POLICY_CANCEL_REFUSED')
+        ->and(($this->refund)()->code)->toBe('AZOHO_REFUND_INVOICE_VOIDING');
+
+    // Nobody runs the cancellation again: it was ignored or has expired.
+    $this->fake->advance(301);
+    expect(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+})->with(['lost' => false, 'crashed' => true]);
+
+it('looks again in time when another order of the refund waits longer', function () {
+    ($this->invoice)();
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814']);
+    $this->fake->inject(Fault::timeout(), 'POST', AZOHO_VOID);
+    ($this->run)(($this->cancel)());
+    $share = fn (string $id) => ['commerce_source' => 'scommerce', 'order_local_id' => $id, 'amount_minor' => 12300];
+    $outcome = ($this->refund)(azohoRefund(24600, ['allocations' => [$share('814'), $share('813')]]));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_INVOICE_MISSING'])
+        ->and($outcome->wakeAt?->format('H:i:s'))->toBe('10:01:00');
+});
 
 it('parks when the reference of a credit note is gone', function () {
     ($this->invoice)();
@@ -378,5 +494,5 @@ it('has a text for every reason a cancellation waits', function (string $code) {
     $policy = (new ReflectionClass(Elcreator\aZoho\Exceptions\PolicyException::class))->getConstants();
     $codes = array_filter($policy, fn ($code, $name) => str_starts_with($name, 'CANCEL_') || $name === 'ORDER_REINSTATED', ARRAY_FILTER_USE_BOTH);
 
-    return [...array_values($codes), Elcreator\aZoho\Exceptions\ConfigurationException::CANCEL_MODE];
+    return [...array_values($codes), Elcreator\aZoho\Exceptions\DeferredException::REFUND_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\ConfigurationException::CANCEL_MODE];
 });

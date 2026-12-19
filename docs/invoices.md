@@ -95,9 +95,15 @@ When aFina reports that an order was cancelled, aZoho reads its invoice from Zoh
 Void is the only change it makes; it never deletes an invoice. The document in aFina becomes cancelled too. After a lost answer aZoho
 reads the invoice before it sends anything again.
 
+A cancellation and a [refund](refunds.md) of the same invoice at the same moment exclude each other: once a credit note is on its
+way, the invoice is not voided, and while it is being voided, no credit note is sent. A refund held back by that looks again after a
+minute by itself. A void that never got an answer, or whose delivery was ignored, holds refunds back for 10 minutes after it was last
+sent, not longer.
+
 Only the change that cancelled the order counts. Orders that were cancelled before are not looked for, and editing
 such an order voids nothing. To void the invoice of one on purpose, do it in Zoho. Redelivering its old cancellation
-event in aFina acts on it as well. Deleted and failed orders void nothing.
+event in aFina acts on it as well. Deleted and failed orders void nothing, also when the order was cancelled first and
+deleted before the cancellation was handled.
 
 The delivery is parked with a reason when a person has to decide. It looks again when the order changes and by itself
 after a growing pause, and ends once the invoice is void in Zoho:

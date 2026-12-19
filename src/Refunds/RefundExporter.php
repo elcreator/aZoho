@@ -200,6 +200,7 @@ final class RefundExporter
      */
     private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $refund, Money $share, string $invoiceId, bool $single): array
     {
+        $seen = $this->clients->clock()->now();
         $invoice = $this->invoices->raw($connection, $invoiceId);
         $label = 'Zoho invoice ' . ($invoice['invoice_number'] ?? $invoiceId) . " of order {$order->localId}";
         $context = ['order' => $order->localId, 'invoice_id' => $invoiceId];
@@ -230,7 +231,7 @@ final class RefundExporter
             $this->account($event, $connection);
         }
 
-        $this->keep($connection, $order, $refund, $invoiceId, $invoice, $amount, $label);
+        $this->keep($connection, $order, $refund, $invoiceId, $invoice, $amount, $label, $seen);
         $sent = [
             'reference' => self::reference($refund),
             'customer_id' => (string) ($invoice['customer_id'] ?? ''),
@@ -265,8 +266,9 @@ final class RefundExporter
      * All credit notes of an invoice together never exceed it; one made by hand counts as far as it is applied to the invoice.
      *
      * @param array<string, mixed> $invoice
+     * @param \DateTimeImmutable $seen when it was read first
      */
-    private function keep(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, array $invoice, string $amount, string $label): void
+    private function keep(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, array $invoice, string $amount, string $label, \DateTimeImmutable $seen): void
     {
         // Also makes sure of the stored invoice, whose row is the lock.
         $this->invoices->describe($order, $connection);
@@ -284,7 +286,7 @@ final class RefundExporter
         $elsewhere = Decimal::sub(Decimal::of($invoice['credits_applied']), $applied);
         $total = Decimal::of($invoice['total'] ?? '0');
 
-        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount)) {
+        if (!$this->documents->reserve($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount, $seen)) {
             throw new PolicyException(PolicyException::CREDIT_EXCEEDS_INVOICE, "Less than {$amount} of {$label} is left to credit.",
                 ['order' => $order->localId, 'invoice_id' => $invoiceId, 'amount' => $amount]);
         }

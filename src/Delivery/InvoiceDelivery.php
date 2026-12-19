@@ -277,7 +277,10 @@ final class InvoiceDelivery
         // aFina ends the whole delivery at one deadline: the latest, or only its own limit when an order has none.
         $deadlines = array_map(static fn (DeliveryOutcome $o) => $o->until, $parked);
 
-        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, in_array(null, $deadlines, true) ? null : max($deadlines), $parked[0]->remedy);
+        $wakes = array_filter(array_map(static fn (DeliveryOutcome $o) => $o->wakeAt, $parked));
+
+        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, in_array(null, $deadlines, true) ? null : max($deadlines), $parked[0]->remedy,
+            $wakes === [] ? null : min($wakes));
     }
 
     private static function skipped(string $reason): DeliveryOutcome

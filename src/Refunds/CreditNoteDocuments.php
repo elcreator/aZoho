@@ -20,6 +20,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Routing\ConnectionRouter;
@@ -41,6 +42,9 @@ final class CreditNoteDocuments
 
     private const ROLE = 'refund';
 
+    /** When a refund looks again at an invoice that is being voided. */
+    private const VOIDING_RETRY_SECONDS = 60;
+
     public function __construct(private readonly ?DocumentRegistry $registry, private readonly Clock $clock, private readonly ?LoggerInterface $logger = null)
     {
     }
@@ -61,13 +65,21 @@ final class CreditNoteDocuments
      * Keeps `$amount` of the invoice for a refund, so two refunds at once cannot credit more than there is.
      *
      * @param string $elsewhere what others credited on the invoice in Zoho
+     * @param \DateTimeImmutable $seen when reading the invoice began; a void since then may be missing in what was read
      * @return bool false when the credit notes together would exceed the invoice
+     * @throws DeferredException REFUND_INVOICE_VOIDING
      */
-    public function reserve(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, string $total, string $elsewhere, string $amount): bool
+    public function reserve(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, string $total, string $elsewhere, string $amount, \DateTimeImmutable $seen): bool
     {
-        return DB::connection()->transaction(function () use ($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount): bool {
-            // Every refund of the invoice passes here one after another.
-            DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => InvoiceDocuments::TYPE, 'zoho_id' => $invoiceId])->lockForUpdate()->first();
+        return DB::connection()->transaction(function () use ($connection, $order, $refund, $invoiceId, $total, $elsewhere, $amount, $seen): bool {
+            // Every refund of the invoice passes here one after another, and so does its void.
+            $invoice = DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => InvoiceDocuments::TYPE, 'zoho_id' => $invoiceId])->lockForUpdate()->first();
+
+            if (InvoiceDocuments::voidingAfter($invoice, $seen)) {
+                throw new DeferredException(DeferredException::REFUND_INVOICE_VOIDING, "The Zoho invoice of order {$order->localId} is being voided.",
+                    ['order' => $order->localId, 'invoice_id' => $invoiceId], retryAt: $this->clock->now()->modify('+' . self::VOIDING_RETRY_SECONDS . ' seconds'));
+            }
+
             $pending = self::pendingId($refund);
             $credited = $elsewhere;
 

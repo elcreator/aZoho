@@ -191,6 +191,7 @@ Zoho's documentation confirms `POST /invoices/{id}/status/void`. The rest is con
 | Zoho refuses to void an invoice with payments or credits, and one in a locked period | to verify (codes too) | Never sends the void when the invoice read just before shows any; parks every refusal |
 | `GET /invoices/{id}` has `payment_made`, `credits_applied`, `write_off_amount` | to verify | Treats a `balance` that is missing or not the `total` as money, whatever these fields say |
 | The invoice statuses are `draft`, `sent`, `viewed`, `overdue`, `unpaid`, `partially_paid`, `paid`, `void` | to verify | Parks any other |
+| A void whose answer was lost is applied within 10 minutes or not at all | to verify | Sends no credit note for the invoice in that time, then reads it again |
 | An invoice fully paid and refunded by a credit note stays `paid` | to verify | Reads the credit notes themselves to see that they cover it |
 | A void invoice can become a draft again (`status/draft`) | verified (endpoint) | Never sends it; the docs tell the accountant to do it |
 

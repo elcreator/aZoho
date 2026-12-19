@@ -62,8 +62,11 @@ function azohoBoot(bool $migrate = true): Container
     $GLOBALS['azohoConnectionId'] = null;
 
     if ($migrate) {
+        // Each require of a migration declares a new anonymous class that is never freed: load each once.
+        static $migrations = [];
+
         foreach ([...azohoMigrations('aFina'), ...azohoMigrations()] as $file) {
-            (require $file)->up();
+            ($migrations[$file] ??= require $file)->up();
         }
 
         $GLOBALS['azohoConnectionId'] = azohoConnection()->id();

@@ -660,6 +660,71 @@ describe('an invoice of another customer', function () {
         expect($outcome->kind)->toBe($kind)->and(($this->payments)())->toHaveCount($exported ? 1 : 0);
     })->with(['known' => [true, DeliveryOutcome::SUCCEEDED], 'unknown' => [false, DeliveryOutcome::PARKED]]);
 
+    describe('whose order changed', function () {
+        beforeEach(function () {
+            $this->buyer = ['customerId' => '99', 'customer' => ['type' => 'person', 'name' => 'Other Buyer', 'email' => 'other.buyer@example.test']];
+            $this->forget = fn () => DB::table('afina_external_refs')->where('entity_type', 'zoho.books.contact')->delete();
+            // As an export of an earlier version left it.
+            $this->legacy = function () {
+                $row = DB::table('afina_external_refs')->where('entity_type', 'zoho.books.invoice')->first();
+                DB::table('afina_external_refs')->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['customer_hash' => 1]))]);
+            };
+        });
+
+        it('is not paid when the order got a customer without a contact', function (bool $erased, bool $legacy) {
+            ($this->export)('on_order', ['813']);
+            $erased && ($this->forget)();
+            $legacy && ($this->legacy)();
+            $order = $this->shop->orders['813'];
+            $this->shop->orders['813'] = azohoSimpleOrder($this->buyer);
+            [$contacts, $wrote] = [($this->contacts)(), ($this->wrote)()];
+
+            foreach (range(1, 2) as $_) {
+                $outcome = ($this->pay)(azohoCapture());
+
+                expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, $this->code])
+                    ->and($outcome->error)->toContain(($this->invoices)()[0]['customer_id'])->not->toContain('example.test');
+            }
+
+            expect(($this->wrote)())->toBe($wrote)->and(($this->contacts)())->toEqual($contacts);
+
+            $this->shop->orders['813'] = $order;
+
+            foreach (range(1, 2) as $_) {
+                expect(($this->pay)(azohoCapture())->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+            }
+
+            expect(($this->payments)())->toHaveCount(1);
+        })->with(['contact kept' => [false], 'contact erased' => [true]])->with(['exported now' => [false], 'exported before' => [true]]);
+
+        it('is paid after an erasure while the order has the same customer or names none', function (array $change, bool $legacy, string $kind) {
+            ($this->export)('on_order', ['813']);
+            ($this->forget)();
+            $legacy && ($this->legacy)();
+            $this->shop->orders['813'] = azohoSimpleOrder($change);
+
+            expect(($this->pay)(azohoCapture())->kind)->toBe($kind);
+        })->with([
+            'renamed' => [['customer' => ['type' => 'person', 'name' => 'Erased', 'email' => 'erased@example.test']], false, DeliveryOutcome::SUCCEEDED],
+            'made anonymous' => [['customerId' => null, 'customer' => null, 'contact' => []], false, DeliveryOutcome::SUCCEEDED],
+            'renamed, exported before' => [['customer' => ['type' => 'person', 'name' => 'Erased', 'email' => 'erased@example.test']], true, DeliveryOutcome::PARKED],
+        ]);
+
+        it('follows its order as a draft to a customer without a contact before it is paid', function () {
+            ($this->export)('manual', ['813']);
+            $before = ($this->invoices)()[0]['customer_id'];
+            $this->shop->orders['813'] = azohoSimpleOrder($this->buyer);
+
+            expect(($this->pay)(azohoCapture())->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+                ->and(($this->payments)()[0]['customer_id'])->toBe(($this->invoices)()[0]['customer_id'])->not->toBe($before);
+
+            // The customer it was rewritten for is the one it counts as exported for.
+            ($this->forget)();
+            $half = azohoPart(100, 'again');
+            expect(($this->pay)($half)->code)->toBe('AZOHO_POLICY_OVERPAYMENT');
+        });
+    });
+
     it('is still paid after contacts per currency were switched', function () {
         ($this->export)('on_order', ['813']);
         $row = (array) DB::table('afina_external_refs')->where('entity_type', 'zoho.books.contact')->first();

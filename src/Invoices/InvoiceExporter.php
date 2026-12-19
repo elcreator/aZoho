@@ -18,9 +18,11 @@ use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Contacts\ContactIdentity;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
+use Elcreator\aZoho\Exceptions\MappingException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
@@ -105,7 +107,7 @@ final class InvoiceExporter
      * money is put on it and before a draft is sent; reads only, so no binding follows what Zoho shows.
      *
      * The contact aZoho keeps for the customer decides, so an invoice moved to it in Zoho is right again. When it keeps
-     * none, e.g. after an erasure, the contact the invoice was exported for does.
+     * none, e.g. after an erasure, the contact the invoice was exported for does, unless the order has another customer since.
      *
      * @param array{zoho_id: string, number: string, status: string, customer_id: string} $current as {@see current()} returned it just now
      * @return string the Zoho contact id
@@ -117,7 +119,8 @@ final class InvoiceExporter
         $reference = $this->reference($order, $connection);
         $id = (string) $reference?->externalId;
         $exported = (string) ($reference?->metadata['contact_id'] ?? '');
-        $contacts = $this->builder->knownContacts($order, $connection) ?: array_filter([$exported], static fn (string $contact) => $contact !== '');
+        $contacts = $this->builder->knownContacts($order, $connection)
+            ?: ($exported !== '' && self::sameCustomer($order, $reference->metadata) ? [$exported] : []);
         $expected = $contacts[0] ?? '';
         $customer = $current['customer_id'];
         $label = 'Zoho invoice ' . ($current['number'] !== '' ? $current['number'] : $id) . " of order {$order->localId}";
@@ -132,12 +135,12 @@ final class InvoiceExporter
             $hold('customer_missing', "Zoho does not tell the customer of {$label}.");
         }
 
-        if ($expected === '') {
-            $hold('contact_unknown', "aZoho keeps no contact for {$label}, which belongs to the Zoho contact {$customer}.");
-        }
-
         // A draft that has yet to follow its changed order may still be the one of the customer before.
         $follows = $customer === $exported && $current['status'] === InvoiceDocuments::DRAFT && ($reference->metadata['order_hash'] ?? null) !== self::hash($order);
+
+        if ($expected === '' && !$follows) {
+            $hold('contact_unknown', "{$label} belongs to the Zoho contact {$customer}, and aZoho keeps no contact for the customer of the order.");
+        }
 
         if (!in_array($customer, $contacts, true) && !$follows) {
             $hold($customer === $exported ? 'contact_changed' : 'customer_changed', "{$label} belongs to the Zoho contact {$customer}, the customer of the order is {$expected}.");
@@ -449,6 +452,7 @@ final class InvoiceExporter
             'routed_connection_key' => $connection->accountKey(),
             'order_hash' => $sent['order_hash'],
             'contact_id' => $sent['contact_id'],
+            'customer_hash' => $sent['customer_hash'] ?? null,
             'number' => (string) ($invoice['number'] ?? ''),
             'reference' => $sent['reference'],
             'date' => (string) ($invoice['date'] ?? '') ?: $sent['date'],
@@ -483,17 +487,17 @@ final class InvoiceExporter
         }
     }
 
-    /** @return array{order_hash: string, contact_id: string, reference: string, date: string, order_total: string, tolerance: string} */
+    /** @return array{order_hash: string, contact_id: string, customer_hash: ?string, reference: string, date: string, order_total: string, tolerance: string} */
     private static function sent(OrderSnapshot $order, InvoiceDraft $draft): array
     {
-        return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'date' => $draft->date(),
+        return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'customer_hash' => self::customerHash($order), 'reference' => $draft->reference(), 'date' => $draft->date(),
             'order_total' => $draft->orderTotal, 'tolerance' => $draft->tolerance];
     }
 
     /**
      * What the last create sent, as {@see sent()}; null when nothing was sent yet.
      *
-     * @return array{order_hash: string, contact_id: string, reference: string, date: string, order_total: string, tolerance: string}|null
+     * @return array{order_hash: string, contact_id: string, customer_hash?: ?string, reference: string, date: string, order_total: string, tolerance: string}|null
      */
     private function attempt(OrderSnapshot $order, Connection $connection): ?array
     {
@@ -607,7 +611,7 @@ final class InvoiceExporter
             return null;
         }
 
-        return $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
+        return $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'customer_hash' => self::customerHash($order), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
     }
 
     /** Finalizes, records and announces an invoice that has its reference. */
@@ -806,6 +810,34 @@ final class InvoiceExporter
             $order->shipping['cost'] ?? null,
             $order->shipping['country'] ?? $order->shipping['recipient_country'] ?? null,
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+    }
+
+    /**
+     * Whose the order is, to tell later whether it got another customer; null when it names none. With the order in the
+     * hash, so it does not link the orders of one customer.
+     */
+    private static function customerHash(OrderSnapshot $order): ?string
+    {
+        try {
+            $identity = ContactIdentity::of($order);
+        } catch (MappingException) {
+            return null;
+        }
+
+        return hash('sha256', implode("\n", [ConnectionRouter::orderType($order), $order->localId, $identity->localType, $identity->localId]));
+    }
+
+    /**
+     * Whether the order still has the customer its invoice was exported for. One that names nobody any more, e.g. made
+     * anonymous in the shop, has no other customer. An invoice from before the hash was kept tells it only while its order is unchanged.
+     *
+     * @param array<string, mixed> $exported metadata of the invoice reference
+     */
+    private static function sameCustomer(OrderSnapshot $order, array $exported): bool
+    {
+        $now = self::customerHash($order);
+
+        return $now === null || (isset($exported['customer_hash']) ? $exported['customer_hash'] === $now : ($exported['order_hash'] ?? null) === self::hash($order));
     }
 
     private function tolerance(OrderSnapshot $order, Connection $connection): string

@@ -51,7 +51,8 @@ It is parked in aFina's Deliveries with the reason:
 
 Before money goes to an invoice, and before a draft is marked as sent or mailed, aZoho reads the invoice and compares its
 id and its customer with what it keeps: the [contact](contacts-and-items.md#contacts) of the order's customer or, when
-it keeps none (for example after an erasure), the contact the invoice was exported for. For a payment of several orders
+it keeps none (for example after an erasure), the contact the invoice was exported for, as long as the order still has the
+same customer. An order given to another customer aZoho has no contact for yet is held. For a payment of several orders
 all invoices are checked first. If one is held, none is sent or paid, and an invoice the payment would
 create for another of its orders waits too.
 

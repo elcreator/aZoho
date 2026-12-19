@@ -22,6 +22,7 @@ beforeEach(function () {
     ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($this->services, $this->shop);
     $this->app->instance(InvoiceExporter::class, $exporter);
     $this->app->instance(OrderSource::class, $orders);
+    $this->app->instance(\Elcreator\aZoho\Issuer\OrderClaims::class, azohoIssuers($this->services)->claims);
     $this->app->instance(ConnectionRouter::class, azohoResolvers($this->services)['router']);
     $this->run = function (string $order): array {
         $command = new InvoiceExportCommand();

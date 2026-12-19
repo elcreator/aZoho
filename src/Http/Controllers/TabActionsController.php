@@ -20,6 +20,8 @@ use Elcreator\aZoho\Exceptions\ValidationException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\Http\ModulePage;
 use Elcreator\aZoho\Invoices\InvoiceCanceller;
+use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
@@ -66,12 +68,19 @@ final class TabActionsController
     }
 
     /** Queues the export of one order on the connection that takes it; one that waits already is not doubled. */
-    public function pushOrder(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router): HttpResponse
+    public function pushOrder(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router, OrderClaims $claims): HttpResponse
     {
-        return $this->act($request, $this->urls->zohoOrder($order), function () use ($type, $order, $orders, $router) {
+        return $this->act($request, $this->urls->zohoOrder($order), function (int $user) use ($type, $order, $orders, $router, $claims) {
             $found = self::order($orders, $type, $order);
+            $connection = $claims->route($found, $router);
+            $actor = 'manager:' . $user;
 
-            return ['job' => (string) $this->jobs->enqueue(PushJob::request($found, $router->forOrder($found)))];
+            // The job claims again before it writes; this tells the person at once why nothing would come of it.
+            if (InvoiceExporter::exportable($found) && !$claims->held($found)) {
+                $claims->claim($found, $connection, $actor);
+            }
+
+            return ['job' => (string) $this->jobs->enqueue(PushJob::request($found, $connection, $actor))];
         });
     }
 

@@ -98,6 +98,26 @@ final class Mappings
         return $domains === null ? $rows : array_values(array_filter($rows, static fn (MappingValue $row) => in_array($row->domain, $domains, true)));
     }
 
+    /**
+     * All live rows of some domains in one scope, however many.
+     *
+     * @param list<string> $domains
+     * @return list<MappingValue>
+     */
+    public function every(string $connectionId, string $environment, array $domains): array
+    {
+        $rows = [];
+        $cursor = null;
+
+        do {
+            $page = $this->repository->page($connectionId, $environment, MappingRepository::MAX_PAGE, $domains, $cursor);
+            array_push($rows, ...array_filter($page->items, static fn (MappingValue $row) => $row->source === ''));
+            $cursor = $page->nextCursor;
+        } while ($cursor !== null);
+
+        return $rows;
+    }
+
     public function anyIn(string $domain, string $connectionId, string $environment): bool
     {
         return $this->list($connectionId, $environment, [$domain]) !== [];

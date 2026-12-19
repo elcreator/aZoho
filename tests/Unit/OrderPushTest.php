@@ -42,7 +42,7 @@ beforeEach(function () {
     $this->jobs = new DatabaseTaskQueue($registry);
     $this->push = function (string $order = '813', string $type = 'scommerce.order', int $user = 7): array {
         $response = (new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true), $this->jobs))
-            ->pushOrder(Request::create('/x', 'POST', [], [], [], ['HTTP_ACCEPT' => 'application/json']), $type, $order, new OrderSource($this->shop), azohoResolvers($this->services)['router']);
+            ->pushOrder(Request::create('/x', 'POST', [], [], [], ['HTTP_ACCEPT' => 'application/json']), $type, $order, new OrderSource($this->shop), azohoResolvers($this->services)['router'], azohoIssuers($this->services)->claims);
 
         return [$response->getStatusCode(), json_decode((string) $response->getContent(), true)];
     };

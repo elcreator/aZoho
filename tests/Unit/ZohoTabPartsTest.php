@@ -59,7 +59,7 @@ beforeEach(function () {
     $this->jobs = new DatabaseTaskQueue($handlers);
     $this->afina = '/manager/modules/' . md5('aFina');
     $this->html = fn (array $filters, int $user = 7): string => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $poller,
-        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop)), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop), azohoIssuers($this->services)->claims), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
     $this->act = function (string $action, string $order = '813', int $user = 7, array $body = ['reason' => 'Checked it'], string $accept = 'application/json', string $type = 'scommerce.order') {
         $controller = new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true), $this->jobs);
         $arguments = [Request::create('/x', 'POST', $body, [], [], ['HTTP_ACCEPT' => $accept]), $type, $order, new OrderSource($this->shop), azohoResolvers($this->services)['router']];
@@ -67,7 +67,7 @@ beforeEach(function () {
         return match ($action) {
             'void' => $controller->voidOrder(...[...$arguments, new WaitingDeliveries()]),
             'accept-difference' => $controller->acceptDifference(...[...$arguments, azohoAcceptor($this->services, $this->shop)]),
-            default => $controller->pushOrder(...$arguments),
+            default => $controller->pushOrder(...[...$arguments, azohoIssuers($this->services)->claims]),
         };
     };
     $this->invoice = fn (string $order = '813', string $trigger = 'on_order') => azohoInvoices($this->services, $this->shop)['exporter']->export($this->shop->orders[$order], $this->connection, $trigger);

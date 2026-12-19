@@ -12,6 +12,8 @@ use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
@@ -24,6 +26,7 @@ use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewSources;
@@ -31,6 +34,7 @@ use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
 use Elcreator\aZoho\Console\InvoiceExportCommand;
+use Elcreator\aZoho\Console\IssuerCommand;
 use Elcreator\aZoho\Console\MappingsExportCommand;
 use Elcreator\aZoho\Console\MappingsImportCommand;
 use Elcreator\aZoho\Console\MetadataCommand;
@@ -48,6 +52,10 @@ use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Items\ItemResolver;
+use Elcreator\aZoho\Issuer\AnswerWatch;
+use Elcreator\aZoho\Issuer\OrderClaims;
+use Elcreator\aZoho\Issuer\OrderInvoices;
+use Elcreator\aZoho\Issuer\ZohoIssuer;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Jobs\StatusJob;
@@ -150,8 +158,10 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoConnections::class),
             $app->make(Mappings::class),
             $app->make(ExternalReferenceRepository::class),
+            $app->make(OrderInvoices::class),
             $app->make(OrderSource::class),
         ));
+        $this->registerIssuer();
         foreach ([ContactResolver::class, ItemResolver::class] as $resolver) {
             $this->app->singleton($resolver, static fn ($app) => new $resolver(
                 $app->make(ZohoClientFactory::class),
@@ -190,6 +200,21 @@ class aZohoServiceProvider extends ServiceProvider
         $this->app->singleton(MappingImporter::class, static fn ($app) => new MappingImporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
     }
 
+    /** Zoho among the invoicing services aFina chooses from, one for each order. */
+    private function registerIssuer(): void
+    {
+        $issuers = static fn ($app) => static fn (): DocumentIssuers => $app->make(DocumentIssuers::class);
+
+        $this->app->singleton(OrderInvoices::class, static fn ($app) => new OrderInvoices($app->make(ExternalReferenceRepository::class), new OperationQueries()));
+        $this->app->singleton(ZohoIssuer::class, static fn ($app) => new ZohoIssuer($app->make(ZohoConnections::class), $app->make(ConnectionRouter::class), $app->make(OrderInvoices::class)));
+        $this->app->singleton(OrderClaims::class, static fn ($app) => new OrderClaims($app->make(ZohoIssuer::class), $issuers($app), static fn (): IssuerRegistry => $app->make(IssuerRegistry::class)));
+        $this->app->singleton(AnswerWatch::class, static fn ($app) => new AnswerWatch($app->make(ZohoConnections::class), $app->make(Mappings::class), $app->make(CheckpointRepository::class), $issuers($app)));
+
+        if (self::enabled($this->app)) {
+            $this->whenResolved(IssuerRegistry::class, static fn (IssuerRegistry $registry, $app) => $registry->register($app->make(ZohoIssuer::class)));
+        }
+    }
+
     private static function registerJobs(JobHandlerRegistry $jobs): void
     {
         $jobs->register(MetadataJob::TYPE, MetadataJob::class);
@@ -223,6 +248,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoOperations::class),
             $app->make(OrderSource::class),
             self::package($app),
+            $app->make(OrderClaims::class),
             // A payment that came before the invoice goes on at once.
             static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(Consumers::invoiceSubject($order->source, $order->localId)),
         ));
@@ -297,6 +323,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(RefundExporter::class),
             $app->make(InvoiceCanceller::class),
             $app->make(OrderStatusHistoryInterface::class),
+            $app->make(OrderClaims::class),
         ));
 
         if (!self::enabled($this->app)) {
@@ -359,7 +386,8 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
-            InvoiceExportCommand::class, PollCommand::class]);
+            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class]);
+        Schedules::everyMinute($this->app, IssuerCommand::NAME);
         $this->schedulePoll();
 
         if ($this->app->bound('events')) {

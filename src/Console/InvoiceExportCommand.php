@@ -8,6 +8,7 @@ use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
+use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\ZohoLinks;
@@ -23,14 +24,14 @@ class InvoiceExportCommand extends Command
 
     protected $description = 'Export one order to Zoho Books as an invoice now; a new invoice stays a draft.';
 
-    public function handle(OrderSource $orders, ConnectionRouter $router, InvoiceExporter $exporter): int
+    public function handle(OrderSource $orders, ConnectionRouter $router, InvoiceExporter $exporter, OrderClaims $claims): int
     {
         $id = (string) $this->argument('order');
 
         try {
             $order = $orders->get($id);
-            $connection = $router->forOrder($order);
-            $receipt = $exporter->export($order, $connection, InvoiceTrigger::MANUAL);
+            $connection = $claims->route($order, $router);
+            $receipt = $exporter->export($order, $connection, InvoiceTrigger::MANUAL, actor: 'console');
         } catch (NotFoundException) {
             $this->error("[azoho:invoice:export] the shop has no order {$id}.");
 

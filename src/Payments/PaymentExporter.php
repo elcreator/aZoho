@@ -118,25 +118,72 @@ final class PaymentExporter
     /**
      * @param list<OrderSnapshot> $orders the orders of the payment that have or get an invoice
      * @param list<OrderSnapshot> $left the others, e.g. cancelled before they were invoiced; their share is not recorded
+     * @param list<OrderSnapshot> $foreign orders other services invoice; their share is left out, too, until one of them is given to Zoho
      * @return array<string, mixed> what was recorded, for the delivery receipt; no personal data
      * @throws AZohoException
      */
-    public function record(Connection $connection, IntegrationEvent $event, array $orders, array $left = []): array
+    public function record(Connection $connection, IntegrationEvent $event, array $orders, array $left = [], array $foreign = []): array
     {
         $fact = self::fact($event);
-        $known = $this->references->find($this->query($fact, $connection));
+        $payment = $this->references->find($this->query($fact, $connection));
 
-        if ($known !== null) {
+        if ($payment !== null) {
             // The run that recorded it may have ended before this.
-            $this->rows->linked($connection, $known);
+            $this->rows->linked($connection, $payment);
             $this->refresh($connection, array_map(fn (OrderSnapshot $order) => $this->invoices->reference($order, $connection), $orders));
+        } else {
+            $captured = self::amount($event);
+            $shares = self::shares($event, $captured);
+            $payment = $this->create($connection, $event, $fact, $captured, self::without($captured, [...$left, ...$foreign], $shares), $orders, $shares,
+                array_map(static fn (OrderSnapshot $order) => self::key($order->source, $order->localId), $foreign));
+        }
 
-            return self::receipt($known);
+        $receipt = self::receipt($payment);
+
+        // As it was sent, which a lost answer may have kept from an earlier run.
+        foreach ($orders as $order) {
+            if (in_array(self::key($order->source, $order->localId), (array) ($payment->metadata['foreign'] ?? []), true)) {
+                $receipt['added'][] = $this->recordLate($connection, $event, $fact, $order);
+            }
+        }
+
+        return $receipt;
+    }
+
+    /**
+     * Records the share of an order that was another service's when the payment was recorded. Zoho has that payment without it, so the share
+     * becomes a payment of its own.
+     *
+     * @return array<string, mixed> its receipt
+     */
+    private function recordLate(Connection $connection, IntegrationEvent $event, string $of, OrderSnapshot $order): array
+    {
+        $key = self::key($order->source, $order->localId);
+        $fact = hash('sha256', $of . "\n" . $key);
+        $payment = $this->references->find($this->query($fact, $connection));
+
+        if ($payment !== null) {
+            $this->rows->linked($connection, $payment);
+
+            return self::receipt($payment);
         }
 
         $captured = self::amount($event);
         $shares = self::shares($event, $captured);
-        $amount = self::without($captured, $left, $shares);
+        $share = new Money($shares[$key], $captured->currency);
+
+        return self::receipt($this->create($connection, $event, $fact, $share, $share, [$order], $shares));
+    }
+
+    /**
+     * @param Money $captured what the fact stands for, which tells one request from another
+     * @param Money $amount what of it goes to Zoho
+     * @param list<OrderSnapshot> $orders
+     * @param array<string, int> $shares
+     * @param list<string> $foreign {@see key()} of the orders whose share is left out for another service
+     */
+    private function create(Connection $connection, IntegrationEvent $event, string $fact, Money $captured, Money $amount, array $orders, array $shares, array $foreign = []): ExternalReference
+    {
         $invoices = $this->invoices($connection, $event, $fact, $orders, $amount, $shares);
         $client = $this->clients->forConnection($connection);
         $ambiguous = $changed = [];
@@ -147,9 +194,9 @@ final class PaymentExporter
             // The balances are read inside: once the payment is recorded they no longer show what it was applied to.
             $result = $this->operations->write($connection, 'payment.create', self::operation($connection, $fact),
                 ['fact' => $fact, 'amount_minor' => $captured->amount_minor, 'currency' => $captured->currency],
-                function () use ($client, $connection, $event, $fact, $amount, $invoices, &$asked, &$refused): array {
+                function () use ($client, $connection, $event, $fact, $amount, $invoices, $foreign, &$asked, &$refused): array {
                     try {
-                        return $this->send($client, $connection, $event, $fact, $amount, $invoices);
+                        return $this->send($client, $connection, $event, $fact, $amount, $invoices, $foreign);
                     } catch (AZohoException $e) {
                         if (!$asked || $e instanceof InDoubtException) {
                             throw $e;
@@ -209,7 +256,7 @@ final class PaymentExporter
 
         $this->refresh($connection, array_column($invoices, 'reference'));
 
-        return self::receipt($reference);
+        return $reference;
     }
 
     /** @param list<ExternalReference|null> $invoices */
@@ -354,11 +401,13 @@ final class PaymentExporter
 
     /**
      * @param list<array{order: OrderSnapshot, reference: ExternalReference, share: string}> $invoices
+     * @param list<string> $foreign
      * @return array<string, mixed>
      */
-    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices): array
+    private function send(ZohoHttpClient $client, Connection $connection, IntegrationEvent $event, string $fact, Money $amount, array $invoices, array $foreign): array
     {
         [$sent, $payload] = $this->plan($connection, $event, $fact, $amount, $invoices);
+        $sent += $foreign === [] ? [] : ['foreign' => $foreign];
         $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);
         $this->rows->sending($connection, $fact, $sent);
 

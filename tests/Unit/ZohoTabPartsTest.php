@@ -111,7 +111,7 @@ describe('orders', function () {
         $row('3')->update(['drift_flag' => true, 'drift_note' => InvoiceDocuments::EDITED, 'status' => '<i>odd</i>']);
         $this->fake->clearJournal();
         $html = ($this->html)(['view' => 'orders']);
-        $cells = explode('<tr>', $html);
+        $cells = explode('<tr', $html);
 
         expect($html)->not->toContain('aZoho::global')->not->toContain('<b>2')->not->toContain('<i>odd')
             ->and($cells[1])->toContain('<th')
@@ -127,7 +127,7 @@ describe('orders', function () {
         ($this->orders)(22);
         DB::table(InvoiceDocuments::TABLE)->where('local_id', '5')->update(['status' => 'void']);
         DB::table(InvoiceDocuments::TABLE)->where('local_id', '6')->update(['drift_flag' => true]);
-        $rows = fn (array $filters): int => max(0, substr_count(($this->html)($filters + ['view' => 'orders']), '<tr>') - 1);
+        $rows = fn (array $filters): int => max(0, substr_count(($this->html)($filters + ['view' => 'orders']), '<tr') - 1);
         $first = ($this->html)(['view' => 'orders']);
 
         expect($rows([]))->toBe(20)
@@ -211,6 +211,88 @@ describe('orders', function () {
 
         expect(($this->html)(['view' => 'orders']))->toContain('Failed')->toContain('It stopped without a code')->not->toContain('jane');
     });
+
+    it('promises no retry of a delivery that failed for good', function () {
+        ($this->invoice)();
+        ($this->publish)(azohoOrderEvent());
+        $of = function (string $status, string $code) {
+            DB::table('afina_deliveries')->update(['status' => $status, 'error_code' => $code, 'park_code' => $status === 'parked' ? $code : null]);
+
+            return ($this->html)(['view' => 'orders']);
+        };
+
+        expect($of('dead', 'AZOHO_ZOHO_UNKNOWN'))->toContain('an error aZoho does not know yet. Check the details of the error. aZoho does not try it again by itself.')->not->toContain('tries again')
+            ->and($of('dead', 'AZOHO_COUNTRY_UNMAPPED'))->toContain('Add an azoho.country mapping for it.')->not->toContain('runs again after that')
+            ->and($of('parked', 'AZOHO_COUNTRY_UNMAPPED'))->toContain('the export runs again after that')->not->toContain('does not try it again');
+    });
+
+    it('has a text without a promise for every failure whose text makes one', function () {
+        $texts = require dirname(__DIR__, 2) . '/lang/en/global.php';
+        $stopped = array_filter($texts, fn (string $key) => str_starts_with($key, 'stopped_'), ARRAY_FILTER_USE_KEY);
+        $promise = '/aZoho (tries|sends again|looks|checks Zoho)|after that|resume|goes on|by itself|this closes|closes this|continues|wait(s)? until/';
+
+        foreach ($texts as $key => $text) {
+            if (str_starts_with($key, 'error_')) {
+                expect($stopped[str_replace('error_', 'stopped_', $key)] ?? $text)->not->toMatch($promise);
+            }
+        }
+
+        expect($stopped)->not->toBe([])->and(array_diff_key(array_combine(array_map(fn ($key) => str_replace('stopped_', 'error_', $key), array_keys($stopped)), $stopped), $texts))->toBe([]);
+    });
+
+    it('marks the orders that need somebody and keeps the export button quiet', function () {
+        ($this->orders)(2);
+        DB::table(InvoiceDocuments::TABLE)->where('local_id', '1')->update(['drift_flag' => true]);
+        $rows = explode('<tr', ($this->html)(['view' => 'orders']));
+
+        expect($rows[2])->not->toContain('azoho-needs')->toContain('<button type="submit" class="af-btn is-plain">Export again')
+            ->and($rows[3])->toContain('azoho-needs')->toContain('<button type="submit" class="af-btn is-plain">Export again');
+    });
+
+    it('names the column of every cell, also where the rows become blocks', function () {
+        ($this->orders)(1);
+        $html = ($this->html)(['view' => 'orders']);
+
+        expect($html)->toContain('<th scope="col" role="columnheader">Zoho invoice</th>')->toContain('<td role="cell" data-label="Zoho invoice">')->toContain('role="table"')
+            ->toContain('@media (max-width')->and(substr_count($html, '<style>'))->toBe(1);
+    });
+
+    it('offers no page behind the last one, and says where older records are', function () {
+        $of = fn (int $page, bool $more) => (function () use ($page, $more) {
+            return self::pager($page, $more, new Ui(null, '/x', '', 'zoho', [])) . '|' . self::page(['page' => '9999']);
+        })->bindTo(null, OrdersPanel::class)();
+
+        expect($of(499, true))->toContain('page=500')->toContain('Next')->not->toContain('The list ends here')
+            ->and($of(500, true))->toContain('Previous')->toContain('The list ends here. Find older records with the filter.')->not->toContain('Next')->toContain('|500')
+            ->and($of(500, false))->not->toContain('The list ends here');
+    });
+
+    it('shows which connection is chosen', function () {
+        $other = azohoConnection('shop-cz', ['label' => 'Czech shop'])->id();
+
+        expect(($this->html)(['view' => 'orders', 'connection' => $other]))->toContain('<strong class="azoho-chosen" aria-current="true">Czech shop (shop-cz)</strong>')
+            ->toContain(htmlspecialchars('&connection=' . $this->connection->id()))->not->toContain('>Czech shop (shop-cz)</a>');
+    });
+
+    it('counts the waiting deliveries without reading the settled ones', function () {
+        ($this->publish)(azohoOrderEvent());
+        $row = (array) DB::table('afina_deliveries')->first();
+        $event = (array) DB::table('afina_events')->first();
+
+        foreach (range(1, 101) as $n) {
+            DB::table('afina_events')->insert(['event_id' => "e{$n}", 'stream_seq' => 1000 + $n, 'aggregate_seq' => 1000 + $n] + $event);
+            DB::table('afina_deliveries')->insert(['id' => "d{$n}", 'event_id' => "e{$n}", 'status' => $n === 101 ? 'succeeded' : 'dead'] + $row);
+        }
+
+        DB::connection()->flushQueryLog();
+        DB::connection()->enableQueryLog();
+        $exact = ($this->html)(['view' => 'orders']);
+        $read = array_filter(DB::connection()->getQueryLog(), fn (array $query) => str_contains($query['query'], 'afina_deliveries') && !str_contains($query['query'], '"status" in'));
+        DB::table('afina_deliveries')->where('status', 'succeeded')->update(['status' => 'dead']);
+
+        expect($exact)->toContain('order changes that failed: 100<')->and($read)->toBe([])
+            ->and(($this->html)(['view' => 'orders']))->toContain('order changes that failed: 100+');
+    });
 });
 
 describe('the void of a cancelled order', function () {
@@ -240,6 +322,21 @@ describe('the void of a cancelled order', function () {
             ->and(DB::table('afina_delivery_actions')->pluck('actor_id', 'action')->all())->toBe(['retry_now' => 'manager:7'])
             ->and(DB::table('afina_delivery_actions')->value('reason'))->toBe('Checked it')
             ->and(($this->html)(['view' => 'orders']))->not->toContain('/void"');
+    });
+
+    it('says that another try is due, offers no second one meanwhile, and then when it ran', function () {
+        ($this->invoice)();
+        $this->package = ['cancel' => ['unpaid' => 'manual']];
+        ($this->cancel)();
+        $before = ($this->html)(['view' => 'orders']);
+        ($this->act)('void');
+        $due = ($this->html)(['view' => 'orders']);
+        ($this->deliver)();
+        $after = ($this->html)(['view' => 'orders']);
+
+        expect($before)->toContain('/void"')->toContain('azoho-needs"')->not->toContain('Another try')
+            ->and($due)->toContain('Another try to void the invoice is due')->toContain('Reload the page')->not->toContain('/void"')->not->toContain('Waits for you')->not->toContain('azoho-needs"')
+            ->and($after)->toContain('/void"')->toContain('AZOHO_POLICY_CANCEL_MANUAL')->toMatch('/Last tried 20[0-9 :-]+ UTC/');
     });
 
     it('does not override the settings or an unconfirmed cancellation', function (array $cancel, bool $known, string $code) {
@@ -305,7 +402,7 @@ describe('the sync log', function () {
         $this->fake->clearJournal();
         $html = ($this->html)(['view' => 'log', 'connection' => $this->connection->id()], 8);
 
-        expect($html)->toContain('Create contact')->toContain('777')->toContain('2.0 s')->toContain('user-5')->toContain('Create invoice')->toContain('INV-000001')
+        expect($html)->toContain('Create contact')->toContain('777')->toContain('about 2 s')->toContain('user-5')->toContain('Create invoice')->toContain('INV-000001')
             ->toContain('<code>AZOHO_POLICY_CANCEL_REFUSED</code> Zoho refused to void')->toContain('order 9')
             ->not->toContain('Jane')->not->toContain('jane@')->not->toContain($grant['access_token'])->not->toContain('<b>')->not->toContain('<img')->not->toContain('other.write')->not->toContain('aZoho::global')
             ->and($this->fake->calls())->toBe([]);
@@ -326,13 +423,46 @@ describe('the sync log', function () {
             ->and($of(['status' => 'succeeded']))->toContain('order 8130<');
     });
 
+    it('puts the last write of a second first, and shows no time it does not know', function () {
+        $row = ['class' => 'NORMAL_WRITE', 'scope' => ZohoOperations::SCOPE, 'connection_id' => $this->connection->id(), 'state' => 'succeeded', 'created_at' => '2026-12-10 11:00:00'];
+        $write = fn (string $id, string $operation, string $finished) => $row + ['id' => $id, 'idempotency_key' => $id, 'target' => $operation, 'finished_at' => $finished];
+        DB::table('afina_operations')->insert([$write('1', 'invoice.mark_sent', '2026-12-10 11:00:01'), $write('2', 'invoice.create', '2026-12-10 11:00:01'), $write('3', 'contact.create', '2026-12-10 11:00:00')]);
+        $html = ($this->html)(['view' => 'log', 'connection' => $this->connection->id()]);
+
+        expect($html)->toMatch('/<td.*Mark invoice as sent.*<td.*Create invoice.*<td.*Create contact/s')->toContain('under 1 s')->toContain('about 1 s')->not->toContain('0.0 s');
+    });
+
+    it('says of a write that is not done what its deliveries say, and promises nothing', function () {
+        ($this->publish)(azohoOrderEvent());
+        DB::table('afina_deliveries')->update(['status' => 'dead', 'error_code' => 'AZOHO_HTTP_5XX']);
+        $row = ['class' => 'NORMAL_WRITE', 'scope' => ZohoOperations::SCOPE, 'connection_id' => $this->connection->id(), 'target' => 'invoice.create', 'state' => 'pending', 'created_at' => '2026-12-10 11:00:00',
+            'last_error' => 'OperationNotSentException: AZOHO_HTTP_5XX: x'];
+        $add = fn (string $order) => DB::table('afina_operations')->insert($row + ['id' => $order, 'idempotency_key' => ZohoOperations::key($this->connection->id(), 'invoice.create', 'scommerce.order-' . $order)]);
+        $of = function () {
+            DB::connection()->flushQueryLog();
+            DB::connection()->enableQueryLog();
+
+            return [($this->html)(['view' => 'log', 'connection' => $this->connection->id()]), count(DB::connection()->getQueryLog())];
+        };
+        $add('813');
+        [$dead, $one] = $of();
+        DB::table('afina_deliveries')->update(['status' => 'retry']);
+        [$retry] = $of();
+        array_map($add, ['1', '2', '3']);
+        [, $four] = $of();
+
+        expect($dead)->toContain('Not done<')->toContain('Zoho had a server error.<')->toContain('A delivery of this order failed for good.')->toContain('delivery=' . DB::table('afina_deliveries')->value('id'))->not->toContain('tries again')->not->toContain('Not done yet')
+            ->and($retry)->toContain('Not done<')->not->toContain('failed for good')->not->toContain('tries again')
+            ->and($four)->toBe($one);
+    });
+
     it('pages', function () {
         $row = ['class' => 'NORMAL_WRITE', 'scope' => ZohoOperations::SCOPE, 'connection_id' => $this->connection->id(), 'target' => 'item.create', 'state' => 'succeeded', 'created_at' => '2026-12-10 11:00:00'];
         DB::table('afina_operations')->insert(array_map(fn (int $n) => $row + ['id' => (string) $n, 'idempotency_key' => "k{$n}"], range(1, 51)));
         $of = fn (string $page) => ($this->html)(['view' => 'log', 'connection' => $this->connection->id(), 'page' => $page]);
 
-        expect(substr_count($of('1'), '<tr>'))->toBe(51)->and($of('1'))->toContain('Next')
-            ->and(substr_count($of('2'), '<tr>'))->toBe(2);
+        expect(substr_count($of('1'), '<tr'))->toBe(51)->and($of('1'))->toContain('Next')
+            ->and(substr_count($of('2'), '<tr'))->toBe(2);
     });
 });
 
@@ -347,7 +477,7 @@ it('lists the tasks that wait or failed with their reason, and offers a failed e
 
     expect($none)->toContain('No task waits or failed.')
         ->and($html)->toContain('Status check of the invoices')->toContain('Waiting')->toContain('<code>AZOHO_TAX_UNMAPPED</code>')->toContain('order 813<')->toContain('/orders/scommerce.order/813/push"')
-            ->not->toContain('Jane')->not->toContain('aZoho::global')
+            ->toContain('This task does not run again. Once the cause is solved, export the order again.')->not->toContain('the export runs again after that')->not->toContain('Jane')->not->toContain('aZoho::global')
         ->and($view)->toContain('AZOHO_TAX_UNMAPPED')->not->toContain('method="post"')
         ->and(($this->html)(['view' => 'tasks']))->toContain('No task waits or failed.')
         ->and($this->fake->calls())->toBe([]);

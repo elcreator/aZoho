@@ -4,6 +4,7 @@
 
 namespace Elcreator\aZoho\Delivery;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryQueries;
@@ -20,6 +21,9 @@ final class WaitingDeliveries
     /** Why the invoice of a cancelled order is still open. */
     private const CANCEL = [PolicyException::CANCEL_WITH_PAYMENTS, PolicyException::CANCEL_MANUAL, PolicyException::CANCEL_CHANGED,
         PolicyException::CANCEL_STATUS, PolicyException::CANCEL_UNCONFIRMED, PolicyException::CANCEL_REFUSED];
+
+    /** The most deliveries counted per consumer and status. */
+    public const COUNTED = 100;
 
     private const STATUSES = [DeliveryStatus::PARKED, DeliveryStatus::DEAD];
 
@@ -65,17 +69,17 @@ final class WaitingDeliveries
     /**
      * How many deliveries of the connection wait or failed, also of orders that have no invoice yet.
      *
-     * @return list<array{consumer: string, status: string, count: int}> without those that are 0
+     * @return list<array{consumer: string, status: string, count: int}> without those that are 0; above {@see COUNTED} there may be more
      */
     public function counts(Connection $connection): array
     {
         $counts = [];
 
         foreach ([OrdersSubscriber::consumer($connection->id()), PaymentsSubscriber::consumer($connection->id())] as $consumer) {
-            $all = $this->deliveries->statusCounts($consumer);
-
             foreach (self::STATUSES as $status) {
-                $all[$status] === 0 || $counts[] = ['consumer' => $consumer, 'status' => $status, 'count' => $all[$status]];
+                // Not statusCounts(), which reads every delivery the consumer ever had.
+                $count = count($this->deliveries->list(new DeliveryFilter($consumer, [$status]), self::COUNTED + 1));
+                $count === 0 || $counts[] = ['consumer' => $consumer, 'status' => $status, 'count' => $count];
             }
         }
 
@@ -95,6 +99,12 @@ final class WaitingDeliveries
     public static function isCancellation(DeliveryRecord $delivery): bool
     {
         return $delivery->status === DeliveryStatus::PARKED && in_array(strtolower((string) self::code($delivery)), array_map(static fn (string $code) => str_replace('.', '_', $code), self::CANCEL), true);
+    }
+
+    /** A waiting cancellation whose next run is due: somebody asked for it, or aFina looks again by itself. */
+    public static function isDue(DeliveryRecord $delivery): bool
+    {
+        return self::isCancellation($delivery) && $delivery->nextAt !== null && $delivery->nextAt <= Carbon::now();
     }
 
     /** Why it waits; of one that waited too long, what it waited for. */

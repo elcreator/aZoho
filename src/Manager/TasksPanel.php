@@ -49,25 +49,29 @@ final class TasksPanel
         }
 
         return $html . self::table(['list_time', 'tasks_task', 'module_col_label', 'list_status', 'list_attempts', ''],
-            implode('', array_map(static fn (object $row) => self::row($row, $names, $manage, $ui), array_slice($rows, 0, self::PAGE))))
-            . self::pager($page, count($rows) > self::PAGE, $ui);
+            array_map(static fn (object $row) => self::row($row, $names, $manage, $ui), array_slice($rows, 0, self::PAGE)))
+            . self::pager($page, count($rows) > self::PAGE, $ui, 'list_limit_tasks');
     }
 
-    /** @param array<string, string> $names of the connections by id */
-    private static function row(object $row, array $names, bool $manage, Ui $ui): string
+    /**
+     * @param array<string, string> $names of the connections by id
+     * @return array{0: list<string>}
+     */
+    private static function row(object $row, array $names, bool $manage, Ui $ui): array
     {
         $payload = json_decode((string) $row->payload, true);
         $order = self::text($payload['order'] ?? null);
         $dead = $row->status === JobStatus::DEAD;
         $retry = $row->status === JobStatus::RETRY;
-        $problem = $row->last_error === null || !($dead || $retry) ? '' : '<div>' . self::problem(ErrorCode::of((string) $row->last_error)) . '</div>';
+        $problem = $row->last_error === null || !($dead || $retry) ? '' : '<div>' . self::problem(ErrorCode::of((string) $row->last_error), $dead) . '</div>';
 
-        return '<tr><td class="af-small">' . self::e($ui->time((string) $row->updated_at)) . '</td><td>' . self::t(self::TYPES[$row->job_type])
-            . ($order === '' ? '' : ' <a href="' . self::e($ui->url(['view' => ZohoTab::ORDERS, 'connection' => null, 'q' => $order, 'status' => null, 'page' => null])) . '">' . self::t('poll_order', ['order' => $order]) . '</a>') . '</td>'
-            . '<td>' . self::e($names[self::text($payload['connection_id'] ?? null)] ?? '') . '</td>'
-            . '<td>' . self::badge(self::t('tasks_state_' . $row->status), $dead ? 'is-bad' : ($retry ? 'is-warn' : '')) . $problem
-            . ($retry ? '<div class="af-small af-muted">' . self::t('tasks_next', ['time' => $ui->time((string) $row->available_at)]) . '</div>' : '') . '</td>'
-            . '<td>' . (int) $row->attempts . ' / ' . (int) $row->max_attempts . '</td>'
-            . '<td>' . ($dead && $manage && $order !== '' ? self::push(self::text($payload['source'] ?? null) . '.order', $order, 'orders_push_again', $ui) : '') . '</td></tr>';
+        return [['<span class="af-small">' . self::e($ui->time((string) $row->updated_at)) . '</span>', self::t(self::TYPES[$row->job_type])
+            . ($order === '' ? '' : ' <a href="' . self::e($ui->url(['view' => ZohoTab::ORDERS, 'connection' => null, 'q' => $order, 'status' => null, 'page' => null])) . '">' . self::t('poll_order', ['order' => $order]) . '</a>'),
+            self::e($names[self::text($payload['connection_id'] ?? null)] ?? ''),
+            self::badge(self::t('tasks_state_' . $row->status), $dead ? 'is-bad' : ($retry ? 'is-warn' : '')) . $problem
+            . ($retry ? '<div class="af-small af-muted">' . self::t('tasks_next', ['time' => $ui->time((string) $row->available_at)]) . '</div>' : '')
+            . ($dead ? '<div class="af-small af-muted">' . self::t($order === '' ? 'tasks_stopped' : 'tasks_stopped_push') . '</div>' : ''),
+            (int) $row->attempts . ' / ' . (int) $row->max_attempts,
+            ($dead && $manage && $order !== '' ? self::push(self::text($payload['source'] ?? null) . '.order', $order, 'orders_push_again', $ui, true) : '')]];
     }
 }

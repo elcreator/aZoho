@@ -94,8 +94,8 @@ it('raises no alarm on a running export for old reference data only', function (
     $on = ($this->html)(['connection' => $this->id]);
     $this->services['connections']->updateSettings(azohoConnections()->get($this->id), static fn (array $s) => ['export_enabled' => false] + $s);
 
-    expect($on)->toContain('Only the reference data from Zoho is old')->not->toContain('af-warn')->toContain('more than 24 hours ago')
-        ->and(($this->html)(['connection' => $this->id]))->toContain('af-warn')->toContain('can be switched on when the points to do');
+    expect($on)->toContain('Only the reference data from Zoho is old')->not->toContain('af-alert af-warn')->toContain('more than 24 hours ago')
+        ->and(($this->html)(['connection' => $this->id]))->toContain('af-alert af-warn')->toContain('can be switched on when the points to do');
 });
 
 it('shows the readiness also when the state of a refresh cannot be read', function () {
@@ -133,6 +133,21 @@ it('narrows to one connection, and says when there is none', function () {
     expect(substr_count(($this->html)(), '<section'))->toBe(3)
         ->and(substr_count(($this->html)(['connection' => $this->id]), '<section'))->toBe(1)
         ->and(($this->html)(['connection' => 'nothing']))->toContain('There is no Zoho connection yet.')->not->toContain('<section');
+});
+
+it('leads to the refresh only where its button is', function () {
+    $this->fake->freeze('2026-12-20T10:00:00Z');
+    $link = '>Refresh the reference data</a>';
+    $manager = ($this->html)(['connection' => $this->id]);
+    $viewer = ($this->html)(['connection' => $this->id], 8);
+    azohoConnections()->transitionStatus($this->id, 'paused');
+    $paused = ($this->html)(['connection' => $this->id]);
+    $row = explode('</tr>', explode('Zoho reference data', $paused)[1])[0];
+
+    expect($manager)->toContain('href="#organization-' . $this->id . '"' . $link)
+        ->and($viewer)->toContain('more than 24 hours ago')->not->toContain($link)
+        ->and($paused)->not->toContain($link)
+        ->and($row)->toContain('>Open the connection</a>');
 });
 
 it('offers the refresh to who may manage only', function () {

@@ -107,7 +107,7 @@ final class OrdersPanel
 
         ksort($cells);
 
-        return $html . self::table(['list_order', 'orders_invoice', 'orders_total', 'orders_attention', ''], implode('', $cells))
+        return $html . self::table(['list_order', 'orders_invoice', 'orders_total', 'orders_attention', ''], array_values($cells))
             . ($complete ? '' : '<p class="af-muted">' . self::t('orders_more_waiting', ['n' => WaitingDeliveries::PAYMENTS_READ]) . '</p>')
             . self::pager($page, $more, $ui);
     }
@@ -136,14 +136,17 @@ final class OrdersPanel
 
         foreach ($this->waiting->counts($connection) as ['consumer' => $consumer, 'status' => $status, 'count' => $count]) {
             $label = ($consumer === OrdersSubscriber::consumer($connection->id()) ? 'orders_count_orders_' : 'orders_count_payments_') . $status;
-            $links[] = '<a href="' . self::e($ui->url(['tab' => 'deliveries', 'consumer' => $consumer, 'status' => $status])) . '">' . self::t($label, ['n' => $count]) . '</a>';
+            $links[] = '<a href="' . self::e($ui->url(['tab' => 'deliveries', 'consumer' => $consumer, 'status' => $status])) . '">' . self::t($label, ['n' => $count > WaitingDeliveries::COUNTED ? WaitingDeliveries::COUNTED . '+' : $count]) . '</a>';
         }
 
         return $links === [] ? '' : '<p class="af-alert af-warn">' . self::t('orders_count') . ' ' . implode(' · ', $links) . '</p>';
     }
 
-    /** @param list<DeliveryRecord> $waiting */
-    private function row(Connection $connection, object $row, array $waiting, bool $queued, bool $named, bool $manage, Ui $ui): string
+    /**
+     * @param list<DeliveryRecord> $waiting
+     * @return array{0: list<string>, 1: bool} the cells, and whether the order needs somebody
+     */
+    private function row(Connection $connection, object $row, array $waiting, bool $queued, bool $named, bool $manage, Ui $ui): array
     {
         $url = ZohoLinks::invoice($connection, (string) $row->zoho_id);
         $money = static fn (mixed $amount): string => Decimal::round(Decimal::of((string) $amount), InvoiceBuilder::precision($connection, (string) $row->currency)) . ' ' . $row->currency;
@@ -170,28 +173,30 @@ final class OrdersPanel
                 . ($url === null ? '' : ' ' . self::link($url, 'orders_open', true));
         }
 
+        $due = array_filter($waiting, WaitingDeliveries::isDue(...));
+        $needs = $attention !== [] || count($waiting) > count($due);
         $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
         $actions = '';
 
         if ($queued) {
             $attention[] = self::badge(self::t('orders_queued'));
         } elseif ($manage && $open && $connection->status() === 'active') {
-            $actions .= self::push((string) $row->local_type, (string) $row->local_id, 'orders_push_again', $ui);
+            $actions .= self::push((string) $row->local_type, (string) $row->local_id, 'orders_push_again', $ui, true);
         }
 
-        if ($manage && $open && array_filter($waiting, WaitingDeliveries::isCancellation(...)) !== []) {
+        if ($manage && $open && $due === [] && array_filter($waiting, WaitingDeliveries::isCancellation(...)) !== []) {
             $actions .= self::void((string) $row->local_type, (string) $row->local_id, $ui);
         }
 
-        return '<tr><td>' . self::e((string) $row->local_id) . ($named ? '<div class="af-small af-muted">' . self::e(self::name($connection)) . '</div>' : '')
+        return [[self::e((string) $row->local_id) . ($named ? '<div class="af-small af-muted">' . self::e(self::name($connection)) . '</div>' : '')
             . '<div class="af-small">' . self::link($ui->url(['tab' => 'deliveries', 'order' => $row->local_id]), 'orders_deliveries') . ' · '
             . self::link($ui->url(['tab' => 'documents', 'order' => $row->local_id]), 'orders_documents') . ' · '
-            . self::link($ui->url(['view' => ZohoTab::LOG, 'connection' => $connection->id(), 'q' => $row->local_id, 'status' => null, 'page' => null]), 'view_log') . '</div></td>'
-            . '<td>' . ($url === null ? self::e($number) : '<a href="' . self::e($url) . '" target="_blank" rel="noopener noreferrer">' . self::e($number) . '</a>')
+            . self::link($ui->url(['view' => ZohoTab::LOG, 'connection' => $connection->id(), 'q' => $row->local_id, 'status' => null, 'page' => null]), 'view_log') . '</div>',
+            ($url === null ? self::e($number) : '<a href="' . self::e($url) . '" target="_blank" rel="noopener noreferrer">' . self::e($number) . '</a>')
             . ' ' . self::badge(self::e(self::status((string) $row->status)), $class)
-            . ($row->last_seen_at === null ? '' : '<div class="af-small af-muted">' . self::t('orders_seen', ['time' => $ui->time($row->last_seen_at . ' UTC')]) . '</div>') . '</td>'
-            . '<td>' . self::e($money($row->total)) . ($row->balance === null ? '' : '<div class="af-small af-muted">' . self::t('orders_balance', ['amount' => $money($row->balance)]) . '</div>') . '</td>'
-            . '<td>' . implode('', array_map(static fn (string $html) => '<div>' . $html . '</div>', $attention)) . '</td><td>' . $actions . '</td></tr>';
+            . ($row->last_seen_at === null ? '' : '<div class="af-small af-muted">' . self::t('orders_seen', ['time' => $ui->time($row->last_seen_at . ' UTC')]) . '</div>'),
+            '<span class="azoho-nowrap">' . self::e($money($row->total)) . '</span>' . ($row->balance === null ? '' : '<div class="af-small af-muted">' . self::t('orders_balance', ['amount' => $money($row->balance)]) . '</div>'),
+            implode('', array_map(static fn (string $html) => '<div>' . $html . '</div>', $attention)), $actions], $needs];
     }
 
     /**
@@ -230,8 +235,14 @@ final class OrdersPanel
     {
         $dead = $delivery->status === DeliveryStatus::DEAD;
 
-        return self::badge(self::t($dead ? 'orders_failed' : 'orders_waits'), $dead ? 'is-bad' : 'is-warn') . ' ' . self::problem(WaitingDeliveries::code($delivery)) . ' '
-            . self::link($ui->url(['tab' => 'deliveries', 'order' => $order, 'delivery' => $delivery->id]), 'orders_delivery');
+        $text = match (true) {
+            WaitingDeliveries::isDue($delivery) => self::badge(self::t('orders_void_due')) . ' ' . self::t('orders_void_due_help'),
+            $dead => self::badge(self::t('orders_failed'), 'is-bad') . ' ' . self::problem(WaitingDeliveries::code($delivery), true) . ' ' . self::t('orders_stopped'),
+            default => self::badge(self::t('orders_waits'), 'is-warn') . ' ' . self::problem(WaitingDeliveries::code($delivery))
+                . (WaitingDeliveries::isCancellation($delivery) && $delivery->updatedAt !== null ? ' ' . self::t('orders_void_checked', ['time' => $ui->time($delivery->updatedAt->format(DATE_ATOM))]) : ''),
+        };
+
+        return $text . ' ' . self::link($ui->url(['tab' => 'deliveries', 'order' => $order, 'delivery' => $delivery->id]), 'orders_delivery');
     }
 
     private static function void(string $type, string $order, Ui $ui): string

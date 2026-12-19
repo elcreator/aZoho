@@ -6,9 +6,12 @@ namespace Elcreator\aZoho\Manager;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\DeliveryRecord;
+use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Manager\Ui;
 use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Support\Lang;
 use Illuminate\Database\Query\Builder;
@@ -24,10 +27,18 @@ final class LogPanel
 
     private const TABLE = 'afina_operations';
     private const PAGE = 50;
+    private const SOURCE = 'scommerce';
 
     /** The writes whose key names an order. */
     private const OF_ORDER = ['invoice.create', 'invoice.update_draft', 'invoice.mark_sent', 'invoice.email', 'invoice.void'];
-    private const OPERATIONS = [...self::OF_ORDER, 'contact.create', 'contact.update', 'item.create', 'payment.create', 'creditnote.create', 'creditnote.apply', 'creditnote.refund'];
+
+    /** In the order an export makes them, which tells the writes of one second apart: aFina stores whole seconds. */
+    private const OPERATIONS = ['contact.create', 'contact.update', 'item.create', 'invoice.create', 'invoice.update_draft', 'invoice.mark_sent', 'invoice.email',
+        'payment.create', 'creditnote.create', 'creditnote.apply', 'creditnote.refund', 'invoice.void'];
+
+    public function __construct(private readonly WaitingDeliveries $waiting = new WaitingDeliveries())
+    {
+    }
 
     /**
      * @param non-empty-list<Connection> $all
@@ -58,9 +69,40 @@ final class LogPanel
             return $html . '<p class="af-muted">' . self::t('list_empty') . '</p>';
         }
 
+        $shown = self::sorted(array_slice($rows, 0, self::PAGE));
+        $deliveries = $this->deliveries($connection, $shown);
+
         return $html . self::table(['list_time', 'log_operation', 'log_subject', 'list_status', 'log_zoho_id', 'list_attempts', 'log_duration'],
-            implode('', array_map(static fn (object $row) => self::row($connection, $row, $choices, $ui), array_slice($rows, 0, self::PAGE))))
+            array_map(static fn (object $row) => self::row($connection, $row, $choices, $deliveries, $ui), $shown))
             . self::pager($page, count($rows) > self::PAGE, $ui);
+    }
+
+    /**
+     * Newest first also within a second. Sorted here, as in the query it would keep an index from carrying the order.
+     *
+     * @param list<object> $rows
+     * @return list<object>
+     */
+    private static function sorted(array $rows): array
+    {
+        $key = static fn (object $row) => [(string) $row->created_at, (string) ($row->finished_at ?? '9'), (int) array_search($row->target, self::OPERATIONS, true)];
+        usort($rows, static fn (object $a, object $b) => $key($b) <=> $key($a));
+
+        return $rows;
+    }
+
+    /**
+     * The deliveries that wait or failed of the orders whose writes are not done; a write does not know its own delivery.
+     *
+     * @param list<object> $rows
+     * @return array<string, list<DeliveryRecord>> by {@see WaitingDeliveries::key()}
+     */
+    private function deliveries(Connection $connection, array $rows): array
+    {
+        $pending = array_filter($rows, static fn (object $row) => $row->state === OperationState::PENDING->value);
+        $orders = array_values(array_unique(array_filter(array_map(static fn (object $row) => self::order(self::subject($connection, $row)), $pending))));
+
+        return $orders === [] ? [] : $this->waiting->of($connection, array_map(static fn (string $order) => [self::SOURCE, $order], $orders))['orders'];
     }
 
     /** Ranges of the unique key instead of LIKE, whose wildcards an order id may hold. */
@@ -68,19 +110,35 @@ final class LogPanel
     {
         $query->where(static function (Builder $any) use ($connection, $order): void {
             foreach (self::OF_ORDER as $operation) {
-                $key = ZohoOperations::key($connection, $operation, 'scommerce.order-' . $order);
+                $key = ZohoOperations::key($connection, $operation, self::SOURCE . '.order-' . $order);
                 // '0' follows '/' in ASCII: everything below the key.
                 $any->orWhere('idempotency_key', $key)->orWhere(static fn (Builder $q) => $q->where('idempotency_key', '>=', $key . '/')->where('idempotency_key', '<', $key . '0'));
             }
         });
     }
 
-    /** @param array<string, string> $states */
-    private static function row(Connection $connection, object $row, array $states, Ui $ui): string
+    /** What the key of a write names: an order, a contact, an item. */
+    private static function subject(Connection $connection, object $row): string
     {
         $prefix = 'azoho/' . $connection->id() . '/' . $row->target . '/';
-        $subject = str_starts_with((string) $row->idempotency_key, $prefix) ? explode('/', substr((string) $row->idempotency_key, strlen($prefix)))[0] : '';
-        $order = preg_match('/^scommerce\.order-([0-9]+)$/D', $subject, $m) === 1 ? $m[1] : null;
+
+        return str_starts_with((string) $row->idempotency_key, $prefix) ? explode('/', substr((string) $row->idempotency_key, strlen($prefix)))[0] : '';
+    }
+
+    private static function order(string $subject): ?string
+    {
+        return preg_match('/^' . self::SOURCE . '\.order-([0-9]+)$/D', $subject, $m) === 1 ? $m[1] : null;
+    }
+
+    /**
+     * @param array<string, string> $states
+     * @param array<string, list<DeliveryRecord>> $deliveries by {@see WaitingDeliveries::key()}
+     * @return array{0: list<string>}
+     */
+    private static function row(Connection $connection, object $row, array $states, array $deliveries, Ui $ui): array
+    {
+        $subject = self::subject($connection, $row);
+        $order = self::order($subject);
         $result = json_decode((string) $row->result, true);
         $ids = array_filter(array_map(static fn (string $field) => self::id($result[$field] ?? null), ['zoho_id', 'number']));
         $class = match ($row->state) {
@@ -90,15 +148,29 @@ final class LogPanel
             default => '',
         };
         $code = $row->last_error === null || $row->state === OperationState::SUCCEEDED->value ? null : ErrorCode::of((string) $row->last_error);
-        $problem = $code === null ? '' : '<div>' . self::problem($code) . '</div>';
+        // An unknown outcome is always looked up in Zoho first; whether a write that is not done runs again is not stored with it.
+        $problem = $code === null ? '' : '<div>' . self::problem($code, $row->state !== OperationState::UNKNOWN->value) . '</div>';
+        $of = $row->state === OperationState::PENDING->value && $order !== null ? $deliveries[WaitingDeliveries::key(self::SOURCE, $order)] ?? [] : [];
 
-        return '<tr><td class="af-small">' . self::e($ui->time((string) $row->created_at)) . '</td>'
-            . '<td>' . (in_array($row->target, self::OPERATIONS, true) ? self::t('log_op_' . str_replace('.', '_', $row->target)) : '<code>' . self::e((string) $row->target) . '</code>') . '</td>'
-            . '<td>' . ($order === null ? '<code>' . self::e($subject) . '</code>'
-                : '<a href="' . self::e($ui->url(['view' => ZohoTab::ORDERS, 'connection' => $connection->id(), 'q' => $order, 'status' => null, 'page' => null])) . '">' . self::t('poll_order', ['order' => $order]) . '</a>') . '</td>'
-            . '<td>' . self::badge(self::e($states[$row->state] ?? (string) $row->state), $class) . $problem . '</td>'
-            . '<td>' . self::e(implode(' · ', $ids)) . '</td><td>' . (int) $row->attempts . '</td>'
-            . '<td>' . ($row->finished_at === null ? '' : self::t('log_seconds', ['n' => number_format(abs(Carbon::parse($row->created_at)->diffInMilliseconds(Carbon::parse($row->finished_at))) / 1000, 1, '.', '')])) . '</td></tr>';
+        if ($of !== []) {
+            $dead = array_values(array_filter($of, static fn (DeliveryRecord $delivery) => $delivery->status === DeliveryStatus::DEAD));
+            $problem .= '<div>' . self::t($dead === [] ? 'log_delivery_parked' : 'log_delivery_dead') . ' '
+                . self::link($ui->url(['tab' => 'deliveries', 'order' => $order, 'delivery' => ($dead[0] ?? $of[0])->id]), 'orders_delivery') . '</div>';
+        }
+
+        $seconds = $row->finished_at === null ? null : (int) round(abs(Carbon::parse($row->created_at)->diffInMilliseconds(Carbon::parse($row->finished_at))) / 1000);
+
+        return [['<span class="af-small">' . self::e($ui->time((string) $row->created_at)) . '</span>',
+            (in_array($row->target, self::OPERATIONS, true) ? self::t('log_op_' . str_replace('.', '_', $row->target)) : '<code>' . self::e((string) $row->target) . '</code>'),
+            ($order === null ? '<code>' . self::e($subject) . '</code>'
+                : '<a href="' . self::e($ui->url(['view' => ZohoTab::ORDERS, 'connection' => $connection->id(), 'q' => $order, 'status' => null, 'page' => null])) . '">' . self::t('poll_order', ['order' => $order]) . '</a>'),
+            self::badge(self::e($states[$row->state] ?? (string) $row->state), $class) . $problem,
+            self::e(implode(' · ', $ids)), (string) (int) $row->attempts,
+            match ($seconds) {
+                null => '',
+                0 => self::t('log_under_second'),
+                default => self::t('log_seconds', ['n' => $seconds]),
+            }]];
     }
 
     /** An id or document number; anything that does not look like one is left out. */

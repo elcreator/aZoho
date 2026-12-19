@@ -16,6 +16,7 @@ use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aZoho\Console\PollCommand;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\StatusJob;
 use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
@@ -638,4 +639,15 @@ it('waits for the end of a rate limit without spending an attempt or piling up c
     Carbon::setTestNow(Carbon::instance($this->fake->now()));
     $work();
     expect(StatusJob::last($jobs, $this->connection->id())->state)->toBe(JobStatus::SUCCEEDED);
+});
+
+it('tells the last of two checks of one second, and lets an index carry the order', function () {
+    $row = ['job_type' => StatusJob::TYPE, 'deduplication_key' => $this->connection->id(), 'created_at' => '2026-12-10 11:00:00', 'updated_at' => '2026-12-10 11:00:00'];
+    DB::table(JobTable::TABLE)->insert([$row + ['id' => 'z', 'status' => JobStatus::DEAD], ['updated_at' => '2026-12-10 11:00:01'] + $row + ['id' => 'a', 'status' => JobStatus::SUCCEEDED]]);
+    DB::connection()->flushQueryLog();
+    DB::connection()->enableQueryLog();
+
+    expect(MetadataJob::lastRow(StatusJob::TYPE, $this->connection->id())->id)->toBe('a')
+        ->and(DB::connection()->getQueryLog()[0]['query'])->toEndWith('order by "created_at" desc limit 1')
+        ->and(MetadataJob::lastRow(MetadataJob::TYPE, $this->connection->id()))->toBeNull();
 });

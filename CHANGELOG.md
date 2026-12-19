@@ -49,8 +49,20 @@ draft, waits with `AZOHO_SHIPPING_UNMAPPED` until you map one. Finished invoices
 **Upgrade note for accepted differences:** run the migrations; exports, payments, cancellations and the status check need the new table
 `azoho_accepted_differences`. Nothing is accepted by the update. The Orders list no longer shows a difference on void or deleted invoices.
 
+**Upgrade note: payments entered in Zoho now pay the order in the shop.** A payment your accountant enters in Zoho Books on an invoice aZoho
+exported is recorded in aFina, and the order counts as paid. This is on by default. On a site that has exported invoices it starts with the day of the
+update: payments entered before are not recorded. Run the migrations with the update, as their time is that start. If you enter such payments in
+the shop by hand as well, stop doing so, or set `payments.import` to `off` or `review`, for all or for one connection, **before updating**. Do the same when payments of
+the shop reach Zoho another way than by aZoho (`payments.export` = `false`). It needs aFina Finance, the status check
+(`poll.enabled`), and 2 more requests for each changed invoice with such payments plus 1 for each of them. New tables: `azoho_payments`, `azoho_payment_imports`, `azoho_reviews`.
+
 ### Added
 
+- **Payments entered in Zoho pay the order.** The status check records a payment entered in Zoho Books on an exported invoice as money for its order: in
+  full, in parts, or the share of a payment for several invoices. Payments aZoho sent are never recorded again, and recorded ones never sent back. What is not certain,
+  such as an order paid on the site too, an excess or an unknown payment mode, waits in aFina's Reviews with the answers **Real payment** and
+  **Duplicate**; a recorded payment changed or removed in Zoho is reported there. Settings `payments.import` (`auto`, `review`, `off`) and
+  `payments.import_methods`. See [Payments entered in Zoho](docs/payments.md#payments-entered-in-zoho).
 - **The Zoho item for shipping is asked for only when needed.** The readiness check reads the active delivery methods of
   sCommerce: a shop that delivers only electronically, or always for free, can switch the export on without it. When aZoho
   cannot tell, it warns and does not block. It now also asks for the item in `shipping_charge` mode when the tax of shipping

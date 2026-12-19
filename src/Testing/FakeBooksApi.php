@@ -370,6 +370,10 @@ final class FakeBooksApi
             return $this->invoiceStatus($id, $segments[3]);
         }
 
+        if ($method === 'GET' && count($segments) === 3 && $segments[2] === 'payments') {
+            return $this->invoicePayments($id);
+        }
+
         // Emailing a draft marks it as sent (to verify).
         if ($method === 'POST' && count($segments) === 3 && $segments[2] === 'email') {
             return ($body['to_mail_ids'] ?? []) === [] ? throw self::invalid('to_mail_ids') : $this->invoiceStatus($id, 'sent');
@@ -433,6 +437,24 @@ final class FakeBooksApi
         return $id !== null
             ? self::ok(['invoice' => $org['invoices'][$id]], 'Invoice information has been updated.')
             : self::created(['invoice' => $org['invoices'][$invoice['invoice_id']]], 'The invoice has been created.');
+    }
+
+    /** One row for each application of a payment to the invoice. */
+    private function invoicePayments(string $id): FakeResponse
+    {
+        $rows = [];
+
+        foreach ($this->org()['customerpayments'] as $payment) {
+            foreach ($payment['invoices'] as $at => $row) {
+                if ($row['invoice_id'] === $id) {
+                    $rows[] = ['payment_id' => $payment['payment_id'], 'payment_number' => $payment['payment_number'], 'invoice_id' => $id, 'invoice_payment_id' => $payment['payment_id'] . $at,
+                        'payment_mode' => $payment['payment_mode'], 'description' => (string) ($payment['description'] ?? ''), 'date' => $payment['date'], 'reference_number' => $payment['reference_number'],
+                        'amount' => $row['amount_applied'], 'tax_amount_withheld' => 0.0, 'is_single_invoice_payment' => count($payment['invoices']) === 1];
+                }
+            }
+        }
+
+        return self::ok(['payments' => $rows]);
     }
 
     private function deleteInvoice(string $id): FakeResponse
@@ -581,6 +603,8 @@ final class FakeBooksApi
             'reference_number' => (string) ($body['reference_number'] ?? ''),
             'currency_code' => $customer['currency_code'],
             'invoices' => $applications,
+            'status' => 'success',
+            'description' => (string) ($body['description'] ?? ''),
             'created_time' => $now,
             'last_modified_time' => $now,
         ]);

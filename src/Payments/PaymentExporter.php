@@ -63,7 +63,14 @@ final class PaymentExporter
         private readonly ZohoOperations $operations,
         private readonly Mappings $mappings,
         private readonly array $package,
+        private readonly PaymentRows $rows,
     ) {
+    }
+
+    /** The key of the write that sends the payment of a capture. */
+    public static function operation(Connection $connection, string $fact): string
+    {
+        return ZohoOperations::key($connection->id(), 'payment.create', 'capture-' . $fact);
     }
 
     public function enabled(Connection $connection): bool
@@ -120,7 +127,8 @@ final class PaymentExporter
         $known = $this->references->find($this->query($fact, $connection));
 
         if ($known !== null) {
-            // The run that recorded it may have ended before it read the invoices again.
+            // The run that recorded it may have ended before this.
+            $this->rows->linked($connection, $known);
             $this->refresh($connection, array_map(fn (OrderSnapshot $order) => $this->invoices->reference($order, $connection), $orders));
 
             return self::receipt($known);
@@ -137,7 +145,7 @@ final class PaymentExporter
 
         try {
             // The balances are read inside: once the payment is recorded they no longer show what it was applied to.
-            $result = $this->operations->write($connection, 'payment.create', ZohoOperations::key($connection->id(), 'payment.create', 'capture-' . $fact),
+            $result = $this->operations->write($connection, 'payment.create', self::operation($connection, $fact),
                 ['fact' => $fact, 'amount_minor' => $captured->amount_minor, 'currency' => $captured->currency],
                 function () use ($client, $connection, $event, $fact, $amount, $invoices, &$asked, &$refused): array {
                     try {
@@ -197,6 +205,7 @@ final class PaymentExporter
         $sent = $this->attempt($fact, $connection) ?? [];
         $reference = $this->attach($this->query($fact, $connection), (string) $result['zoho_id'],
             array_diff_key($sent, ['customer_id' => true]) + ['number' => (string) ($result['number'] ?? ''), 'adopted' => (bool) ($result['adopted'] ?? false)]);
+        $this->rows->linked($connection, $reference);
 
         $this->refresh($connection, array_column($invoices, 'reference'));
 
@@ -351,6 +360,7 @@ final class PaymentExporter
     {
         [$sent, $payload] = $this->plan($connection, $event, $fact, $amount, $invoices);
         $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);
+        $this->rows->sending($connection, $fact, $sent);
 
         try {
             $payment = self::state($client->post('/customerpayments', $payload)->json('payment', []));
@@ -470,7 +480,7 @@ final class PaymentExporter
     }
 
     /** Whether a description ends with the mark of a capture. */
-    private static function marked(string $description): bool
+    public static function marked(string $description): bool
     {
         return preg_match('/#[0-9a-f]{12}\z/', $description) === 1;
     }
@@ -498,7 +508,7 @@ final class PaymentExporter
     }
 
     /** Ends the description of a Zoho payment, so it is told from another capture with the same reference, day and amount. */
-    private static function mark(string $fact): string
+    public static function mark(string $fact): string
     {
         return '#' . substr(hash('sha256', $fact), 0, 12);
     }

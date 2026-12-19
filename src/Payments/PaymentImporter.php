@@ -1,0 +1,757 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Payments;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\PaymentRecord;
+use Elcreator\aFina\References\ExternalReference;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\PolicyException;
+use Elcreator\aZoho\Exceptions\TransientException;
+use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\Http\ZohoClientFactory;
+use Elcreator\aZoho\Http\ZohoHttpClient;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Review\Reviews;
+use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\Minor;
+use Elcreator\aZoho\Support\Settings;
+use Elcreator\aZoho\Sync\StatusPoller;
+use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+
+/**
+ * A payment somebody entered in Zoho on an exported invoice pays the order in the shop: it is recorded in aFina Finance as a capture of
+ * the internal source `zoho`, in one transaction with its row of `azoho_payments`.
+ *
+ * - Only a payment Zoho names, and the part of it applied to the invoice, counts. A `paid` status, a credit note or a write-off is none.
+ * - Zoho is read first and everything is decided after it, under the lock of the invoice. aZoho keeps what it sends before it sends it, so
+ *   a payment of its own that was listed is known by then, or is waited for.
+ * - What is not certain is held for a person ({@see Reviews::PAYMENT_DECISION}). A doubt can be answered with "a real payment"; with a
+ *   block the payment cannot be recorded at all.
+ * - Finance is never changed or reversed from here: a recorded payment that differs in Zoho later is a review.
+ */
+final class PaymentImporter
+{
+    /** The internal payment source, and the `provider` of its events. */
+    public const SOURCE = ZohoConnections::PROVIDER;
+
+    public const AUTO = 'auto';
+    public const REVIEW = 'review';
+    public const OFF = 'off';
+
+    /** Invoices read in one run: 2 requests each, and 1 for each payment aZoho did not send. */
+    public const READS = 10;
+
+    /** More payments of one order than this are not added up. */
+    public const RECORDS = 500;
+
+    /** Starts the stored reason of a payment that cannot be recorded. */
+    public const BLOCK = 'block:';
+
+    /** Changed invoices looked at in one run; most need no request. */
+    private const LOOKS = 500;
+
+    /** Entered so shortly after the update that another clock may have it before. */
+    private const SINCE_SECONDS = 600;
+
+    private const WAIT_SECONDS = 600;
+    private const HELD_SECONDS = 86400;
+
+    /**
+     * @param \Closure(): ?InternalPayments $finance null when aFina Finance cannot record payments of Zoho
+     * @param \Closure(OrderSnapshot): list<PaymentRecord> $financePayments the order's payments in Finance, at most {@see self::RECORDS}
+     * @param array<string, mixed> $package `cms.settings.aZoho`
+     */
+    public function __construct(
+        private readonly PaymentRows $rows,
+        private readonly Reviews $reviews,
+        private readonly InvoiceExporter $invoices,
+        private readonly OrderSource $orders,
+        private readonly ZohoClientFactory $clients,
+        private readonly ExternalReferenceRepository $references,
+        private readonly ZohoOperations $operations,
+        private readonly \Closure $finance,
+        private readonly \Closure $financePayments,
+        private readonly array $package,
+        private readonly ?LoggerInterface $logger = null,
+    ) {
+    }
+
+    public function mode(Connection $connection): string
+    {
+        $mode = Settings::get($connection, $this->package, 'payments.import', self::AUTO);
+
+        // A value aZoho does not know records nothing by itself.
+        return $mode === false ? self::OFF : (in_array($mode, [self::AUTO, self::OFF], true) ? $mode : self::REVIEW);
+    }
+
+    /**
+     * Reads the payments of the invoices Zoho changed.
+     *
+     * @param \Closure(): ?string $stop
+     * @param array<string, mixed> $result of the status check
+     * @return array<string, mixed>
+     * @throws AZohoException when Zoho does not answer; what was recorded before stays, the rest is read in the next run
+     */
+    public function run(Connection $connection, \Closure $stop, array $result): array
+    {
+        if ($this->mode($connection) === self::OFF) {
+            $this->rows->skip($connection);
+
+            return $result;
+        }
+
+        if (($this->finance)() === null) {
+            return $result;
+        }
+
+        $reads = 0;
+
+        foreach ($this->rows->due($connection, self::LOOKS) as $document) {
+            if ($this->explained($connection, $document)) {
+                $this->rows->looked($document, $this->clients->clock()->now());
+
+                continue;
+            }
+
+            if ($reads++ >= self::READS) {
+                break;
+            }
+
+            if (($why = $stop()) !== null) {
+                return ['stopped' => $result['stopped'] ?? $why] + $result;
+            }
+
+            $this->rows->trying($document);
+
+            try {
+                $captured = $this->invoice($connection, $document, $stop);
+            } catch (ValidationException|PolicyException $e) {
+                // Zoho refuses to answer for this one; the others go on.
+                $this->logger?->warning('aZoho: the payments of an invoice cannot be read', ['connection_id' => $connection->id(), 'invoice_id' => (string) $document->zoho_id, 'code' => $e->errorCode]);
+                $this->rows->postpone($document, $this->clients->clock()->now()->modify('+' . self::HELD_SECONDS . ' seconds'));
+
+                continue;
+            }
+
+            if (is_string($captured)) {
+                return ['stopped' => $result['stopped'] ?? $captured] + $result;
+            }
+
+            $result['payments'] += $captured;
+        }
+
+        return $result;
+    }
+
+    /** Whether all that was paid on the invoice is what aZoho sent, by what it knows already. */
+    private function explained(Connection $connection, object $document): bool
+    {
+        $rows = $this->rows->ofInvoice($connection, (string) $document->zoho_id);
+
+        if (array_filter($rows, static fn (object $row) => $row->origin !== PaymentRows::SHOP) !== []) {
+            return false;
+        }
+
+        if (in_array($document->status, [InvoiceDocuments::DRAFT, InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
+            return true;
+        }
+
+        $linked = array_filter($rows, static fn (object $row) => $row->status === PaymentRows::LINKED);
+
+        if ($document->balance === null || array_filter($linked, static fn (object $row) => $row->amount_minor === null) !== []) {
+            return false;
+        }
+
+        return Minor::of(Decimal::sub((string) $document->total, (string) $document->balance), (string) $document->currency) === self::sum($linked);
+    }
+
+    /**
+     * @param \Closure(): ?string $stop
+     * @return int|string payments recorded, or why the run ends before all of them were read
+     */
+    private function invoice(Connection $connection, object $document, \Closure $stop): int|string
+    {
+        $client = $this->clients->forConnection($connection);
+        $id = (string) $document->zoho_id;
+        $readAt = $this->clients->clock()->now();
+        $listed = $this->listed($client, $id);
+        $invoice = $this->invoices->raw($connection, $id);
+
+        if ($listed === null && $invoice !== null) {
+            throw new ValidationException(ValidationException::ZOHO, "Zoho has the invoice {$id}, but no list of its payments.", ['invoice_id' => $id]);
+        }
+
+        $listed = $invoice === null ? ['payments' => [], 'complete' => true] : $listed;
+        $bound = $this->bound($connection, array_keys($listed['payments']));
+        $known = $this->rows->ofInvoice($connection, $id);
+
+        foreach (array_map('strval', array_keys($listed['payments'])) as $paymentId) {
+            if (isset($bound[$paymentId]) || in_array($known[$paymentId]->status ?? null, [PaymentRows::LINKED, PaymentRows::DISMISSED, PaymentRows::HISTORY], true)) {
+                continue;
+            }
+
+            if (($why = $stop()) !== null) {
+                return $why;
+            }
+
+            $detail = $this->detail($client, $paymentId);
+
+            if ($detail === null) {
+                // Deleted since the list was read.
+                unset($listed['payments'][$paymentId]);
+
+                continue;
+            }
+
+            $listed['payments'][$paymentId]['detail'] = $detail;
+        }
+
+        $order = $invoice === null ? null : $this->order($connection, $document, $invoice);
+
+        return DB::connection()->transaction(fn (): int => $this->settle($connection, $document, $invoice, $listed, $order, $readAt));
+    }
+
+    /**
+     * The payments of the invoice by id, each with what the list tells.
+     *
+     * @return array{payments: array<array-key, array{row: array<string, mixed>, applications: list<string>, detail: ?array<string, mixed>}>, complete: bool}|null null when Zoho has no such invoice
+     */
+    private function listed(ZohoHttpClient $client, string $invoiceId): ?array
+    {
+        try {
+            $response = $client->get('/invoices/' . rawurlencode($invoiceId) . '/payments');
+        } catch (AZohoException $e) {
+            return ($e->context['http_status'] ?? null) === 404 ? null : throw $e;
+        }
+
+        $rows = $response->json('payments');
+
+        if (!is_array($rows)) {
+            throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the payments of an invoice without a list.');
+        }
+
+        $payments = [];
+        $complete = !(bool) $response->json('page_context.has_more_page', false);
+
+        foreach ($rows as $row) {
+            $id = is_array($row) && is_scalar($row['payment_id'] ?? null) ? trim((string) $row['payment_id']) : '';
+
+            if ($id === '' || strlen($id) > 64) {
+                $complete = false;
+
+                continue;
+            }
+
+            $payments[$id] ??= ['row' => $row, 'applications' => [], 'detail' => null];
+
+            if (is_scalar($row['invoice_payment_id'] ?? null)) {
+                $payments[$id]['applications'][] = (string) $row['invoice_payment_id'];
+            }
+        }
+
+        return ['payments' => $payments, 'complete' => $complete];
+    }
+
+    /** @return array<string, mixed>|null null when Zoho has it no more */
+    private function detail(ZohoHttpClient $client, string $paymentId): ?array
+    {
+        try {
+            $payment = $client->get('/customerpayments/' . rawurlencode($paymentId))->json('payment');
+        } catch (AZohoException $e) {
+            return ($e->context['http_status'] ?? null) === 404 ? null : throw $e;
+        }
+
+        return is_array($payment) && (string) ($payment['payment_id'] ?? '') === $paymentId ? $payment
+            : throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the payment.');
+    }
+
+    /**
+     * The order of the invoice, or why its payments cannot be recorded for it.
+     *
+     * @param array<string, mixed> $invoice
+     * @return array{order: ?OrderSnapshot, block: ?string}
+     */
+    private function order(Connection $connection, object $document, array $invoice): array
+    {
+        try {
+            $order = $this->orders->get((string) $document->local_id);
+        } catch (NotFoundException) {
+            return ['order' => null, 'block' => 'order'];
+        }
+
+        if ($order->deleted || $order->status === 0 || ConnectionRouter::orderType($order) !== $document->local_type || $order->environment !== $connection->environment()) {
+            return ['order' => null, 'block' => 'order'];
+        }
+
+        try {
+            $this->invoices->assertCustomer($order, $connection, ['zoho_id' => (string) ($invoice['invoice_id'] ?? ''), 'number' => (string) ($invoice['invoice_number'] ?? ''),
+                'status' => (string) ($invoice['status'] ?? ''), 'customer_id' => (string) ($invoice['customer_id'] ?? '')]);
+        } catch (PolicyException) {
+            return ['order' => $order, 'block' => 'customer'];
+        }
+
+        return ['order' => $order, 'block' => null];
+    }
+
+    /**
+     * Decides on every listed payment, inside the transaction of the caller.
+     *
+     * @param array<string, mixed>|null $invoice null when it was deleted in Zoho
+     * @param array{payments: array<array-key, array<string, mixed>>, complete: bool} $listed
+     * @param array{order: ?OrderSnapshot, block: ?string}|null $order
+     * @return int payments recorded
+     */
+    private function settle(Connection $connection, object $document, ?array $invoice, array $listed, ?array $order, \DateTimeImmutable $readAt): int
+    {
+        DB::table(InvoiceDocuments::TABLE)->where('id', $document->id)->lockForUpdate()->value('id');
+        $id = (string) $document->zoho_id;
+
+        foreach ($this->bound($connection, array_keys($listed['payments'])) as $paymentId => $reference) {
+            $this->rows->linked($connection, $reference);
+            $this->reviews->settled($connection, self::subject($id, (string) $paymentId), 'aZoho sent this payment itself.');
+        }
+
+        $rows = $this->rows->ofInvoice($connection, $id);
+        $payments = [];
+
+        foreach ($listed['payments'] as $paymentId => $payment) {
+            $row = $rows[$paymentId] ?? null;
+
+            if (is_array($payment['detail']) && ($row === null || ($row->origin === PaymentRows::ZOHO && !in_array($row->status, [PaymentRows::DISMISSED, PaymentRows::HISTORY], true)))) {
+                $payments[$paymentId] = ['id' => (string) $paymentId, 'invoice_id' => $id] + self::read($id, (array) $invoice, $payment);
+            }
+        }
+
+        uasort($payments, static fn (array $a, array $b) => [$a['paid_on'], strlen($a['id']), $a['id']] <=> [$b['paid_on'], strlen($b['id']), $b['id']]);
+        $state = $payments === [] ? [] : $this->state($connection, (array) $invoice, $listed, $rows, $payments, $order);
+        $recorded = 0;
+        $wait = [];
+
+        foreach ($payments as $payment) {
+            $row = $rows[$payment['id']] ?? null;
+
+            if ($row?->status === PaymentRows::CAPTURED) {
+                $this->compare($connection, $document, $row, $payment);
+
+                continue;
+            }
+
+            $outcome = $this->decide($connection, $document, $row, $payment, $state);
+            $recorded += (int) ($outcome === PaymentRows::CAPTURED);
+
+            if (isset([PaymentRows::WAITING => 1, PaymentRows::HELD => 1][$outcome])) {
+                $wait[] = $outcome === PaymentRows::WAITING ? self::WAIT_SECONDS : self::HELD_SECONDS;
+            }
+        }
+
+        foreach ($listed['complete'] ? $rows : [] as $paymentId => $row) {
+            if ($row->origin === PaymentRows::ZOHO && !isset($listed['payments'][$paymentId])) {
+                $this->missing($connection, $document, $row);
+            }
+        }
+
+        $modified = ($invoice === null ? null : StatusPoller::seen($invoice)['modified'])
+            ?? ($document->zoho_last_modified_at === null ? null : new \DateTimeImmutable((string) $document->zoho_last_modified_at, new \DateTimeZone('UTC')));
+        $this->rows->read($document, $modified, $readAt, $wait === [] ? null : $this->clients->clock()->now()->modify('+' . min($wait) . ' seconds'));
+
+        if ($recorded > 0) {
+            // After the events are published, as this takes the lock of the signals. A cancellation or refund that waits looks again.
+            Parking::wakeKey(DB::connection(), Subject::of(['source' => $order['order']->source, 'entity_type' => 'order', 'entity_id' => $order['order']->localId])->key(), Carbon::now());
+        }
+
+        return $recorded;
+    }
+
+    /**
+     * What Zoho tells of a payment for this invoice. An amount it does not tell exactly is null, never zero.
+     *
+     * @param array<string, mixed> $invoice
+     * @param array<string, mixed> $payment
+     * @return array<string, mixed>
+     */
+    private static function read(string $invoiceId, array $invoice, array $payment): array
+    {
+        $detail = $payment['detail'];
+        $row = $payment['row'];
+        $currency = is_string($detail['currency_code'] ?? null) ? strtoupper(trim($detail['currency_code'])) : '';
+        $total = Minor::of($detail['amount'] ?? null, $currency);
+        $here = 0;
+        $all = 0;
+        $withheld = false;
+
+        foreach (is_array($detail['invoices'] ?? null) ? $detail['invoices'] : [] as $application) {
+            $amount = is_array($application) ? Minor::of($application['amount_applied'] ?? null, $currency) : null;
+
+            if ($amount === null || $amount < 0) {
+                $here = $all = null;
+
+                break;
+            }
+
+            $all += $amount;
+
+            if ((string) ($application['invoice_id'] ?? '') === $invoiceId) {
+                $here += $amount;
+                $withheld = $withheld || Minor::of($application['tax_amount_withheld'] ?? 0, $currency) !== 0;
+            }
+        }
+
+        $refunded = Minor::of($detail['amount_refunded'] ?? 0, $currency);
+        $description = $detail['description'] ?? $row['description'] ?? null;
+        $number = $detail['payment_number'] ?? $row['payment_number'] ?? null;
+        $date = is_string($detail['date'] ?? null) && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $detail['date'], $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1]) ? $detail['date'] : null;
+
+        return [
+            'currency' => $currency,
+            // Nothing applied here, or more applied than was paid, contradicts the list.
+            'amount' => $here === null || $here <= 0 || $total === null || $refunded === null || $all > $total ? null : $here,
+            'total' => $total,
+            // Neither on an invoice nor given back.
+            'excess' => $all === null || $total === null ? 0 : max(0, $total - $all - (int) $refunded),
+            'refunded' => $refunded !== 0,
+            'withheld' => $withheld,
+            'paid_on' => $date,
+            'mode' => is_scalar($detail['payment_mode'] ?? null) ? mb_substr(trim((string) $detail['payment_mode']), 0, 64) : '',
+            'status' => is_string($detail['status'] ?? null) ? strtolower(trim($detail['status'])) : '',
+            'created' => StatusPoller::time($detail['created_time'] ?? null),
+            'description' => is_scalar($description) ? trim((string) $description) : null,
+            'customer' => (string) ($detail['customer_id'] ?? '') !== '' && (string) $detail['customer_id'] === (string) ($invoice['customer_id'] ?? ''),
+            'number' => is_scalar($number) ? mb_substr((string) $number, 0, 64) : null,
+            'applications' => $payment['applications'] === [] ? null : substr(implode(',', array_unique($payment['applications'])), 0, 191),
+        ];
+    }
+
+    /**
+     * What the payments of the invoice are weighed against: what Finance has for the order and what aZoho sent for it.
+     *
+     * @param array<string, mixed> $invoice
+     * @param array{payments: array<array-key, array<string, mixed>>, complete: bool} $listed
+     * @param array<array-key, object> $rows
+     * @param array<array-key, array<string, mixed>> $payments
+     * @param array{order: ?OrderSnapshot, block: ?string}|null $context
+     * @return array<string, mixed>
+     */
+    private function state(Connection $connection, array $invoice, array $listed, array $rows, array $payments, ?array $context): array
+    {
+        $order = $context['order'] ?? null;
+        $currency = strtoupper((string) ($invoice['currency_code'] ?? ''));
+        $shops = array_filter($rows, static fn (object $row) => $row->origin === PaymentRows::SHOP);
+        $own = self::sum(array_filter($shops, static fn (object $row) => $row->status === PaymentRows::LINKED && isset($listed['payments'][$row->payment_id])));
+        $foreign = array_sum(array_map(static fn (array $payment) => (int) $payment['amount'], $payments));
+        $made = Minor::of($invoice['payment_made'] ?? null, $currency);
+        $state = [
+            'order' => $order,
+            'block' => $context['block'] ?? ($order === null ? 'order' : null),
+            'currency' => $currency,
+            'complete' => $listed['complete'],
+            'unsettled' => $this->unsettled($connection, $shops),
+            // Of what aZoho sent for this invoice, so that a copy of it is recognised.
+            'marks' => array_values(array_map(static fn (object $row) => PaymentExporter::mark((string) $row->fact_id), $shops)),
+            'own' => $own,
+            'sum' => $made !== null && $own + $foreign <= $made,
+            'invoice_total' => Minor::of($invoice['total'] ?? null, $currency),
+            'shop' => null, 'kept' => null, 'imported' => null,
+        ];
+
+        if ($order === null || count($records = ($this->financePayments)($order)) >= self::RECORDS) {
+            return $state;
+        }
+
+        $shop = $kept = $imported = 0;
+
+        foreach ($records as $record) {
+            if ($record->capturedMinor <= 0) {
+                continue;
+            }
+
+            if (strcasecmp($record->currency, $order->currency) !== 0) {
+                return $state;
+            }
+
+            $net = max(0, $record->capturedMinor - $record->refundedMinor);
+
+            if ($record->provider === self::SOURCE) {
+                $imported += $net;
+            } else {
+                $shop += $record->capturedMinor;
+                $kept += $net;
+            }
+        }
+
+        return ['shop' => $shop, 'kept' => $kept, 'imported' => $imported] + $state;
+    }
+
+    /**
+     * Whether a payment aZoho sent to the invoice may be in Zoho without aZoho knowing which one it is.
+     *
+     * @param array<array-key, object> $shops
+     */
+    private function unsettled(Connection $connection, array $shops): bool
+    {
+        $sending = array_filter($shops, static fn (object $row) => $row->status === PaymentRows::SENDING);
+
+        return $sending !== [] && $this->operations->unsettled(array_values(array_map(static fn (object $row) => PaymentExporter::operation($connection, (string) $row->fact_id), $sending)));
+    }
+
+    /**
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state `imported` grows with every payment recorded
+     * @return string the status the payment has now
+     */
+    private function decide(Connection $connection, object $document, ?object $row, array $payment, array &$state): string
+    {
+        $values = [
+            'amount_minor' => $payment['amount'], 'payment_minor' => $payment['total'], 'currency' => strlen($payment['currency']) === 3 ? $payment['currency'] : null,
+            'paid_on' => $payment['paid_on'], 'payment_mode' => $payment['mode'] === '' ? null : $payment['mode'], 'payment_number' => $payment['number'],
+            'application_id' => $payment['applications'], 'method_code' => $this->method($connection, $payment['mode']),
+        ];
+        $since = $this->rows->since($connection);
+        $save = fn (array $more = []): object => $this->rows->save($connection, $document, $payment['id'], $more + $values);
+
+        if ($row === null && $since !== null && $payment['created'] !== null && $payment['created'] < $since) {
+            return $save(['status' => PaymentRows::HISTORY])->status;
+        }
+
+        $row ??= $save(['status' => PaymentRows::WAITING]);
+
+        // While it is not known what became of a payment aZoho sends, this one may be it. After a day a person is asked.
+        if ($state['unsettled'] && $row->status === PaymentRows::WAITING
+            && (string) $row->created_at > $this->clients->clock()->now()->modify('-' . self::HELD_SECONDS . ' seconds')->format('Y-m-d H:i:s')) {
+            return $save()->status;
+        }
+
+        $block = $this->block($connection, $payment, $state);
+        $doubts = $block === null ? $this->doubts($connection, $document, $payment, $values['method_code'], $since, $state) : [];
+        $as = 'as:' . $payment['amount'] . ':' . $payment['paid_on'];
+        $accepted = (array) json_decode((string) $row->accepted, true);
+        $note = null;
+
+        // An answer holds for the payment and the doubts the person saw.
+        if ($block === null && array_diff($doubts, ($accepted[0] ?? null) === $as ? $accepted : []) === []) {
+            $captured = $this->capture($connection, $payment, (string) $values['method_code'], $state);
+
+            if (is_array($captured)) {
+                $save($captured + ['status' => PaymentRows::CAPTURED, 'doubts' => null]);
+                $this->reviews->settled($connection, self::subject((string) $document->zoho_id, $payment['id']), 'The payment is recorded.');
+                $state['imported'] += $payment['amount'];
+
+                return PaymentRows::CAPTURED;
+            }
+
+            [$block, $note] = ['finance', $captured];
+        }
+
+        $save(['status' => PaymentRows::HELD, 'doubts' => json_encode($block !== null ? [self::BLOCK . $block] : [$as, ...$doubts])]);
+        $this->reviews->raise($connection, Reviews::PAYMENT_DECISION, self::subject((string) $document->zoho_id, $payment['id']), self::details($document, $payment) + [
+            'shop_has' => $state['kept'] === null ? null : Minor::text($state['kept'] + $state['imported'], $state['currency']),
+            'note' => $note,
+            'recordable' => $block === null,
+            'why' => $block !== null ? [$block] : $doubts,
+        ]);
+
+        return PaymentRows::HELD;
+    }
+
+    /**
+     * Why the payment cannot be recorded, whatever a person says.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     */
+    private function block(Connection $connection, array $payment, array $state): ?string
+    {
+        return match (true) {
+            !$state['complete'] => 'list',
+            $state['block'] !== null => $state['block'],
+            !$payment['customer'] => 'customer',
+            $payment['currency'] === '' || $payment['currency'] !== $state['currency'] || $payment['currency'] !== strtoupper($state['order']->currency) => 'currency',
+            $payment['amount'] === null => 'amount',
+            $payment['paid_on'] === null || $payment['paid_on'] > $this->clients->clock()->now()->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d') => 'date',
+            $state['shop'] === null || $state['invoice_total'] === null => 'shop_payments',
+            default => null,
+        };
+    }
+
+    /**
+     * What a person has to look at before the payment is recorded. A number in it asks again when it changes.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     * @return list<string>
+     */
+    private function doubts(Connection $connection, object $document, array $payment, ?string $method, ?\DateTimeImmutable $since, array $state): array
+    {
+        $order = $state['order'];
+        $missing = $state['shop'] - $state['own'];
+        $before = max($state['kept'], $state['own']) + $state['imported'];
+        $marked = $payment['description'] !== null && PaymentExporter::marked($payment['description']);
+        $copy = $marked && array_filter($state['marks'], static fn (string $mark) => str_ends_with($payment['description'], $mark)) !== [];
+        $elsewhere = $this->rows->recordedElsewhere($connection, $payment['id'], (string) $document->zoho_id);
+
+        return array_keys(array_filter([
+            'review' => $this->mode($connection) !== self::AUTO,
+            // `created_time` is not documented for a payment, and its day may lie before the day it was entered.
+            'before_update' => $since !== null && ($payment['created'] !== null ? $payment['created'] < $since->modify('+' . self::SINCE_SECONDS . ' seconds')
+                : $payment['paid_on'] <= $since->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d')),
+            'copy' => $copy,
+            'origin' => $payment['description'] === null || ($marked && !$copy),
+            'export' => $state['unsettled'],
+            'cancelled' => !InvoiceExporter::exportable($order),
+            'method' => $method === null,
+            'status' => $payment['status'] !== 'success',
+            'excess:' . $payment['excess'] => $payment['excess'] > 0,
+            'refunded' => $payment['refunded'],
+            'withheld' => $payment['withheld'],
+            'sum' => !$state['sum'],
+            'moved:' . $elsewhere => $elsewhere > 0 && $elsewhere + $payment['amount'] > $payment['total'],
+            'paid:' . $before => $before + $payment['amount'] > max($order->total->amount_minor, $state['invoice_total']),
+            // The shop has money Zoho does not show: perhaps this payment is that money, entered by hand.
+            'shop:' . $missing => $missing > 0,
+        ]));
+    }
+
+    /** The method code of the shop for a payment mode of Zoho; null for one the settings do not name. */
+    private function method(Connection $connection, string $mode): ?string
+    {
+        $key = static fn (string $name): string => (string) preg_replace('/[^a-z0-9]/', '', strtolower($name));
+        $methods = Settings::get($connection, $this->package, 'payments.import_methods', []);
+
+        foreach (is_array($methods) ? $methods : [] as $name => $code) {
+            if ($mode !== '' && $key((string) $name) === $key($mode) && is_string($code) && $code !== '' && strlen($code) <= 64) {
+                return $code;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     * @return array{finance_payment_id: string, ledger_kind: string}|string what Finance made, or why it refused
+     */
+    private function capture(Connection $connection, array $payment, string $method, array $state): array|string
+    {
+        $order = $state['order'];
+        $total = min($order->total->amount_minor, $state['invoice_total']);
+        $kind = max($state['kept'], $state['own']) + $state['imported'] + $payment['amount'] >= $total ? 'final' : 'deposit';
+        // Zoho keeps the day only. Finance refuses a time ahead.
+        $noon = (new \DateTimeImmutable($payment['paid_on'] . ' 12:00:00', InvoiceBuilder::zone($connection)))->setTimezone(new \DateTimeZone('UTC'));
+        $occurred = Timestamp::format(min($noon, Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'))));
+
+        try {
+            $capture = new InternalCapture(self::SOURCE, self::reference($connection, $payment['id'], $payment['invoice_id']), new Money($payment['amount'], $payment['currency']),
+                $connection->environment(), $kind, $order->source, $order->localId, $method, 'order', $occurred);
+            $finance = ($this->finance)() ?? throw new FinanceException('Finance does not take payments of Zoho.');
+            // A savepoint: what Finance refuses leaves the other payments alone.
+            $result = DB::connection()->transaction(static fn () => $finance->capture($capture));
+        } catch (FinanceException $e) {
+            return mb_substr($e->getMessage(), 0, 200);
+        }
+
+        return ['finance_payment_id' => $result->paymentId, 'ledger_kind' => $kind];
+    }
+
+    /** A letter before each id: aFina takes bare digits of this length for a card number when their check digit fits. */
+    public static function reference(Connection $connection, string $paymentId, string $invoiceId): string
+    {
+        return self::SOURCE . ':' . $connection->environment() . ':o' . PaymentRows::organization($connection) . ':p' . $paymentId . ':i' . $invoiceId;
+    }
+
+    /**
+     * A recorded payment against what Zoho has now. Each other state is asked about once.
+     *
+     * @param array<string, mixed> $payment
+     */
+    private function compare(Connection $connection, object $document, object $row, array $payment): void
+    {
+        $same = $payment['amount'] === (int) $row->amount_minor && $payment['currency'] === $row->currency && $payment['paid_on'] === substr((string) $row->paid_on, 0, 10);
+        $this->problem($connection, $document, $row, $same ? null : 'changed:' . ($payment['amount'] ?? '?') . ':' . ($payment['paid_on'] ?? '?'), $same ? [] : [
+            'now' => Minor::text($payment['amount'], $payment['currency'] === '' ? null : $payment['currency']), 'paid_on_now' => $payment['paid_on']]);
+    }
+
+    private function missing(Connection $connection, object $document, object $row): void
+    {
+        if ($row->status === PaymentRows::CAPTURED) {
+            $this->problem($connection, $document, $row, 'removed');
+        } elseif (in_array($row->status, [PaymentRows::WAITING, PaymentRows::HELD], true)) {
+            $this->rows->update($row, ['status' => PaymentRows::GONE]);
+            $this->reviews->settled($connection, self::subject((string) $document->zoho_id, (string) $row->payment_id), 'The payment is no longer on the invoice.');
+        }
+    }
+
+    /** @param array<string, scalar|null> $details */
+    private function problem(Connection $connection, object $document, object $row, ?string $problem, array $details = []): void
+    {
+        if ($problem === $row->problem) {
+            return;
+        }
+
+        $subject = self::subject((string) $document->zoho_id, (string) $row->payment_id);
+        $this->rows->update($row, ['problem' => $problem]);
+        $this->reviews->settled($connection, $subject, $problem === null ? 'The payment is in Zoho as it was recorded.' : 'The payment changed again.');
+
+        if ($problem !== null) {
+            $this->reviews->raise($connection, $problem === 'removed' ? Reviews::PAYMENT_REMOVED : Reviews::PAYMENT_CHANGED, $subject,
+                self::details($document, ['id' => $row->payment_id, 'number' => $row->payment_number, 'amount' => (int) $row->amount_minor, 'currency' => (string) $row->currency,
+                    'paid_on' => substr((string) $row->paid_on, 0, 10), 'mode' => (string) $row->payment_mode]) + $details + ['finance_payment_id' => $row->finance_payment_id]);
+        }
+    }
+
+    public static function subject(string $invoiceId, string $paymentId): string
+    {
+        return 'zoho_payment:' . $paymentId . ':' . substr(hash('sha256', $invoiceId), 0, 12);
+    }
+
+    /**
+     * @param array<string, mixed> $payment
+     * @return array<string, scalar|null>
+     */
+    private static function details(object $document, array $payment): array
+    {
+        return ['order' => (string) $document->local_id, 'invoice_id' => (string) $document->zoho_id, 'invoice' => (string) $document->zoho_number, 'payment_id' => (string) $payment['id'],
+            'payment' => $payment['number'], 'amount' => Minor::text($payment['amount'], $payment['currency'] === '' ? null : $payment['currency']), 'paid_on' => $payment['paid_on'], 'mode' => $payment['mode']];
+    }
+
+    /** @param array<array-key, object> $rows */
+    private static function sum(array $rows): int
+    {
+        return array_sum(array_map(static fn (object $row) => (int) $row->amount_minor, $rows));
+    }
+
+    /**
+     * @param list<array-key> $paymentIds
+     * @return array<array-key, ExternalReference> those aZoho sent, by Zoho payment id
+     */
+    private function bound(Connection $connection, array $paymentIds): array
+    {
+        $bound = [];
+
+        foreach ($paymentIds === [] ? [] : $this->references->reverseMany(ZohoConnections::PROVIDER, PaymentExporter::ENTITY, array_map('strval', $paymentIds), $connection->id(), $connection->environment()) as $reference) {
+            $bound[$reference->externalId] = $reference;
+        }
+
+        return $bound;
+    }
+}

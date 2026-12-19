@@ -82,6 +82,18 @@ final class ZohoOperations
     }
 
     /**
+     * Whether one of these writes may have been applied, however long ago. One that got its answer counts, too: the caller asks
+     * because it has not stored that yet.
+     *
+     * @param list<string> $keys
+     */
+    public function unsettled(array $keys): bool
+    {
+        return DB::table('afina_operations')->whereIn('idempotency_key', $keys)
+            ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value])->exists();
+    }
+
+    /**
      * Runs one write and returns what the effect (or the recovery) returned.
      *
      * @param array<string, mixed> $body what makes the request this one; its hash guards the key

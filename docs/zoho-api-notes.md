@@ -143,6 +143,22 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | `GET /customerpayments/{id}` lists `invoices` with `invoice_id` and `amount_applied` | to verify | Compares them with what was sent after a lost answer. Without them the payment waits for a person, and is not sent again |
 | A payment for a customer is refused when an invoice belongs to another one | to verify | Reads the invoices again after a refusal and reports the changed customer |
 
+### Payments entered in Zoho
+
+Where an answer does not fit this, nothing is recorded: a person is asked, or the next check tries again.
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| `GET /invoices/{id}/payments` lists `payment_id`, `invoice_payment_id`, `date`, `amount`, `description` | verified (docs); whether it is complete without a `page_context` to verify | Takes the ids only. With `has_more_page` or a row without an id it records nothing |
+| `GET /customerpayments/{id}` has `amount`, `amount_refunded`, `currency_code`, `customer_id`, `date`, `payment_mode`, `status`, `description` and `invoices[].amount_applied` | verified (docs) | Takes every amount from here. A missing or inexact one is unknown, never 0 |
+| `amount_applied` is in the currency of the payment, and `tax_amount_withheld` comes on top of it | to verify | Records only a payment in the currency of the invoice and the order, and asks when tax was withheld |
+| `status` is `success` for a payment that counts | to verify (docs have `success` and `failure`) | Asks about any other |
+| `payment_made` of an invoice is the sum of its payments, without credits | to verify | Asks when the payments are more than that or it is missing |
+| `created_time` of a payment | not documented for the answer | Compares it with the day of the update; without it the `date` decides |
+| The `description` keeps the mark aZoho put at its end | to verify | Knows its payments by their ids; the mark only holds back one it does not know |
+| Entering, changing or deleting a payment, or applying it to other invoices, moves `last_modified_time` of the invoice | to verify | What it misses is read at the next change of the invoice |
+| `GET /invoices/{id}/payments` answers 404 for a deleted invoice only | to verify | Takes it so only when `GET /invoices/{id}` answers 404, too |
+
 ## Refunds (`src/Refunds`)
 
 Nothing here was sent to a real organization; only the fake confirms it. That is why `refund.export` is off by default.

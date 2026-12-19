@@ -42,7 +42,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
 | `AZOHO_POLICY_INVOICE_CUSTOMER` | an invoice belongs to another Zoho customer than the order, or Zoho does not tell whose it is ([below](#whose-invoice-it-is)) |
 | `AZOHO_POLICY_PAYMENT_ALLOCATION` | the answer to a payment was lost, and Zoho has it for another customer, amount or day, or on other invoices, than it was sent |
-| `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery |
+| `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery, and answer "Duplicate" when aZoho [asks about that payment](#when-azoho-asks) |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
 | `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
 | `AZOHO_POLICY_PAYMENT_RATE` | the payment is in a foreign currency and Zoho does not tell the exchange rate of its invoice |
@@ -74,3 +74,50 @@ on the same invoices with the same amounts. If you changed the payment in Zoho o
 
 Orders paid before this was installed are not recorded by themselves, and aFina does not repeat a delivery that has
 succeeded. Record those payments in Zoho by hand.
+
+## Payments entered in Zoho
+
+A buyer pays the invoice by bank transfer, and your accountant enters the payment in Zoho Books or matches it in the bank
+feed. aZoho then records it in aFina as money for the order, and the shop shows the order as paid. The
+[status check](status.md) does it, so it takes up to `poll.interval_minutes`, and only for invoices aZoho exported.
+
+Only a payment counts, and only the part of it applied to the invoice. An invoice that is `paid` because of a credit note or a
+write-off does not pay the order. Parts are added up, and one payment for several invoices gives each order its share. The
+payment has the day Zoho has for it and the method of `payments.import_methods`.
+
+A buyer who pays by transfer needs the invoice first. By default aZoho makes it only once the order is paid, so map `azoho.trigger` of that payment
+method to `on_order` ([Invoices](invoices.md)).
+
+Nothing goes around in a circle: payments aZoho sent are known and not recorded again, and a payment recorded from Zoho is not
+sent back. While the answer to a payment aZoho sent is missing, other new payments of that invoice wait until it is settled.
+
+### When aZoho asks
+
+A payment that is not certain is not recorded. It waits in aFina's **Reviews** with the reason:
+
+- the shop has received money for the order that Zoho does not show, for example the buyer paid on the site and the accountant entered the same
+  payment by hand;
+- the order would be overpaid, more was paid than is applied to invoices, or a part was given back or withheld as tax;
+- the payment mode is not in `payments.import_methods`;
+- the order is cancelled or not confirmed;
+- it may be a payment aZoho sent, or one from before the update.
+
+Choose **Real payment** to record it or **Duplicate** to leave it out for good. If the payment is changed in Zoho before it is recorded, aZoho asks
+again. When the payment does not fit the order at all, such as another currency or customer or an amount Zoho does not tell, only
+the second choice is offered: correct the cause and aZoho looks again within a day, or at once when the invoice changes.
+
+If a recorded payment is changed or removed in Zoho, or its invoice deleted, aZoho reports it there too and leaves aFina and the shop
+as they are: correct the order by hand. The report closes by itself when the payment is in Zoho again as it was. A refund you enter in
+Zoho is not read.
+
+### Settings
+
+`payments.import` is `auto`, `review` (asks about every payment) or `off`. What is entered while it is `off` is not recorded later
+either. Choose `off` or `review` when the shop's own payments get into Zoho another way than by aZoho (`payments.export` = `false`, for example with bank feeds
+for card payouts): aZoho cannot tell them from new money and would ask about each one.
+
+On a site that exported invoices before the update, only payments entered after the migrations ran are recorded. For older ones nothing happens; where
+Zoho does not tell when a payment was entered, its day decides, and one of the day of the update or before is asked about.
+
+While nothing is done about a payment on the site at the same moment, all this is exact. If a buyer pays on the site in the very second a check
+records a transfer for the same order, both are recorded, as both may be real: see the payments of the order.

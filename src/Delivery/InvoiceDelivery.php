@@ -22,6 +22,7 @@ use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Orders\OrderJournal;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 
@@ -125,8 +126,8 @@ final class InvoiceDelivery
             fn (OrderSnapshot $order, Connection $connection): array => $this->trigger->for($order, $connection, $method) !== InvoiceTrigger::ON_PAYMENT
                 ? ['skipped' => 'trigger', 'order' => $order->localId]
                 : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event),
-            // Money Zoho collected is in Zoho already; only its order needs an invoice.
-            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER ? null : $event);
+            // Money entered or collected in Zoho is there already; only its order needs an invoice. A policy of the site may hide the provider.
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER || PaymentRows::imported($event->source_entity_id) ? null : $event);
     }
 
     /** `PaymentRefunded` corrects the invoice of every order it returns money of with a credit note. It never invoices an order. */
@@ -137,7 +138,8 @@ final class InvoiceDelivery
             $event->source === InvoiceDocuments::SOURCE => 'own_event',
             ($event->payload['backfill'] ?? false) === true => 'backfill',
             !$this->refunds->enabled($this->connections->get($connectionId)) => 'refund_export_off',
-            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER => 'collected_by_zoho',
+            // Zoho does not know of a refund the shop made of a payment entered there.
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !PaymentRows::imported($event->source_entity_id) => 'collected_by_zoho',
             $orders === [] => 'no_order',
             default => null,
         };

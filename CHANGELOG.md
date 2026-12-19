@@ -87,7 +87,7 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 ### Changed
 
 - **The invoice export can be switched on only when the readiness check is passed**, on aFina's form,
-  in `afina:connection:update` and in the agent tools alike. An export that is on already stays on and keeps
+  in `afina:connection:update` and in the agent tools alike (aFina with the organization field on its form). An export that is on already stays on and keeps
   exporting, and its other settings save as before; the tab warns about what is missing. Once switched off, it needs
   the check like any other.
 - `azoho_documents` is rebuilt with text ids for the aFina connection and reference. No version wrote the table before.

@@ -39,10 +39,11 @@ routes with `azoho:mappings:import` ([Mappings](mappings.md)).
 ## Switching the export on
 
 **Export orders as invoices** can be switched on only when every point is met. aFina's connection form,
-`afina:connection:update` and the agent tools refuse it otherwise and name what is missing.
+`afina:connection:update` and the agent tools refuse it otherwise and name what is missing. This needs an aFina whose
+connection form has the **Organization** field; an older one does not ask aZoho before it saves.
 
 An export that is on already is never switched off by the check, and its other settings save as usual, whatever the
-tab says. The tab then shows a warning. Once you switch such an export off, it can be switched on again only
+tab says. The tab then shows a warning, except when only the reference data is old: no export waits for that. Once you switch such an export off, it can be switched on again only
 when every point is met.
 
 ## Organization

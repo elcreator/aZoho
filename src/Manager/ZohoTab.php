@@ -107,7 +107,14 @@ final class ZohoTab
 
     private function readiness(Connection $connection, Readiness $readiness, bool $exporting, Ui $ui): string
     {
-        $summary = ($readiness->ready() ? 'readiness_ready_' : 'readiness_not_ready_') . ($exporting ? 'on' : 'off');
+        $missing = array_map(static fn (ReadinessItem $item) => $item->key, $readiness->missing());
+        // Nothing refreshes the snapshot by itself and no export waits for a fresh one: no alarm on a running export.
+        $fine = $missing === [] || ($exporting && $missing === ['snapshot']);
+        $summary = match (true) {
+            $missing === [] => $exporting ? 'readiness_ready_on' : 'readiness_ready_off',
+            $fine => 'readiness_stale_on',
+            default => $exporting ? 'readiness_not_ready_on' : 'readiness_not_ready_off',
+        };
         $rows = '';
 
         foreach ($readiness->items as $item) {
@@ -120,7 +127,7 @@ final class ZohoTab
                 . '</td><td>' . self::e($item->detail) . $this->fix($connection, $item, $ui) . '</td></tr>';
         }
 
-        return '<h3>' . self::t('readiness_title') . '</h3><div class="af-alert ' . ($readiness->ready() ? 'af-ok' : 'af-warn') . '">' . self::t($summary) . '</div>'
+        return '<h3>' . self::t('readiness_title') . '</h3><div class="af-alert ' . ($fine ? 'af-ok' : 'af-warn') . '">' . self::t($summary) . '</div>'
             . '<div class="af-wrap"><table class="af-table"><tbody>' . $rows . '</tbody></table></div>';
     }
 
@@ -173,7 +180,12 @@ final class ZohoTab
 
     private function refresh(Connection $connection, bool $manage, Ui $ui): string
     {
-        $job = MetadataJob::last($this->jobs, $connection->id());
+        try {
+            $job = MetadataJob::last($this->jobs, $connection->id());
+        } catch (\Throwable) {
+            $job = null; // the state of a refresh never hides the rest
+        }
+
         $alert = static fn (string $class, string $key, string $error = '') => '<p class="af-alert ' . $class . '" role="status">' . self::t($key, ['error' => $error]) . '</p>';
         $html = match (true) {
             $job === null => '',

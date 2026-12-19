@@ -77,6 +77,22 @@ it('shows the missing points with links to where they are fixed, without calling
     expect(($this->html)(['connection' => $this->id]))->toContain('Everything is in place and the invoice export is on.')->not->toContain('is-bad');
 });
 
+it('raises no alarm on a running export for old reference data only', function () {
+    azohoReadyMappings(azohoConnections()->get($this->id));
+    $this->fake->freeze('2026-12-20T10:00:00Z');
+    $on = ($this->html)(['connection' => $this->id]);
+    $this->services['connections']->updateSettings(azohoConnections()->get($this->id), static fn (array $s) => ['export_enabled' => false] + $s);
+
+    expect($on)->toContain('Only the reference data from Zoho is old')->not->toContain('af-warn')->toContain('more than 24 hours ago')
+        ->and(($this->html)(['connection' => $this->id]))->toContain('af-warn')->toContain('can be switched on when the points to do');
+});
+
+it('shows the readiness also when the state of a refresh cannot be read', function () {
+    Schema::drop(JobTable::TABLE);
+
+    expect(($this->html)(['connection' => $this->id]))->toContain('Ready to export')->toContain('Example Shop SK');
+});
+
 it('leads to the connection form when nothing is connected', function () {
     $id = azohoPendingConnection('fresh')->id();
 

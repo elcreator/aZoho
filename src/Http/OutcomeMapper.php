@@ -57,6 +57,7 @@ final class OutcomeMapper
         PolicyException::REFUND_RATE,
         PolicyException::SPLIT_REFUND,
         PolicyException::CREDIT_EXCEEDS_INVOICE,
+        PolicyException::CREDITS_UNCLEAR,
         PolicyException::PARTIAL_REFUND,
         PolicyException::CREDIT_LINES,
         PolicyException::CREDIT_NET_PRICES,

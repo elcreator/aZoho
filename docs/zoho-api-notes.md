@@ -154,7 +154,8 @@ Nothing here was sent to a real organization; only the fake confirms it. That is
 | The `invoice_id` of a create links or applies the credit note | to verify | Never sends it; the invoice is named in `notes` |
 | The answer of `POST /creditnotes/{id}/invoices` | to verify | Not read; the balances of both documents tell what happened |
 | `POST /creditnotes/{id}/refunds` takes `date, refund_mode, amount, reference_number, from_account_id, exchange_rate` and answers `creditnote_refund.creditnote_refund_id`; the list is `creditnote_refunds` | to verify | Without an id in the answer it looks in the list, and parks when that does not tell |
-| `credits_applied` of an invoice holds the credit notes applied to it | to verify | Counts what aZoho did not apply itself against the invoice, so at worst a refund is parked |
+| `credits_applied` of an invoice holds the credit notes applied to it | to verify | Counts what aZoho did not apply itself against the invoice; parks when it is missing or less than what aZoho applied |
+| `total` less `balance` of a credit note is what was applied and refunded from it | to verify | Parks the next refund of the invoice when that is less than aZoho recorded |
 | `#/creditnotes/{id}` in the web app | to verify | Link in aFina |
 
 ## Invoices (`src/Invoices`)

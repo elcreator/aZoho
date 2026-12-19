@@ -34,12 +34,13 @@ final class TasksPanel
     public function render(array $all, array $filters, bool $manage, Ui $ui): string
     {
         $names = [];
+        $exporting = [];
 
         foreach ($all as $connection) {
             $names[$connection->id()] = self::name($connection);
+            $exporting[$connection->id()] = ConnectionRouter::exports($connection);
         }
 
-        $manage = $manage && array_filter($all, ConnectionRouter::exports(...)) !== [];
         $page = self::page($filters);
         $rows = DB::table(JobTable::TABLE)->where('backend', JobTable::BACKEND)->whereIn('status', self::STATES)->whereIn('job_type', array_keys(self::TYPES))
             ->orderByDesc('updated_at')->orderByDesc('id')->offset(($page - 1) * self::PAGE)->limit(self::PAGE + 1)
@@ -51,17 +52,19 @@ final class TasksPanel
         }
 
         return $html . self::table(['list_time', 'tasks_task', 'module_col_label', 'list_status', 'list_attempts', ''],
-            array_map(static fn (object $row) => self::row($row, $names, $manage, $ui), array_slice($rows, 0, self::PAGE)))
+            array_map(static fn (object $row) => self::row($row, $names, $manage ? $exporting : [], $ui), array_slice($rows, 0, self::PAGE)))
             . self::pager($page, count($rows) > self::PAGE, $ui, 'list_limit_tasks');
     }
 
     /**
      * @param array<string, string> $names of the connections by id
+     * @param array<string, bool> $exporting by connection id, whether an export can be offered over it
      * @return array{0: list<string>}
      */
-    private static function row(object $row, array $names, bool $manage, Ui $ui): array
+    private static function row(object $row, array $names, array $exporting, Ui $ui): array
     {
         $payload = json_decode((string) $row->payload, true);
+        $connection = self::text($payload['connection_id'] ?? null);
         $order = self::text($payload['order'] ?? null);
         $dead = $row->status === JobStatus::DEAD;
         $retry = $row->status === JobStatus::RETRY;
@@ -69,11 +72,11 @@ final class TasksPanel
 
         return [['<span class="af-small">' . self::e($ui->time((string) $row->updated_at)) . '</span>', self::t(self::TYPES[$row->job_type])
             . ($order === '' ? '' : ' <a href="' . self::e($ui->url(['view' => ZohoTab::ORDERS, 'connection' => null, 'q' => $order, 'status' => null, 'page' => null])) . '">' . self::t('poll_order', ['order' => $order]) . '</a>'),
-            self::e($names[self::text($payload['connection_id'] ?? null)] ?? ''),
+            self::e($names[$connection] ?? ''),
             self::badge(self::t('tasks_state_' . $row->status), $dead ? 'is-bad' : ($retry ? 'is-warn' : '')) . $problem
             . ($retry ? '<div class="af-small af-muted">' . self::t('tasks_next', ['time' => $ui->time((string) $row->available_at)]) . '</div>' : '')
             . ($dead ? '<div class="af-small af-muted">' . self::t($order === '' ? 'tasks_stopped' : 'tasks_stopped_push') . '</div>' : ''),
             (int) $row->attempts . ' / ' . (int) $row->max_attempts,
-            ($dead && $manage && $order !== '' ? self::push(self::text($payload['source'] ?? null) . '.order', $order, 'orders_push_again', $ui, true) : '')]];
+            ($dead && ($exporting[$connection] ?? false) && $order !== '' ? self::push(self::text($payload['source'] ?? null) . '.order', $order, 'orders_push_again', $ui, true) : '')]];
     }
 }

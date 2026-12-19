@@ -505,6 +505,23 @@ it('lists the tasks that wait or failed with their reason, and offers a failed e
         ->and($this->fake->calls())->toBe([]);
 });
 
+it('offers a failed export again only where the connection of that task takes orders', function () {
+    $other = azohoConnection('shop-2', ['organization_id' => '20000000002', 'export_enabled' => true]);
+
+    foreach (['813' => $this->connection, '900' => $other] as $order => $connection) {
+        $this->jobs->enqueue(PushJob::request(azohoSimpleOrder(['localId' => (string) $order]), $connection));
+    }
+
+    DB::table(JobTable::TABLE)->update(['status' => 'dead', 'active_key' => null, 'last_error' => 'AZOHO_TAX_UNMAPPED: x']);
+    $offered = fn (): array => preg_match_all('~/(\d+)/push"~', ($this->html)(['view' => 'tasks']), $m) ? collect($m[1])->sort()->values()->all() : [];
+    $both = $offered();
+    azohoConnections()->transitionStatus($this->connection->id(), 'degraded');
+
+    expect($both)->toBe(['813', '900'])
+        ->and($offered())->toBe(['900'])
+        ->and(($this->html)(['view' => 'tasks']))->toContain('order 813<');
+});
+
 it('says that a list cannot be read instead of breaking the module', function () {
     Schema::drop('afina_operations');
 

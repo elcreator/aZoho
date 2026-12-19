@@ -36,7 +36,8 @@ check waits or runs, no second one is queued.
 1. It lists the invoices of the organization changed since the last check, 200 a request, at most `poll.max_pages` (25) a run.
    A longer list goes on in the next run at the page it had reached. The first list of a connection goes back to when aZoho last
    saw its invoices: for paid and void ones as far as that is, for open ones at most `reconcile.stale_days` (7), or as far as
-   needed while that is `0`. Later lists start at the last known change, so the long one is read once.
+   needed while that is `0`. Later lists start at the last known
+   change, or an hour before the last check when that is later, so the long one is read once.
 2. It reads up to 5 open invoices by id that it has not seen for `reconcile.stale_days`. A list never names a deleted invoice,
    so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
 

@@ -183,6 +183,20 @@ it('starts where the known invoices were last seen and then asks with an overlap
         ->and(($this->row)($other)->last_seen_at)->toBe('2026-12-10 11:25:00');
 });
 
+it('stops listing the same invoices again an hour after the last change', function () {
+    ($this->export)();
+    ($this->poll)();
+    $this->fake->advance(3000);
+    ($this->poll)();
+    $this->fake->advance(900);
+    ($this->poll)();
+    $this->fake->advance(900);
+    ($this->poll)();
+
+    expect(array_map(fn ($call) => $call->query['last_modified_time'], ($this->lists)()))
+        ->toBe(['2026-12-10T09:55:00+0000', '2026-12-10T09:55:00+0000', '2026-12-10T09:55:00+0000', '2026-12-10T10:00:00+0000']);
+});
+
 it('looks back no further than the stale days on the first run', function () {
     $id = ($this->export)();
     $this->fake->advance(40 * 86400);
@@ -211,7 +225,7 @@ it('corrects once what happened long before the first check to invoices stored a
     expect(array_map($status, [$reopened, $voided, $voidOpen, $paid]))->toBe(['sent', 'void', 'sent', 'paid'])
         ->and(($this->document)($voided)->status())->toBe(DocumentStatus::CANCELLED)
         ->and([$first['changed'], $second['changed']])->toBe([3, 0])
-        ->and(array_map(fn ($call) => $call->query['last_modified_time'], ($this->lists)()))->toBe(['2026-12-10T09:55:00+0000', '2026-12-20T09:55:00+0000'])
+        ->and(array_map(fn ($call) => $call->query['last_modified_time'], ($this->lists)()))->toBe(['2026-12-10T09:55:00+0000', '2027-01-19T08:55:00+0000'])
         ->and(($this->reads)())->toBe([]);
 });
 

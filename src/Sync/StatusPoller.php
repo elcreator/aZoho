@@ -49,6 +49,12 @@ final class StatusPoller
     /** The least overlap: an export may store what it read from Zoho a moment after the check passed the invoice. */
     private const MIN_OVERLAP = 60;
 
+    /**
+     * How long the newest known change holds the cursor when nothing follows it. Until then a clock of this server ahead of
+     * Zoho's hides no change; after it the check stops listing the same invoices again, which may be many pages.
+     */
+    private const QUIET_SECONDS = 3600;
+
     private const DEFAULT_STALE_DAYS = 7;
 
     /** Nothing changes these but a person who opens or voids the invoice, and that is in the list. */
@@ -181,8 +187,8 @@ final class StatusPoller
             $page++;
             $next = $more
                 ? ['since' => self::text($since), 'page' => $page, 'started' => self::text($started), 'latest' => self::text($latest), 'held' => self::text($held)]
-                // Neither past what Zoho showed nor past the start, as a page read early may miss what changed later.
-                : ['since' => self::text(max($since, self::earlier(self::earlier($latest ?? $since, $started), $held)))];
+                // Not past what Zoho showed, unless that is long ago, nor past the start, as a page read early may miss what changed later.
+                : ['since' => self::text(max($since, self::earlier(self::earlier(max($latest ?? $since, $started->modify('-' . self::QUIET_SECONDS . ' seconds')), $started), $held)))];
             $stored = $this->checkpoints->locked(self::scope($connection), static fn (Checkpoint $now) => $now->revision === $revision ? $next : null);
 
             if ($stored->revision !== ++$revision) {

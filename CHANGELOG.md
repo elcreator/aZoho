@@ -21,7 +21,9 @@ when aFina's limit for parked deliveries is reached.
 **Upgrade note: a check that starts by itself.** For every connection that exports and has exported an invoice, aZoho now asks
 Zoho every 15 minutes what became of its invoices. It only reads. It needs at least 1 request a run (96 a day), one more for each
 further 200 changed invoices of the organization, and up to 5 for open invoices not seen for 7 days; it stops for the day
-at 75 % of `rate.per_day`. The first runs also learn what happened before the update: an
+at 75 % of `rate.per_day`. The first list goes back to when aZoho last saw its oldest paid or void invoice, so on a site that
+exports for long it takes, once, 1 request for each 200 invoices of the organization changed since then, at most `poll.max_pages` (25) a
+run until it is through. So the first runs also learn what happened before the update: a paid invoice opened again is open here too, an
 invoice voided in Zoho meanwhile becomes cancelled in aFina's documents and one sent there becomes issued, each with
 aFina's usual event once, and deleted ones are named on the Zoho tab. To switch it off, set `poll.enabled` to `false`, for all or for one connection,
 **before updating**. If your Zoho plan allows few requests, set `rate.per_day` to it or raise `poll.interval_minutes`. Run the migrations: exports need
@@ -48,7 +50,9 @@ the new column `azoho_documents.exported_total`.
   and unchanged (`cancel.draft`, `cancel.unpaid`: `void` or `manual`). An invoice with payments or credits is never touched:
   the delivery waits for a person, or for settled credit notes that cover the whole invoice. A changed invoice, an unknown
   status and a refusal of Zoho wait too, each with its own code. A void and a credit note of the same invoice exclude each
-  other, also when both are handled at once (new column `azoho_documents.voiding_until`, run the migrations). An order taken back from its cancellation gets no second
+  other, also when both are handled at once (new column `azoho_documents.voiding_until`, run the migrations). An export
+  running while its order is cancelled creates or sends nothing more, or the cancellation waits for what is on its way. A create without an
+  answer that left no invoice in Zoho is sent again after 10 minutes, no longer at once. An order taken back from its cancellation gets no second
   invoice. Voiding was checked against the fake only. See [When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
 - **Credit notes for refunds**, off by default (`refund.export`). A refund becomes one Zoho credit note per order, built from
   the invoice as Zoho has it, applied to what is left to pay and refunded for the rest from your mapped account. Refunds of

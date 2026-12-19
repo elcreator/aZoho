@@ -104,6 +104,15 @@ way, the invoice is not voided, and while it is being voided, no credit note is 
 minute by itself. A void that never got an answer, or whose delivery was ignored, holds refunds back for 10 minutes after it was last
 sent, not longer.
 
+An export that is running when the order is cancelled, whether by an event, a payment or by hand, reads the order once more right before
+it creates the invoice and right before it sends it, and stops when the order is cancelled. When the request was on its way already,
+the cancellation is retried by itself until it can see what became of it, then decides by the table above. After a request
+that got no answer and left no trace in Zoho, that takes up to 10 minutes plus the pause to the next retry.
+
+An order taken back while its cancellation is being handled keeps its invoice: aZoho reads the order once more right before it
+voids. When the void was on its way already, the change that took the order back looks again every minute, until the invoice is void
+or 10 minutes after the void was last sent.
+
 Only the change that cancelled the order counts. Orders that were cancelled before are not looked for, and editing
 such an order voids nothing. To void the invoice of one on purpose, do it in Zoho. Redelivering its old cancellation
 event in aFina acts on it as well. **Try the void again** on the [Zoho tab](manager.md#orders) runs a waiting cancellation now. Deleted and failed orders void nothing, also when the order was cancelled first and
@@ -121,6 +130,7 @@ after a growing pause, and ends once the invoice is void in Zoho:
 | `AZOHO_POLICY_CANCEL_UNCONFIRMED` | the order is cancelled, but aFina cannot tell when: it sees the order for the first time, or it comes from another source than sCommerce |
 | `AZOHO_POLICY_CANCEL_REFUSED` | Zoho refused the void, for example in a locked period |
 | `AZOHO_CONFIG_CANCEL_MODE` | `cancel.draft` or `cancel.unpaid` has another value than `void` or `manual` |
+| `AZOHO_ORDER_INVOICE_VOIDING` | the order is no longer cancelled, but its invoice was being voided; aZoho looks again by itself |
 | `AZOHO_POLICY_ORDER_REINSTATED` | the order is no longer cancelled, but its invoice is void or deleted |
 
 A paid order that is cancelled stays parked under `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` while `refund.export` is off, which is the
@@ -139,7 +149,7 @@ cancelled even when you open the invoice again.
 ## No second invoice
 
 Every step is recorded before it is sent. After a timeout or a crash aZoho looks in Zoho for an invoice with the
-reference and the customer it sent, even if the order changed since, and adopts it. It sends again only when Zoho has none. If Zoho has several, it
+reference and the customer it sent, even if the order changed since, and adopts it. It sends again only when Zoho still has none 10 minutes after the request. If Zoho has several, it
 chooses none and waits (`azoho.operation.in_doubt_ambiguous`): delete or re-reference the wrong one. With
 `dedupe.custom_field_api_name` aZoho also writes its own key into that custom field and recognises its invoice by it.
 

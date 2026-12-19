@@ -89,8 +89,9 @@ final class InvoiceDocuments
      * Stores the state Zoho reported and compares its total with the order's (§14.3 step 6).
      *
      * @param array{zoho_id: string, number: string, status: string, total: string, balance: string, exchange_rate?: ?string} $invoice
+     * @param bool $first only when nothing is stored of the invoice yet
      */
-    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $invoice, string $orderTotal, string $tolerance): object
+    public function store(Connection $connection, OrderSnapshot $order, ExternalReference $reference, array $invoice, string $orderTotal, string $tolerance, bool $first = false): object
     {
         $now = Carbon::instance($this->clock->now());
         $drift = Decimal::sub($invoice['total'], $orderTotal);
@@ -115,7 +116,7 @@ final class InvoiceDocuments
             'updated_at' => $now,
         ] + (isset($invoice['exchange_rate']) ? ['exchange_rate' => $invoice['exchange_rate']] : []);
 
-        if (DB::table(self::TABLE)->where($identity)->update($values) === 0) {
+        if ($first || DB::table(self::TABLE)->where($identity)->update($values) === 0) {
             DB::table(self::TABLE)->insertOrIgnore($identity + $values + ['created_at' => $now]);
         }
 
@@ -214,10 +215,13 @@ final class InvoiceDocuments
         $drift = Decimal::sub($total, Decimal::of((string) ($before->local_total ?? $exported)));
         $values = ['total' => $total, 'exported_total' => Decimal::cmp($total, $exported) === 0 ? null : $exported, 'drift_amount' => $drift];
 
-        // In between, only the export knows the tolerance of this order.
+        $flags = static fn (string $amount): bool => Decimal::cmp(Decimal::abs($amount), $tolerance) > 0;
+
+        // In between, only the export knows the tolerance of this order: a flag it set stays, one for more than `$tolerance` is over.
         return $before->drift_note === self::ORDER_CHANGED ? $values : $values + match (true) {
             Decimal::cmp($drift, '0') === 0 => ['drift_flag' => false, 'drift_note' => null],
-            Decimal::cmp(Decimal::abs($drift), $tolerance) > 0 => ['drift_flag' => true, 'drift_note' => $values['exported_total'] === null ? null : self::EDITED],
+            $flags($drift) => ['drift_flag' => true, 'drift_note' => $values['exported_total'] === null ? null : self::EDITED],
+            $before->drift_note === self::EDITED && $flags(Decimal::of((string) $before->drift_amount)) => ['drift_flag' => false, 'drift_note' => null],
             default => [],
         };
     }

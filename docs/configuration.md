@@ -170,7 +170,7 @@ Refunds also follow `payments.allow_default_account`, `payments.default_account_
 | --- | --- | --- | --- |
 | `poll.enabled` | bool, `true` | yes | Checks in Zoho what became of the exported invoices. `false` sends no request for it. |
 | `poll.interval_minutes` | int, `15` | no | Minutes between two checks, 1 to 60 (more counts as 60). `0` leaves the check out of the scheduler; `azoho:poll` still runs it. |
-| `poll.overlap_seconds` | int, `300` | yes | How far before the last known change a check begins. Less than 60 counts as 60. |
+| `poll.overlap_seconds` | int, `300` | yes | How far before its starting point (the last known change, or an hour before the last check) a check asks. Less than 60 counts as 60. |
 | `poll.max_pages` | int, `25` | yes | Pages of 200 invoices one run reads at most. The next run goes on there. |
 | `reconcile.stale_days` | int, `7` | yes | An open invoice not seen for so many days is read by id, which finds a deleted one. `0` switches that off. |
 

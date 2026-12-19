@@ -62,6 +62,7 @@ return [
     'error_azoho_policy_payment_rate' => 'The payment is in a foreign currency and Zoho does not tell the exchange rate of its invoice. Check the invoice in Zoho, then redeliver.',
     'error_azoho_policy_overpayment' => 'The Zoho invoice is already paid, or the payment is larger than what is left to pay. If the payment is in Zoho already, ignore this delivery; otherwise record it in Zoho by hand.',
     'error_azoho_policy_split_payment' => 'One payment covers orders of several Zoho customers or connections, has invoices with different exchange rates, or does not say how much of it is for each order. Record it in Zoho by hand.',
+    'error_azoho_order_invoice_voiding' => 'The order is no longer cancelled, but its Zoho invoice was being voided. aZoho looks at the invoice again by itself within minutes.',
     'error_azoho_refund_invoice_voiding' => 'The order was refunded while its Zoho invoice is being voided. aZoho looks at the invoice again by itself within minutes.',
     'error_azoho_refund_invoice_missing' => 'The order was refunded but has no Zoho invoice yet. Export the invoice (azoho:invoice:export); the credit note is created after that.',
     'error_azoho_refund_currency_mismatch' => 'The refund is in another currency than the Zoho invoice. aZoho does not convert money; create the credit note in Zoho by hand.',

@@ -91,7 +91,8 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |
 
-A refund of an order cancelled before it was invoiced has nothing to correct and is skipped.
+A refund of an order cancelled before it was invoiced has nothing to correct and is skipped. While that invoice is on its
+way, the refund is retried.
 
 When a paid order is cancelled, its invoice is not voided. The [cancellation](invoices.md#when-the-order-is-cancelled) waits and ends by
 itself once settled credit notes cover the whole invoice.

@@ -49,9 +49,15 @@ final class StatusPoller
     /** The least overlap: an export may store what it read from Zoho a moment after the check passed the invoice. */
     private const MIN_OVERLAP = 60;
 
+    /**
+     * How long the newest known change holds the cursor when nothing follows it. Until then a clock of this server ahead of
+     * Zoho's hides no change; after it the check stops listing the same invoices again, which may be many pages.
+     */
+    private const QUIET_SECONDS = 3600;
+
     private const DEFAULT_STALE_DAYS = 7;
 
-    /** Nothing changes these but a person who opens the invoice again, and that is in the list. */
+    /** Nothing changes these but a person who opens or voids the invoice, and that is in the list. */
     private const SETTLED = [InvoiceDocuments::VOID, InvoiceDocuments::DELETED, 'paid'];
 
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
@@ -181,8 +187,8 @@ final class StatusPoller
             $page++;
             $next = $more
                 ? ['since' => self::text($since), 'page' => $page, 'started' => self::text($started), 'latest' => self::text($latest), 'held' => self::text($held)]
-                // Neither past what Zoho showed nor past the start, as a page read early may miss what changed later.
-                : ['since' => self::text(max($since, self::earlier(self::earlier($latest ?? $since, $started), $held)))];
+                // Not past what Zoho showed, unless that is long ago, nor past the start, as a page read early may miss what changed later.
+                : ['since' => self::text(max($since, self::earlier(self::earlier(max($latest ?? $since, $started->modify('-' . self::QUIET_SECONDS . ' seconds')), $started), $held)))];
             $stored = $this->checkpoints->locked(self::scope($connection), static fn (Checkpoint $now) => $now->revision === $revision ? $next : null);
 
             if ($stored->revision !== ++$revision) {
@@ -257,14 +263,24 @@ final class StatusPoller
             || Decimal::cmp((string) $before->total, (string) $after->total) !== 0 || Decimal::cmp((string) $before->balance, (string) $after->balance) !== 0;
     }
 
-    /** As far back as the known invoices were last read, at most the days after which each is read by id anyway. */
+    /**
+     * Where the very first list starts: when the known invoices were last seen. Open ones pull it back no further than the days
+     * after which {@see stale()} reads them by id anyway. A settled one is never read by id, so the list has to reach it; one
+     * request of it covers 200 invoices. A deleted one is in no list.
+     */
     private function firstSince(Connection $connection): \DateTimeImmutable
     {
         $days = (int) Settings::get($connection, $this->package, 'reconcile.stale_days', self::DEFAULT_STALE_DAYS);
         $limit = $this->clients->clock()->now()->modify('-' . ($days < 1 ? self::DEFAULT_STALE_DAYS : $days) . ' days');
-        $seen = $this->known($connection)->min('last_seen_at');
+        $seen = static function (Builder $invoices): ?\DateTimeImmutable {
+            $first = $invoices->min(DB::raw('COALESCE(last_seen_at, created_at)'));
 
-        return $seen === null ? $limit : max($limit, new \DateTimeImmutable((string) $seen, new \DateTimeZone('UTC')));
+            return $first === null ? null : new \DateTimeImmutable((string) $first, new \DateTimeZone('UTC'));
+        };
+        $open = $seen($this->known($connection)->whereNotIn('status', self::SETTLED));
+        $settled = $seen($this->known($connection)->whereIn('status', self::SETTLED)->where('status', '<>', InvoiceDocuments::DELETED));
+
+        return self::earlier($open === null || $days < 1 ? $open : max($limit, $open), $settled) ?? $limit;
     }
 
     private function known(Connection $connection): Builder

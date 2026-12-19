@@ -12,6 +12,7 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
+use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Exceptions\ValidationException;
@@ -37,6 +38,8 @@ final class InvoiceCanceller
 
     /** Shop payment statuses that tell of received money: partially paid, paid, refund requested, refunded, partially refunded, disputed. */
     private const MONEY_RECEIVED = [2, 3, 5, 6, 7, 8];
+
+    private const VOIDING_RETRY_SECONDS = 60;
 
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
     public function __construct(
@@ -66,7 +69,14 @@ final class InvoiceCanceller
         // Makes sure of the stored invoice.
         $this->invoices->describe($order, $connection);
         $row = $this->documents->find($connection, $reference->externalId);
+        // Asked before the invoice is read: a run that starts to send the draft later sees the cancelled order.
+        $finalizing = $this->invoices->finalizing($order, $connection);
         $invoice = $this->invoices->raw($connection, $reference->externalId);
+
+        if ($finalizing && ($invoice['status'] ?? null) === InvoiceDocuments::DRAFT) {
+            throw new TransientException(TransientException::UNKNOWN, "Zoho invoice {$row->zoho_number} of the cancelled order {$order->localId} is being sent; try again later.",
+                context: ['order' => $order->localId, 'invoice_id' => $reference->externalId]);
+        }
 
         if ($invoice === null) {
             $this->documents->status($row, InvoiceDocuments::DELETED);
@@ -91,7 +101,10 @@ final class InvoiceCanceller
             $this->assertVoidable($order, $connection, $reference, $row, $invoice, $confirmed);
         }
 
-        $this->void($order, $connection, $event, $reference, $row, $invoice);
+        if (!$this->void($order, $connection, $event, $reference, $row, $invoice)) {
+            return ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId];
+        }
+
         $this->documents->status($row, InvoiceDocuments::VOID, '0');
         $this->documents->register($connection, $order, $reference, $this->documents->find($connection, $reference->externalId));
 
@@ -101,6 +114,7 @@ final class InvoiceCanceller
     /**
      * An order taken back from its cancellation: its void invoice is not replaced by a second one.
      *
+     * @throws DeferredException ORDER_INVOICE_VOIDING while a void may be on the way
      * @throws PolicyException ORDER_REINSTATED while the invoice is void or deleted in Zoho
      */
     public function reinstated(OrderSnapshot $order, Connection $connection): void
@@ -113,6 +127,9 @@ final class InvoiceCanceller
 
         $this->invoices->describe($order, $connection);
         $row = $this->documents->find($connection, $reference->externalId);
+        $now = $this->clients->clock()->now();
+        // Asked before the invoice is read: a void that begins later sees that the order is no longer cancelled.
+        $voiding = $row->status !== InvoiceDocuments::VOID && InvoiceDocuments::voidingAfter($row, $now);
         $invoice = $this->invoices->current($connection, $reference->externalId);
         $status = $invoice['status'] ?? InvoiceDocuments::DELETED;
         $this->documents->status($row, $status, $invoice['balance'] ?? null);
@@ -120,6 +137,11 @@ final class InvoiceCanceller
         if (in_array($status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
             throw new PolicyException(PolicyException::ORDER_REINSTATED, "Order {$order->localId} is no longer cancelled, but its Zoho invoice {$row->zoho_number} is "
                 . ($invoice === null ? 'deleted' : 'void') . '.', ['order' => $order->localId, 'invoice_id' => $reference->externalId]);
+        }
+
+        if ($voiding) {
+            throw new DeferredException(DeferredException::ORDER_INVOICE_VOIDING, "The Zoho invoice of order {$order->localId} may still become void.",
+                ['order' => $order->localId, 'invoice_id' => $reference->externalId], retryAt: $now->modify('+' . self::VOIDING_RETRY_SECONDS . ' seconds'));
         }
     }
 
@@ -194,20 +216,28 @@ final class InvoiceCanceller
             || !$same((string) ($invoice['reference_number'] ?? ''), (string) ($reference->metadata['reference'] ?? ''));
     }
 
-    /** @param array<string, mixed> $invoice as Zoho has it now */
-    private function void(OrderSnapshot $order, Connection $connection, IntegrationEvent $event, ExternalReference $reference, object $row, array $invoice): void
+    /**
+     * @param array<string, mixed> $invoice as Zoho has it now
+     * @return bool false when the order was taken back meanwhile and nothing was sent
+     */
+    private function void(OrderSnapshot $order, Connection $connection, IntegrationEvent $event, ExternalReference $reference, object $row, array $invoice): bool
     {
         $client = $this->clients->forConnection($connection);
         $id = $reference->externalId;
         $void = ['status' => InvoiceDocuments::VOID];
         // Also for an invoice that is void already, which settles a void whose answer was lost.
         $done = ($invoice['status'] ?? null) === InvoiceDocuments::VOID;
+        $back = new PolicyException(PolicyException::ORDER_REINSTATED, "Order {$order->localId} is no longer cancelled; its Zoho invoice is not voided.", ['order' => $order->localId, 'invoice_id' => $id]);
 
         try {
             $this->operations->write($connection, 'invoice.void', ZohoOperations::key($connection->id(), 'invoice.void', ConnectionRouter::orderType($order) . '-' . $order->localId, $event->event_id),
                 ['invoice_id' => $id],
-                function () use ($client, $row, $id, $done, $void): array {
-                    $done || $this->documents->voiding($row, static fn () => $client->post('/invoices/' . rawurlencode($id) . '/status/void'));
+                function () use ($client, $order, $row, $id, $done, $void, $back): array {
+                    $done || $this->documents->voiding($row, function () use ($client, $order, $id, $back): void {
+                        // The void is on record by now: an order taken back after this finds it and waits.
+                        $this->invoices->stillCancelled($order) || throw $back;
+                        $client->post('/invoices/' . rawurlencode($id) . '/status/void');
+                    });
 
                     return $void;
                 },
@@ -215,6 +245,10 @@ final class InvoiceCanceller
                     ? Recovery::found($void) : Recovery::absent(),
                 OperationClass::FINANCIAL_WRITE);
         } catch (PolicyException|ValidationException|TransientException $e) {
+            if ($e === $back) {
+                return false;
+            }
+
             if (!in_array($e->errorCode, [PolicyException::ZOHO, ValidationException::ZOHO], true) && !($e->errorCode === TransientException::UNKNOWN && isset($e->context['http_status']))) {
                 throw $e;
             }
@@ -227,6 +261,8 @@ final class InvoiceCanceller
             throw new PolicyException(PolicyException::CANCEL_CHANGED, "The Zoho invoice of the cancelled order {$order->localId} is open again after it was voided.",
                 ['order' => $order->localId, 'invoice_id' => $id]);
         }
+
+        return true;
     }
 
     /** @return array<string, mixed> */

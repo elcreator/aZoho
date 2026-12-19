@@ -176,6 +176,12 @@ final class InvoiceDelivery
             return DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, 'AZOHO_AUTH_NOT_CONNECTED: the Zoho connection is not active.', OutcomeMapper::AUTH_WAIT_SECONDS);
         }
 
+        $payment = $payment !== null && $this->payments->enabled($connection) ? $payment : null;
+
+        if ($payment !== null && ($held = $this->heldCustomer($connection, $payment, $orders)) !== null) {
+            return $held;
+        }
+
         $receipts = [];
         $failures = [];
         $mine = [];
@@ -183,13 +189,7 @@ final class InvoiceDelivery
         foreach ($orders as [$source, $id]) {
             try {
                 $order = $this->orders->get($id);
-
-                $skipped = match (true) {
-                    $order->source !== $source => ['skipped' => 'other_source', 'order' => $id],
-                    $order->environment !== $connection->environment() => ['skipped' => 'other_environment', 'order' => $id],
-                    $this->router->forOrder($order)->id() !== $connection->id() => ['skipped' => 'routed_elsewhere', 'order' => $id],
-                    default => null,
-                };
+                $skipped = $this->notMine($order, $source, $connection);
                 $receipts[] = $skipped ?? $export($order, $connection);
 
                 if ($skipped === null) {
@@ -212,8 +212,58 @@ final class InvoiceDelivery
 
         $done = static fn (array $receipts): array => count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts];
 
-        return $payment === null || $mine === [] || !$this->payments->enabled($connection) ? DeliveryOutcome::succeeded($done($receipts))
+        return $payment === null || $mine === [] ? DeliveryOutcome::succeeded($done($receipts))
             : $this->recordPayment($connection, $payment, $mine, $receipts, $done);
+    }
+
+    /** @return array{skipped: string, order: string}|null why this connection does not take the order */
+    private function notMine(OrderSnapshot $order, string $source, Connection $connection): ?array
+    {
+        $why = match (true) {
+            $order->source !== $source => 'other_source',
+            $order->environment !== $connection->environment() => 'other_environment',
+            $this->router->forOrder($order)->id() !== $connection->id() => 'routed_elsewhere',
+            default => null,
+        };
+
+        return $why === null ? null : ['skipped' => $why, 'order' => $order->localId];
+    }
+
+    /**
+     * Before the export of the first order may send its draft: the invoice of none of them may belong to somebody else.
+     *
+     * @param list<array{0: string, 1: string}> $orders source and local id
+     */
+    private function heldCustomer(Connection $connection, IntegrationEvent $payment, array $orders): ?DeliveryOutcome
+    {
+        $mine = [];
+
+        foreach ($orders as [$source, $id]) {
+            try {
+                $order = $this->orders->get($id);
+                $this->notMine($order, $source, $connection) !== null || $mine[] = $order;
+            } catch (\Throwable) {
+                // The export tells what is wrong with the order.
+            }
+        }
+
+        try {
+            $this->payments->assertCustomers($connection, $payment, $mine);
+
+            return null;
+        } catch (\Throwable $e) {
+            return $this->outcomes->map($e, null, self::paymentWakes($connection, $mine), $this->payments->deadline($connection));
+        }
+    }
+
+    /**
+     * @param list<OrderSnapshot> $orders
+     * @return list<array{source: string, entity_type: string, entity_id: string}>
+     */
+    private static function paymentWakes(Connection $connection, array $orders): array
+    {
+        return [Consumers::mappingSubject($connection->environment()),
+            ...array_map(static fn (OrderSnapshot $order) => ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId], $orders)];
     }
 
     /**
@@ -237,11 +287,7 @@ final class InvoiceDelivery
 
             $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)));
         } catch (\Throwable $e) {
-            $wakeOn = [Consumers::mappingSubject($connection->environment())];
-
-            foreach ($orders as $order) {
-                $wakeOn[] = ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId];
-            }
+            $wakeOn = self::paymentWakes($connection, $orders);
 
             // Only the missing invoice: this run tells of every one it exported, so waiting for such would wake it again and again.
             if ($e instanceof DeferredException && $e->subject !== null) {

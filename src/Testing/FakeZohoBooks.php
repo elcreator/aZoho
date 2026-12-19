@@ -66,6 +66,9 @@ final class FakeZohoBooks
     /** The OAuth error for a revoked or unknown refresh token (`invalid_code` or `invalid_grant`; to verify). */
     public string $refusedRefreshError = 'invalid_code';
 
+    /** Whether the list of customer payments tells their `description`; a single payment always does (to verify). */
+    public bool $listDescriptions = true;
+
     /** Whether token responses list the granted scopes in `scope` (to verify). */
     public bool $echoScope = false;
 

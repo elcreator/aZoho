@@ -97,13 +97,39 @@ final class ContactResolver
         return $this->attach($query, $result['zoho_id'], ['currency' => $currency, 'address_hash' => ContactPayload::addressHash($payload['billing_address'] ?? null)]);
     }
 
+    /**
+     * The contacts aZoho keeps for the customer of an order; it neither asks Zoho nor writes. First the one a new
+     * invoice takes, then the one from before `contacts.per_currency` was switched.
+     *
+     * @return list<string>
+     */
+    public function known(OrderSnapshot $order, Connection $connection): array
+    {
+        try {
+            $identity = ContactIdentity::of($order);
+        } catch (MappingException) {
+            return [];
+        }
+
+        $query = $this->query($identity, $order->currency, $connection);
+        $other = new ReferenceQuery($query->provider, $query->entityType, $query->localType, $query->localId, $query->connectionId, $query->environment, '',
+            $query->role === '' ? self::currencyRole($order->currency) : '');
+
+        return array_values(array_filter(array_map(fn (ReferenceQuery $q) => $this->references->find($q)?->externalId, [$query, $other])));
+    }
+
     /** The reference binding of a customer's contact in a connection. */
     public function query(ContactIdentity $identity, string $currency, Connection $connection): ReferenceQuery
     {
         $perCurrency = (bool) Settings::get($connection, $this->package, 'contacts.per_currency', true);
 
         return new ReferenceQuery(ZohoConnections::PROVIDER, self::ENTITY, $identity->localType, $identity->localId, $connection->id(),
-            $connection->environment(), '', $perCurrency ? 'currency:' . strtoupper($currency) : '');
+            $connection->environment(), '', $perCurrency ? self::currencyRole($currency) : '');
+    }
+
+    private static function currencyRole(string $currency): string
+    {
+        return 'currency:' . strtoupper($currency);
     }
 
     /** @return string|null the adopted contact id */

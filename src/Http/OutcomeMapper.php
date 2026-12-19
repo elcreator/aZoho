@@ -47,6 +47,8 @@ final class OutcomeMapper
         ValidationException::PAYMENT_CURRENCY,
         PolicyException::PAYMENT_ON_DRAFT,
         PolicyException::PAYMENT_ON_VOID,
+        PolicyException::INVOICE_CUSTOMER,
+        PolicyException::PAYMENT_ALLOCATION,
         PolicyException::OVERPAYMENT,
         PolicyException::SPLIT_PAYMENT,
         PolicyException::PAYMENT_RATE,

@@ -9,6 +9,12 @@ All notable changes to this package are recorded here. The format follows
 connection card shows) as a redirect URI of your client in the Zoho API Console. Connections connected with 0.1.7
 keep working without a reconnect; press Test on their aFina card once, so it shows them as connected.
 
+**Upgrade note: payments check whose the invoice is.** A payment now waits in aFina's Deliveries (`AZOHO_POLICY_INVOICE_CUSTOMER`)
+when its Zoho invoice belongs to another customer than the order. This also covers invoices exported before the update, for example
+one you moved to another customer, or one whose order got another customer afterwards; payments of such invoices were recorded for the customer Zoho showed. An invoice exported before
+the update whose customer's contact was erased in aFina also waits if its order changed since, as nothing tells any more whether it is the same customer. Payments
+already recorded are not looked at. There is no setting and no migration. See [Payments](docs/payments.md#whose-invoice-it-is).
+
 **Upgrade note for sites that already export:** from this version a cancelled order voids its invoice in Zoho Books by
 itself when nothing was paid on it. Before, the invoice stayed open. This is on by default and also covers invoices made
 by earlier versions. To decide about each one yourself, set `cancel.draft` and `cancel.unpaid` to `manual` **before
@@ -74,6 +80,9 @@ refunds need the new column `azoho_documents.refund_total`.
   Zoho before anything is sent again. **Before updating**, map `payment_mode` and `azoho.deposit_account` for your payment
   methods (or `*`): payments without them are parked until you do. Set `payments.export` to `false` if payments get into
   Zoho another way, such as bank feeds. `payments.defer_interval_minutes` is gone; aFina decides when to look again.
+- **The customer of an invoice is checked** before a payment is put on it and before a draft is marked as sent or mailed, for all
+  invoices of the payment before the first change in Zoho. After a lost answer a payment found in Zoho counts as done only with the
+  invoices and amounts it was sent with (`AZOHO_POLICY_PAYMENT_ALLOCATION` otherwise), and one that was held meanwhile is looked up again before it is sent.
 - **Export orders as invoices** (`export_enabled`) on aFina's connection form and in `afina:connection:update`. It could
   only be set in the config before.
 - Invoice export: an order becomes one Zoho invoice on payment, on order or with `azoho:invoice:export {order}`

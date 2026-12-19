@@ -155,6 +155,9 @@ chooses none and waits (`azoho.operation.in_doubt_ambiguous`): delete or re-refe
 
 ## When an export stops
 
+An invoice that was moved to another customer in Zoho while it was a draft is not marked as sent or mailed
+(`AZOHO_POLICY_INVOICE_CUSTOMER`, see [Payments](payments.md#whose-invoice-it-is)).
+
 A delivery that needs you (a missing mapping, a total that does not add up, a missing fixed rate) is parked, not lost: see
 Deliveries in aFina. It runs again when you save an aZoho mapping or the order changes, and otherwise by itself
 after a growing pause of up to six hours, for up to 90 days. A configuration change alone does not wake it; redeliver it

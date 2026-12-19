@@ -138,7 +138,10 @@ without `www.`. A pattern alone such as `zohoapis.<anything>` is not accepted.
 | --- | --- | --- |
 | `reference_number` of a customer payment takes 50 characters | to verify | Uses aFina's payment id for a longer one |
 | The list filters `reference_number` and `customer_id`; rows have `date`, `amount`, `customer_id` | verified | Compares all of them itself |
-| `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment |
+| `GET /invoices/{id}` has `currency_code`, `customer_id`, `balance` | verified | Reads them before every payment. An answer without `invoice_id` or `customer_id` holds the payment |
+| The list of customer payments has `description` | to verify | After a lost answer it reads the payments with the reference one by one where the list does not tell, at most 10. If that does not settle it, the payment waits for a person, and is not sent again |
+| `GET /customerpayments/{id}` lists `invoices` with `invoice_id` and `amount_applied` | to verify | Compares them with what was sent after a lost answer. Without them the payment waits for a person, and is not sent again |
+| A payment for a customer is refused when an invoice belongs to another one | to verify | Reads the invoices again after a refusal and reports the changed customer |
 
 ## Refunds (`src/Refunds`)
 
@@ -297,6 +300,7 @@ approving mappings:
 - **Seed:** the OAuth client `FakeZohoBooks::CLIENT_ID` / `CLIENT_SECRET` (invented) and two EU organizations:
   `20000000001` (SK, EUR) and `20000000002` (CZ, CZK).
   `addOrganization($org, $dc)` adds one in any data centre (a token sees only its own DC's organizations).
+- **Books switch:** `$listDescriptions` (false leaves `description` out of the list of customer payments).
 - **OAuth switches:** `revokeRefreshTokens()` (the user revoked the app), `$refusedRefreshError` (`invalid_code` or
   `invalid_grant`), `$refreshLimit` (0 refuses every refresh with the rate answer), `$echoScope`. Faults also
   apply to the accounts host, e.g. `inject(Fault::serverError(), 'POST', '/oauth/v2/token/revoke')` for a failing

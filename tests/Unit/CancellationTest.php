@@ -421,7 +421,10 @@ it('keeps open what was opened again in Zoho, and voids it at the next cancellat
 
     expect(($this->run)($first)->code)->toBe('AZOHO_POLICY_CANCEL_INVOICE_CHANGED')
         ->and(($this->voids)())->toBe(1)
-        ->and(($this->run)(($this->change)(9, 3))->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->run)($back = ($this->change)(9, 3))->code)->toBe('AZOHO_ORDER_INVOICE_VOIDING');
+
+    $this->fake->advance(660);
+    expect(($this->run)($back)->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('void')
         ->and(($this->voids)())->toBe(2);
 });
@@ -628,6 +631,46 @@ it('makes no second invoice for an order taken back from its cancellation', func
         ->and(DB::table('azoho_documents')->value('status'))->toBe('draft');
 });
 
+it('does not void the invoice of an order taken back while its cancellation is handled', function () {
+    ($this->invoice)();
+    $event = ($this->cancel)();
+    $back = null;
+    ($this->meanwhile)('before', 'GET', '/books/v3/invoices/*', function () use (&$back) { $back = ($this->run)(($this->change)(9, 3)); });
+    $outcome = ($this->run)($event);
+
+    expect($back->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$outcome->kind, $outcome->receipt['skipped'] ?? null])->toBe([DeliveryOutcome::SUCCEEDED, InvoiceExporter::SKIPPED_STATUS])
+        ->and(($this->voids)())->toBe(0)
+        ->and(($this->remote)()['status'])->toBe('sent')
+        ->and(DB::table('azoho_documents')->value('voiding_until'))->toBeNull()
+        // A later cancellation is another void.
+        ->and(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('void');
+});
+
+it('tells of an order taken back while the void of its invoice is on the way', function () {
+    ($this->invoice)();
+    $event = ($this->cancel)();
+    $back = $first = null;
+    ($this->meanwhile)('before', 'POST', AZOHO_VOID, function () use (&$back, &$first) { $first = ($this->run)($back = ($this->change)(9, 3)); });
+    ($this->run)($event);
+
+    expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_ORDER_INVOICE_VOIDING'])
+        ->and(($this->voids)())->toBe(1)
+        ->and(($this->run)($back)->code)->toBe('AZOHO_POLICY_ORDER_REINSTATED');
+});
+
+it('lets an order taken back go on once a void without an answer can no longer arrive', function () {
+    ($this->invoice)();
+    $this->fake->inject(Fault::timeout(), 'POST', AZOHO_VOID);
+    ($this->run)(($this->cancel)());
+    $back = ($this->change)(9, 3);
+
+    expect(($this->run)($back)->code)->toBe('AZOHO_ORDER_INVOICE_VOIDING');
+    $this->fake->advance(660);
+    expect(($this->run)($back)->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->remote)()['status'])->toBe('sent');
+});
+
 it('goes on with an invoice opened again and sent in Zoho, whose aFina document stays cancelled', function () {
     ($this->invoice)('manual');
     ($this->run)(($this->cancel)());
@@ -675,5 +718,5 @@ it('has a text for every reason a cancellation waits', function (string $code) {
     $policy = (new ReflectionClass(Elcreator\aZoho\Exceptions\PolicyException::class))->getConstants();
     $codes = array_filter($policy, fn ($code, $name) => str_starts_with($name, 'CANCEL_') || $name === 'ORDER_REINSTATED', ARRAY_FILTER_USE_BOTH);
 
-    return [...array_values($codes), Elcreator\aZoho\Exceptions\DeferredException::REFUND_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\ConfigurationException::CANCEL_MODE];
+    return [...array_values($codes), Elcreator\aZoho\Exceptions\DeferredException::REFUND_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\DeferredException::ORDER_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\ConfigurationException::CANCEL_MODE];
 });

@@ -414,6 +414,35 @@ it('leaves a draft edited in Zoho to the accountant after the check saw the edit
     expect(($this->row)($id))->toMatchObject(['drift_flag' => 0, 'drift_note' => null]);
 });
 
+it('takes its flag back when a later edit brings the total near the order again', function () {
+    $id = ($this->export)();
+    $this->fake->advance(600);
+    ($this->edit)($id, ['total' => 150.0, 'balance' => 150.0]);
+    ($this->poll)();
+    expect(($this->row)($id)->drift_note)->toBe(InvoiceDocuments::EDITED);
+
+    $this->fake->advance(60);
+    ($this->edit)($id, ['total' => 123.03, 'balance' => 123.03]);
+    $this->fake->advance(60);
+    ($this->poll)();
+    expect(($this->row)($id))->toMatchObject(['drift_flag' => 0, 'drift_note' => null])
+        ->and((float) ($this->row)($id)->drift_amount)->toBe(0.03);
+});
+
+it('keeps the flag an export set for a smaller difference than the check flags', function () {
+    $id = ($this->export)('813', 'manual');
+    $this->fake->advance(600);
+    ($this->edit)($id, ['total' => 123.03, 'balance' => 123.03]);
+    $this->shop->orders['813'] = azohoSimpleOrder(['reference' => 'SK-CHANGED']);
+    azohoInvoices($this->services, $this->shop)['exporter']->orderChanged($this->shop->orders['813'], $this->connection);
+    $this->fake->advance(60);
+    ($this->edit)($id, ['total' => 123.02, 'balance' => 123.02]);
+    $this->fake->advance(60);
+    ($this->poll)();
+
+    expect(($this->row)($id))->toMatchObject(['drift_flag' => 1, 'drift_note' => InvoiceDocuments::EDITED]);
+});
+
 it('does not rewrite a draft edited in Zoho by less than the check flags', function () {
     $id = ($this->export)('813', 'manual');
     $this->fake->advance(600);

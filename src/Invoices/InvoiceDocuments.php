@@ -215,10 +215,13 @@ final class InvoiceDocuments
         $drift = Decimal::sub($total, Decimal::of((string) ($before->local_total ?? $exported)));
         $values = ['total' => $total, 'exported_total' => Decimal::cmp($total, $exported) === 0 ? null : $exported, 'drift_amount' => $drift];
 
-        // In between, only the export knows the tolerance of this order.
+        $flags = static fn (string $amount): bool => Decimal::cmp(Decimal::abs($amount), $tolerance) > 0;
+
+        // In between, only the export knows the tolerance of this order: a flag it set stays, one for more than `$tolerance` is over.
         return $before->drift_note === self::ORDER_CHANGED ? $values : $values + match (true) {
             Decimal::cmp($drift, '0') === 0 => ['drift_flag' => false, 'drift_note' => null],
-            Decimal::cmp(Decimal::abs($drift), $tolerance) > 0 => ['drift_flag' => true, 'drift_note' => $values['exported_total'] === null ? null : self::EDITED],
+            $flags($drift) => ['drift_flag' => true, 'drift_note' => $values['exported_total'] === null ? null : self::EDITED],
+            $before->drift_note === self::EDITED && $flags(Decimal::of((string) $before->drift_amount)) => ['drift_flag' => false, 'drift_note' => null],
             default => [],
         };
     }

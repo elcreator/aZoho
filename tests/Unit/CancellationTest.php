@@ -105,6 +105,19 @@ it('reads the statuses as aFina stores them with its order events', function () 
         ->and((new OrderJournal())->statuses(azohoOrderEvent()))->toBe(['before' => null, 'after' => null]);
 });
 
+it('voids nothing once the order is deleted, also one whose cancellation was parked', function (string $type) {
+    ($this->invoice)();
+    $event = ($this->change)(3, 9, [], $type);
+    expect(($this->run)($event, ['cancel' => ['unpaid' => 'manual']])->kind)->toBe(DeliveryOutcome::PARKED);
+
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9, 'deleted' => true]);
+
+    expect(($this->run)($event)->receipt['skipped'])->toBeIn([InvoiceExporter::SKIPPED_STATUS, 'trigger'])
+        ->and(($this->run)($event)->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->voids)())->toBe(0)
+        ->and(($this->remote)()['status'])->toBe('sent');
+})->with(['OrderUpdated', 'OrderCreated']);
+
 it('leaves deleted and failed orders, imported ones and those without an invoice alone', function () {
     expect(($this->run)(($this->cancel)())->receipt)->toBe(['skipped' => 'no_invoice', 'order' => '813']);
 

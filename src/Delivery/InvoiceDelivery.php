@@ -60,7 +60,8 @@ final class InvoiceDelivery
         }
 
         return $this->run($connectionId, [[$event->source, $event->source_entity_id]], fn (OrderSnapshot $order, Connection $connection): array => match (true) {
-            $order->status === InvoiceCanceller::CANCELLED => $this->cancelled($order, $connection, $event),
+            // A deleted order voids nothing, also one that was cancelled first.
+            $order->status === InvoiceCanceller::CANCELLED && !$order->deleted => $this->cancelled($order, $connection, $event),
             !$created => $this->changed($order, $connection, $event),
             $this->trigger->for($order, $connection) !== InvoiceTrigger::ON_ORDER => ['skipped' => 'trigger', 'order' => $order->localId],
             default => $this->exporter->export($order, $connection, InvoiceTrigger::ON_ORDER, null, $event),

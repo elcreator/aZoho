@@ -227,7 +227,7 @@ it('closes the cancellation of a paid order once its credit note is settled, not
 it('waits while the credit note of a partly paid invoice is on the way', function (string $path, Fault $fault) {
     ($this->paid)(5000);
     $refund = fn () => ($this->refund)(azohoRefund(5000));
-    $event = ($this->cancel)();
+    $event = ($this->cancel)(['paymentStatus' => 6]);
     $this->fake->inject($fault, 'POST', $path);
     expect($refund()->kind)->toBe(DeliveryOutcome::RETRY);
     $outcome = ($this->run)($event);
@@ -373,8 +373,12 @@ it('ends by itself once a partly paid order was refunded after its cancellation'
     ($this->paid)(5000);
     $event = ($this->cancel)(['paymentStatus' => 2]);
     expect(($this->run)($event)->code)->toBe('AZOHO_POLICY_CANCEL_WITH_PAYMENTS')
-        ->and(($this->credits)())->toBe([])
-        ->and(($this->refund)(azohoRefund(5000))->receipt)->toMatchArray(['amount' => '123.00', 'applied' => '73.00', 'refunded' => '50.00'])
+        ->and(($this->refund)(azohoRefund(5000))->code)->toBe('AZOHO_POLICY_REFUND_UNPAID')
+        ->and(($this->credits)())->toBe([]);
+
+    // The shop knows of the refund a moment later.
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9, 'paymentStatus' => 6]);
+    expect(($this->refund)(azohoRefund(5000))->receipt)->toMatchArray(['amount' => '123.00', 'applied' => '73.00', 'refunded' => '50.00'])
         ->and($this->settled)->toBe(['813'])
         ->and(($this->run)($event)->receipt['cancelled'])->toBe('credit_note')
         ->and(($this->credits)())->toHaveCount(1)
@@ -424,7 +428,7 @@ it('credits only the unpaid rest of an invoice refunded before the cancellation,
 it('leaves the unpaid rest of a cancelled order to a person when it is not certain', function (Closure $change, array $order, array $package, bool $known, string $why) {
     azohoRefundedBefore($this);
     $change($this);
-    $event = ($this->change)(3, 9, $order, known: $known);
+    $event = ($this->change)(3, 9, $order + ['paymentStatus' => 6], known: $known);
     $outcome = ($this->run)($event, $package);
 
     expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'])
@@ -446,6 +450,15 @@ it('leaves the unpaid rest of a cancelled order to a person when it is not certa
     }, [], [], true, 'names no lines'],
 ]);
 
+it('credits the unpaid rest without a payment of the shop only when its status tells that all money was returned', function (int $status, bool $credited) {
+    azohoRefundedBefore($this);
+    $outcome = ($this->run)(($this->cancel)(['paymentStatus' => $status]));
+
+    expect([$outcome->code, $outcome->receipt['cancelled'] ?? null])->toBe($credited ? ['', 'credit_note'] : ['AZOHO_POLICY_CANCEL_WITH_PAYMENTS', null])
+        ->and(($this->credits)())->toHaveCount($credited ? 2 : 1);
+    $credited ?: expect($outcome->error)->toContain('The shop received money');
+})->with(array_map(static fn (int $status) => [$status, $status === 6], [...range(0, 13), 99]));
+
 it('credits the unpaid rest when the payments of the shop agree', function () {
     azohoRefundedBefore($this);
     azohoShopPayment(5000, 5000);
@@ -458,13 +471,13 @@ it('credits the unpaid rest as one line when refunds without lines are', functio
     azohoMapping(Elcreator\aZoho\Mappings\MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection), $this->connection->id());
     ($this->paid)(5000);
     expect(($this->delivery)($package)->refund($this->connection->id(), azohoRefund(5000))->receipt)->toMatchArray(['amount' => '50.00', 'refunded' => '50.00'])
-        ->and(($this->run)(($this->cancel)(), $package)->receipt['cancelled'])->toBe('credit_note')
+        ->and(($this->run)(($this->cancel)(['paymentStatus' => 6]), $package)->receipt['cancelled'])->toBe('credit_note')
         ->and(array_map(fn ($note) => [$note['total'], count($note['line_items'])], ($this->credits)()))->toEqual([[50.0, 1], [73.0, 1]]);
 });
 
 it('credits no rest of an order taken back meanwhile', function () {
     azohoRefundedBefore($this);
-    $event = ($this->cancel)();
+    $event = ($this->cancel)(['paymentStatus' => 6]);
     $reads = 0;
     $this->shop->onRead = function ($shop) use (&$reads): void {
         // The first read is the one of the delivery.

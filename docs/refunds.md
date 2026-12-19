@@ -54,6 +54,11 @@ itself makes the second credit note, dated on its day. It does so only when all 
 recorded, nothing was credited by hand or written off, and the shop knows of no other money for the order. Otherwise the
 cancellation waits for you. Ask your accountant whether this is how your corrections are booked.
 
+In both cases of a cancelled order the unpaid part is credited only when the shop holds no other money for it. aZoho sees that from
+the payments aFina has for the order. When aFina has none of its own, for example because one payment paid several orders,
+the shop must have the order as refunded: every other payment status, "partially paid" and "pending" too, waits for you. Once the
+shop has it as refunded, this goes on.
+
 ### Which lines
 
 | The refund | Lines of the credit note |
@@ -108,7 +113,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_REFUND_CURRENCY_MISMATCH` | the refund is in another currency than the invoice; aZoho does not convert it |
 | `AZOHO_POLICY_REFUND_RATE` | the refund is in a foreign currency and Zoho does not tell the rate of the invoice |
 | `AZOHO_POLICY_SPLIT_REFUND` | the refund covers several orders and does not say how much of it is for each |
-| `AZOHO_POLICY_REFUND_UNPAID` | Zoho shows less paid on the invoice than the shop returned, for example because `payments.export` is off; or the order is cancelled and the shop has money for it that Zoho does not show |
+| `AZOHO_POLICY_REFUND_UNPAID` | Zoho shows less paid on the invoice than the shop returned, for example because `payments.export` is off; or the order is cancelled and the shop has money for it that Zoho does not show, or does not tell that all of it was returned |
 | `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` | the credit notes would be larger than the invoice, for example because you made one by hand |
 | `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone; or the rest of a cancelled order's invoice is not certain: a part was written off, or another credit note is not settled yet |
 | `AZOHO_CREDITNOTE_MISMATCH`, `AZOHO_CREDITNOTE_DRAFT`, `AZOHO_CREDITNOTE_CHANGED` | Zoho has the credit note, but with other amounts, as a draft, or already used, voided or deleted |

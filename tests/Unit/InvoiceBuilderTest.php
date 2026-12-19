@@ -44,11 +44,12 @@ it('builds the invoice of an order with gross prices and shipping as a line', fu
         ->and($draft->payload['line_items'])->toHaveCount(2)
         ->and($draft->payload['line_items'][0])->toMatchArray(['name' => 'Water filter RO 500', 'quantity' => 1.0, 'rate' => 100.0, 'tax_id' => '9000000000111', 'item_order' => 1])
         ->and($this->fake->record('items', $draft->payload['line_items'][0]['item_id'])['sku'])->toBe('WF-RO-500')
-        ->and($draft->payload['line_items'][1])->toBe(['name' => 'DPD courier', 'quantity' => 1.0, 'rate' => 23.0, 'tax_id' => '9000000000111', 'item_order' => 2])
+        ->and($draft->payload['line_items'][1])->toBe(['item_id' => AZOHO_SHIPPING_ITEM, 'name' => 'DPD courier', 'quantity' => 1.0, 'rate' => 23.0, 'tax_id' => '9000000000111', 'item_order' => 2])
         ->and($draft->orderTotal)->toBe('123.00');
 });
 
 it('names shipping and rounding in the order language and takes their service item', function () {
+    azohoUnmap(MappingDomains::ACCOUNT, 'shipping', $this->connection->id());
     azohoMapping(MappingDomains::ACCOUNT, 'shipping', '777', $this->connection->id());
     $package = ['shipping' => ['line_name' => ['sk' => 'Doprava', 'en' => 'Delivery']], 'rounding' => ['label' => ['en' => 'Rounding']]];
     $draft = ($this->build)(azohoSimpleOrder(['total' => ($this->eur)(12302)]), $package);
@@ -68,6 +69,35 @@ it('sends shipping as the document charge in that mode and none when nothing is 
         ->and($service['line_items'])->toHaveCount(1)
         ->and($service)->not->toHaveKey('shipping_charge');
 });
+
+it('stops an order with paid delivery that has no shipping item, before anything is created in Zoho', function () {
+    azohoUnmap(MappingDomains::ACCOUNT, 'shipping', $this->connection->id());
+    $e = azohoCatch(fn () => ($this->build)(azohoSimpleOrder()));
+
+    expect($e)->toBeInstanceOf(MappingException::class)
+        ->and($e->errorCode)->toBe(MappingException::SHIPPING)
+        ->and($this->fake->writes())->toBe([])
+        // The charge field of the document needs no item, unless the tax of shipping forces a line.
+        ->and(($this->build)(azohoSimpleOrder(), ['shipping' => ['mode' => 'shipping_charge']])->payload['shipping_charge'])->toBe(23.0);
+
+    azohoMapping(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_exemption_id' => '555', 'exemption_reason' => 'Exempt'], $this->connection->id());
+    expect(azohoCatch(fn () => ($this->build)(azohoSimpleOrder(), ['shipping' => ['mode' => 'shipping_charge']]))->errorCode)->toBe(MappingException::SHIPPING);
+});
+
+it('makes no line of free delivery and needs no shipping item for it', function (?ShippingMethod $method, ?bool $required, array $shipping) {
+    azohoUnmap(MappingDomains::ACCOUNT, 'shipping', $this->connection->id());
+    $order = fn (array $o) => azohoSimpleOrder($o + ['total' => ($this->eur)(10000)]);
+    $payload = ($this->build)($order(['shippingMethod' => $method, 'deliveryRequired' => $required, 'shipping' => $shipping]))->payload;
+    $plain = ($this->build)($order(['shippingMethod' => null, 'deliveryRequired' => false, 'shipping' => []]))->payload;
+
+    // Nothing but the goods, taxed as without a delivery method.
+    expect($payload['line_items'])->toHaveCount(1)->toBe($plain['line_items'])
+        ->and($payload)->not->toHaveKeys(['shipping_charge', 'shipping_charge_tax_id', 'adjustment']);
+})->with([
+    'electronic' => [new ShippingMethod('electronic', 'Electronically'), false, ['cost' => '0']],
+    'electronic, an order of an older aFina' => [null, false, ['cost' => '0']],
+    'free pickup' => [new ShippingMethod('pickup', 'Pickup'), true, ['cost' => '0.00']],
+]);
 
 it('refuses an order that does not add up before anything is created in Zoho', function () {
     $e = azohoCatch(fn () => ($this->build)(azohoSimpleOrder(['total' => ($this->eur)(11000)])));

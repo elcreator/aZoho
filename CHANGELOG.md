@@ -47,6 +47,11 @@ refunds need the new column `azoho_documents.refund_total`.
 
 ### Added
 
+- **The Zoho item for shipping is asked for only when needed.** The readiness check reads the active delivery methods of
+  sCommerce: a shop that delivers only electronically, or always for free, can switch the export on without it. When aZoho
+  cannot tell, it warns and does not block. It now also asks for the item in `shipping_charge` mode when the tax of shipping
+  needs a line. An order with paid delivery and no item mapped (`azoho.account` `shipping`) waits with `AZOHO_SHIPPING_UNMAPPED`
+  instead of getting a line without an item; other orders go on. See [The shipping item](docs/manager.md#the-shipping-item).
 - **Accept the difference** on the Orders list: a manager with `azoho_manage` says with a reason that an invoice may differ from its
   order. It holds for exactly that content of both and ends when either changes, also at the same total; payments, sending and delivery
   changes do not end it. aZoho still does not send or rewrite such a draft, and cancellations and refunds go as before. The

@@ -270,6 +270,12 @@ final class InvoiceBuilder
                 static fn ($value) => $value !== null)];
         }
 
+        $item = $this->mappings->exact(MappingDomains::ACCOUNT, 'shipping', $connection->id(), $connection->environment());
+
+        if (!is_scalar($item) || trim((string) $item) === '') {
+            throw new MappingException(MappingException::SHIPPING, 'No Zoho item is mapped for the shipping line (azoho.account shipping).', ['order' => $order->localId]);
+        }
+
         $name = $this->text($connection, 'shipping.line_name', $order->lang) ?? $order->shippingMethod?->name ?? Lang::get('invoice_line_shipping');
 
         return ['amount' => $amount, 'line' => $this->extraLine('shipping', $name, $amount, $taxes->shipping, $connection)];

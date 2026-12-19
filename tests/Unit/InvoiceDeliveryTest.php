@@ -69,6 +69,21 @@ it('invoices on the configured trigger only', function () {
         ->and(($this->order)($created, $this->onOrder)->receipt['trigger'])->toBe('on_order');
 });
 
+it('stops only the order with paid delivery while no shipping item is mapped', function () {
+    azohoUnmap(MappingDomains::ACCOUNT, 'shipping', $this->connection->id());
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814', 'deliveryRequired' => false,
+        'shipping' => ['cost' => '0'], 'total' => new Money(10000, 'EUR')]);
+    $paid = fn () => ($this->order)(azohoOrderEvent('OrderCreated'), $this->onOrder);
+    $stopped = $paid();
+    $free = ($this->order)(azohoOrderEvent('OrderCreated', '814'), $this->onOrder);
+    azohoMapping(MappingDomains::ACCOUNT, 'shipping', AZOHO_SHIPPING_ITEM, $this->connection->id());
+
+    expect([$stopped->kind, $stopped->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_SHIPPING_UNMAPPED'])
+        ->and($free->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($paid()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->records('invoices'))->toHaveCount(2);
+});
+
 it('takes the trigger of the payment method before the default one', function () {
     azohoMapping(MappingDomains::TRIGGER, 'cod', 'manual', $this->connection->id());
     azohoMapping(MappingDomains::TRIGGER, 'default', 'on_order', $this->connection->id());

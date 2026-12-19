@@ -33,6 +33,9 @@ function azohoMigrations(string $package = 'aZoho'): array
     return $files;
 }
 
+/** The Zoho item of paid delivery in a connected organization of the fake. */
+const AZOHO_SHIPPING_ITEM = '4600000000001';
+
 /** A fresh container with in-memory SQLite; `$migrate` runs the kernel's and aZoho's real migrations. */
 function azohoBoot(bool $migrate = true): Container
 {
@@ -285,7 +288,7 @@ function azohoReadiness(\Elcreator\aZoho\Connections\ZohoConnections $connection
     $package = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
 
     return new \Elcreator\aZoho\Readiness\ReadinessChecker($connections, $mappings, $taxes ?? new \Elcreator\aZoho\Tax\MappedTaxResolver($connections, $mappings, $package),
-        new \Elcreator\aZoho\Payments\PaymentMethodCodes(Container::getInstance()), $package, $clock);
+        new \Elcreator\aZoho\Payments\PaymentMethodCodes(Container::getInstance()), new \Elcreator\aZoho\Readiness\DeliveryCharges(), $package, $clock);
 }
 
 /** A pending connection holding the fake's OAuth client, without organization. */
@@ -391,6 +394,9 @@ function azohoConnected(array $services, FakeZohoBooks $fake, string $key = 'sho
     $id = $services['oauth']->selfClient(azohoPendingConnection($key)->id(), 'eu', $fake->issueSelfClientCode(\Elcreator\aZoho\OAuth\Scopes::required()))->id();
     $services['organizations']->select($id, $organizationId);
     $connection = $services['connections']->updateSettings($services['connections']->get($id), static fn (array $s) => ['export_enabled' => true] + $s);
+    // The item azohoInvoiceMappings() maps for shipping.
+    $fake->state()->organizations[$organizationId]['items'][AZOHO_SHIPPING_ITEM] = ['item_id' => AZOHO_SHIPPING_ITEM, 'name' => 'Delivery', 'sku' => '', 'rate' => 0.0,
+        'product_type' => 'service', 'item_type' => 'sales', 'tax_id' => '', 'tax_name' => '', 'tax_percentage' => 0.0, 'status' => 'active'];
     $fake->clearJournal();
 
     return $connection;
@@ -435,13 +441,44 @@ function azohoInvoiceMappings(Connection $connection): void
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000111'], $connection->id());
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::PAYMENT_MODE, '*', 'others', $connection->id());
     azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::DEPOSIT_ACCOUNT, '*', '9000000000901', $connection->id());
+    azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::ACCOUNT, 'shipping', AZOHO_SHIPPING_ITEM, $connection->id());
 }
 
 /** Everything the readiness check asks of the mappings of a freshly connected connection. */
 function azohoReadyMappings(Connection $connection): void
 {
     azohoInvoiceMappings($connection);
-    azohoMapping(\Elcreator\aZoho\Mappings\MappingDomains::ACCOUNT, 'shipping', '4600000000001', $connection->id());
+}
+
+/** Removes a mapping a helper made. */
+function azohoUnmap(string $domain, string $key, string $connectionId): void
+{
+    \Illuminate\Support\Facades\DB::table('afina_mappings')->where(['domain' => $domain, 'source_key' => $key, 'connection_id' => $connectionId])->delete();
+}
+
+/**
+ * sCommerce's table of delivery methods with these rows, active unless they say otherwise.
+ *
+ * @param list<array<string, mixed>> $rows `class` is the short name of an sCommerce class, or a full one
+ */
+function azohoDeliveryMethods(array $rows): void
+{
+    $schema = Container::getInstance()->make('db.schema');
+    $schema->dropIfExists('s_delivery_methods');
+    $schema->create('s_delivery_methods', function (\Illuminate\Database\Schema\Blueprint $table) {
+        $table->id();
+        $table->string('class');
+        $table->boolean('active')->default(false);
+        $table->decimal('cost', 9, 2)->default(0);
+        $table->decimal('minimum', 9, 2)->nullable();
+        $table->text('formula')->nullable();
+        $table->text('settings')->default('[]');
+    });
+
+    foreach ($rows as $row) {
+        $class = $row['class'] ?? 'CourierDelivery';
+        \Illuminate\Support\Facades\DB::table('s_delivery_methods')->insert(['class' => str_contains($class, '\\') ? $class : 'Seiger\\sCommerce\\Delivery\\' . $class] + $row + ['active' => true]);
+    }
 }
 
 /** An order of one 100.00 line with 23.00 shipping, gross, that adds up. */

@@ -58,8 +58,27 @@ final class OrderTaxes
      */
     public function adjustment(OrderTaxResult $taxes, string $amount, Connection $connection): TaxDecision
     {
-        $context = new TaxContext(...array_replace(get_object_vars($taxes->documentContext), ['lineKind' => LineKind::ADJUSTMENT, 'amount' => $amount, 'lineTaxData' => null]));
+        return $this->extra(LineKind::ADJUSTMENT, $taxes->documentContext, $amount, $connection);
+    }
 
-        return $this->validator->check($this->resolver->resolveLine($context), $connection, ['line' => 'adjustment']);
+    /**
+     * The tax of the only line of a partial credit note (§17.2), asked with the facts of the refunded order.
+     *
+     * @param \DateTimeImmutable $taxPoint the date of the invoice it corrects
+     * @param string $amount what is refunded, tax included
+     * @throws AZohoException TaxMappingException, MappingException, ConfigurationException
+     */
+    public function refund(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $taxPoint, string $amount): TaxDecision
+    {
+        $context = $this->contexts->forOrder($order, $connection, DocumentType::CREDIT_NOTE, $taxPoint)['document'];
+
+        return $this->extra(LineKind::REFUND, $context, $amount, $connection);
+    }
+
+    private function extra(LineKind $kind, TaxContext $document, string $amount, Connection $connection): TaxDecision
+    {
+        $context = new TaxContext(...array_replace(get_object_vars($document), ['lineKind' => $kind, 'amount' => $amount, 'lineTaxData' => null]));
+
+        return $this->validator->check($this->resolver->resolveLine($context), $connection, ['line' => $kind->value]);
     }
 }

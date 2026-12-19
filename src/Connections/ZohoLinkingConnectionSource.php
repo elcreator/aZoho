@@ -25,6 +25,7 @@ final class ZohoLinkingConnectionSource extends ZohoOrganizationConnectionSource
     {
         return self::links([
             'link_invoice' => $document->kind === LegalDocument::INVOICE ? ZohoLinks::invoice($connection, $document->externalId) : null,
+            'link_credit_note' => $document->kind === LegalDocument::CREDIT_NOTE ? ZohoLinks::creditNote($connection, $document->externalId) : null,
             'link_contact' => ZohoLinks::contact($connection, $document->identifiers[InvoiceDocuments::CONTACT_IDENTIFIER] ?? ''),
         ]);
     }

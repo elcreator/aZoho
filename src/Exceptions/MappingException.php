@@ -16,6 +16,9 @@ class MappingException extends AZohoException
     public const COUNTRY = 'azoho.country.unmapped';
     public const ITEM = 'azoho.item.unmapped';
 
+    /** `refund.partial_mode=single_line` without the `refund_line` row of `azoho.account`. */
+    public const REFUND_LINE = 'azoho.refund_line.unmapped';
+
     /** Zoho holds more than one active item with the SKU. */
     public const ITEM_AMBIGUOUS = 'azoho.item.ambiguous';
 

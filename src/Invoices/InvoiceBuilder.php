@@ -7,6 +7,7 @@ namespace Elcreator\aZoho\Invoices;
 use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\Money;
 use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
@@ -198,7 +199,7 @@ final class InvoiceBuilder
 
         foreach ($order->lines as $line) {
             $sourceInclusive = $line->pricesIncludeTax ?? $order->totals?->pricesIncludeTax;
-            $price = ($inclusive ? $line->unitPriceGross : $line->unitPriceNet) ?? ($sourceInclusive === !$inclusive ? null : $line->unitPrice);
+            $price = self::unitPrice($order, $line, $inclusive);
             $discount = $line->discountAmount?->toDecimalString() ?? '0';
 
             if ($price === null || (Decimal::cmp($discount, '0') > 0 && $sourceInclusive === !$inclusive)) {
@@ -208,7 +209,7 @@ final class InvoiceBuilder
             $rate = Decimal::round($price->toDecimalString(), $precision);
             $sum = Decimal::add($sum, Decimal::round(Decimal::sub(Decimal::mul($rate, $line->quantity), $discount), $precision));
             $lines[] = array_filter([
-                'name' => self::name($line->name !== '' ? $line->name : (ItemResolver::sku($line) ?? $line->lineKey)),
+                'name' => self::lineName($line),
                 'description' => $template === '' ? null : self::describe($template, $line),
                 'quantity' => (float) $line->quantity,
                 'rate' => (float) $rate,
@@ -217,6 +218,20 @@ final class InvoiceBuilder
         }
 
         return [$lines, $sum];
+    }
+
+    /** The unit price an order line has on an invoice with such prices; null when the shop stored only the other one. */
+    public static function unitPrice(OrderSnapshot $order, OrderLine $line, bool $inclusive): ?Money
+    {
+        $sourceInclusive = $line->pricesIncludeTax ?? $order->totals?->pricesIncludeTax;
+
+        return ($inclusive ? $line->unitPriceGross : $line->unitPriceNet) ?? ($sourceInclusive === !$inclusive ? null : $line->unitPrice);
+    }
+
+    /** The name an order line has on the invoice. */
+    public static function lineName(OrderLine $line): string
+    {
+        return self::name($line->name !== '' ? $line->name : (ItemResolver::sku($line) ?? $line->lineKey));
     }
 
     /** @return array{amount?: string, line?: array<string, mixed>, document?: array<string, mixed>} */

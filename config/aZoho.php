@@ -161,7 +161,9 @@ return [
     ],
 
     'refund' => [
-        // manual | proportional | single_line
+        // Turns refunds into credit notes. Off: how Zoho answers on credit notes is not checked against a real organization yet.
+        'export' => false,
+        // manual | single_line: a refund of a part of an invoice that names no order lines.
         'partial_mode' => 'manual',
     ],
 

@@ -1,6 +1,6 @@
 # Payments
 
-Back to the [README](../README.md). See also [Invoices](invoices.md), [Mappings](mappings.md) and
+Back to the [README](../README.md). See also [Invoices](invoices.md), [Refunds](refunds.md), [Mappings](mappings.md) and
 [Configuration](configuration.md#payments).
 
 Every payment aFina records as captured becomes one customer payment in Zoho Books, applied to the invoice of its

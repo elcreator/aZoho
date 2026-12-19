@@ -30,6 +30,10 @@ final class ValidationException extends AZohoException
 
     /** The captured money is in another currency than the invoice; aZoho never converts it (§16.2). */
     public const PAYMENT_CURRENCY = 'azoho.payment.currency_mismatch';
+
+    /** The refunded money is in another currency than the invoice. */
+    public const REFUND_CURRENCY = 'azoho.refund.currency_mismatch';
+
     /** A listener of `aZoho.InvoicePayload` failed or changed a field it must not. */
     public const PAYLOAD_HOOK = 'azoho.invoice.payload_hook';
 

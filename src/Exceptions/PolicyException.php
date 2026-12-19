@@ -25,6 +25,51 @@ final class PolicyException extends AZohoException
     /** A payment in a foreign currency goes at the rate of its invoice, and Zoho did not tell that rate. */
     public const PAYMENT_RATE = 'azoho.policy.payment_rate';
 
+    /** The invoice of a refunded order is still a draft: nothing was invoiced that a credit note could correct. */
+    public const REFUND_ON_DRAFT = 'azoho.policy.refund_on_draft';
+
+    /** The invoice of a refunded order is void in Zoho. */
+    public const REFUND_ON_VOID = 'azoho.policy.refund_on_void';
+
+    /** The invoice of a refunded order was deleted in Zoho. */
+    public const REFUND_INVOICE_DELETED = 'azoho.policy.refund_invoice_deleted';
+
+    /** A refund in a foreign currency goes at the rate of its invoice, and Zoho did not tell that rate. */
+    public const REFUND_RATE = 'azoho.policy.refund_rate';
+
+    /** One refund covers several orders and does not say how much of it is for each. */
+    public const SPLIT_REFUND = 'azoho.policy.split_refund';
+
+    /** The credit notes of an invoice together would be larger than the invoice. */
+    public const CREDIT_EXCEEDS_INVOICE = 'azoho.policy.credit_exceeds_invoice';
+
+    /** What Zoho shows as credited on the invoice does not fit the credit notes aZoho applied, so what is left cannot be told. */
+    public const CREDITS_UNCLEAR = 'azoho.policy.credits_unclear';
+
+    /** A part of the invoice is refunded without naming lines, and `refund.partial_mode` leaves that to the accountant (§17.2). */
+    public const PARTIAL_REFUND = 'azoho.creditnote.partial_needs_decision';
+
+    /** The lines a refund names are not told apart in the Zoho invoice, or do not add up to the refund. */
+    public const CREDIT_LINES = 'azoho.creditnote.lines_mismatch';
+
+    /** The invoice has net prices: the net amount of a partial refund would have to be computed. */
+    public const CREDIT_NET_PRICES = 'azoho.creditnote.net_prices';
+
+    /** The invoice holds an amount outside its lines, which a credit note is not known to take. */
+    public const CREDIT_NOT_COPYABLE = 'azoho.creditnote.not_copyable';
+
+    /** Zoho made the credit note with another total, currency or customer than the refund needs; it is not settled. */
+    public const CREDIT_MISMATCH = 'azoho.creditnote.mismatch';
+
+    /** Zoho keeps the credit note as a draft. */
+    public const CREDIT_DRAFT = 'azoho.creditnote.draft';
+
+    /** The credit note was voided, deleted or used in Zoho by someone else before it was settled. */
+    public const CREDIT_CHANGED = 'azoho.creditnote.changed';
+
+    /** Zoho has the credit note and refused to apply or refund it. */
+    public const CREDIT_REFUSED = 'azoho.creditnote.settlement_refused';
+
     /** @param array<string, mixed> $context */
     public function __construct(string $errorCode, string $message, array $context = [])
     {

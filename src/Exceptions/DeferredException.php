@@ -10,6 +10,9 @@ final class DeferredException extends AZohoException
     /** A payment came before the invoice of its order (§16.5). */
     public const INVOICE_MISSING = 'azoho.payment.invoice_missing';
 
+    /** A refund came before the invoice of its order. */
+    public const REFUND_INVOICE_MISSING = 'azoho.refund.invoice_missing';
+
     /**
      * @param array<string, mixed> $context
      * @param array{source: string, entity_type: string, entity_id: string}|null $subject what it waits for; the context is masked, so not to be read from there

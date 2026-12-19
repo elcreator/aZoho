@@ -450,16 +450,22 @@ function azohoSimpleOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapsho
     return azohoOrder($o + ['lines' => [azohoLine()], 'total' => new \Elcreator\aFina\Events\Money(12300, 'EUR'), 'shipping' => ['cost' => '23.00']]);
 }
 
+/** The tax step with the default resolver; `$package` is the whole config. */
+function azohoOrderTaxes(array $services, \Elcreator\aZoho\Mappings\Mappings $mappings, array $package): \Elcreator\aZoho\Tax\OrderTaxes
+{
+    return new \Elcreator\aZoho\Tax\OrderTaxes(
+        new \Elcreator\aZoho\Tax\MappedTaxResolver($services['connections'], $mappings, $package),
+        new \Elcreator\aZoho\Tax\TaxContextFactory($mappings, $package),
+        new \Elcreator\aZoho\Tax\TaxDecisionValidator($package, $services['clients']->clock()),
+    );
+}
+
 /** The invoice builder on the suite's database, wired as the provider wires it. */
 function azohoInvoiceBuilder(array $services, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null): \Elcreator\aZoho\Invoices\InvoiceBuilder
 {
     $resolvers = azohoResolvers($services, $package);
     $package = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    $taxes = new \Elcreator\aZoho\Tax\OrderTaxes(
-        new \Elcreator\aZoho\Tax\MappedTaxResolver($services['connections'], $resolvers['mappings'], $package),
-        new \Elcreator\aZoho\Tax\TaxContextFactory($resolvers['mappings'], $package),
-        new \Elcreator\aZoho\Tax\TaxDecisionValidator($package, $services['clients']->clock()),
-    );
+    $taxes = azohoOrderTaxes($services, $resolvers['mappings'], $package);
 
     return new \Elcreator\aZoho\Invoices\InvoiceBuilder($taxes, $resolvers['contacts'], $resolvers['items'], $resolvers['mappings'], $package, static fn () => $events);
 }
@@ -528,6 +534,23 @@ function azohoCapture(array $orderIds = ['813'], array $payload = []): \Elcreato
     ]);
 }
 
+/** A refund of money captured by {@see azohoCapture()}, as the minimised view the consumer gets. */
+function azohoRefund(int $minor = 12300, array $payload = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return azohoEvent('PaymentRefunded', 'afina', 'payment', 'a3f0c1d2-0000-4000-8000-000000000001', $payload + [
+        'environment' => 'live',
+        'method_code' => 'stripe',
+        'refunded_at' => '2026-12-11T23:30:00.000Z',
+        'fact_id' => 'f0c1d2e3-0000-4000-8000-000000000002',
+        'provider' => 'stripe',
+        'provider_ref' => 're_demo_1',
+        'amount_minor' => $minor,
+        'currency' => 'EUR',
+        'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => $minor]],
+        'lines' => [],
+    ]);
+}
+
 function azohoEvent(string $type, string $source, string $entity, string $id, array $payload): \Elcreator\aFina\Events\IntegrationEvent
 {
     return new \Elcreator\aFina\Events\IntegrationEvent(\Elcreator\aFina\Events\IntegrationEvent::newId(), $type, 1, $source, $entity, $id, null,
@@ -547,9 +570,21 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
     ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($services, $shop, $package, $events);
 
-    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
-        new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $resolvers['mappings'], $config);
+    $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
+    $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], $references, $operations, $resolvers['mappings'], $config);
+    $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
+    $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
+        new \Elcreator\aZoho\Refunds\CreditNoteBuilder(azohoOrderTaxes($services, $resolvers['mappings'], $config), $resolvers['mappings'], $config),
+        new \Elcreator\aZoho\Refunds\CreditNoteDocuments(new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']),
+        $services['clients'], $references, $operations, $config);
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
-        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments);
+        new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds);
+}
+
+/** An item in the fake's books for the line of partial credit notes. */
+function azohoRefundItem(array $services, Connection $connection): string
+{
+    return (string) $services['clients']->forConnection($connection)->post('/items', ['name' => 'Refund', 'rate' => 0])->json('item.item_id');
 }

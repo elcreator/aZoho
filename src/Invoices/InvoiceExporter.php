@@ -599,7 +599,7 @@ final class InvoiceExporter
     }
 
     /** @return array<string, mixed>|null Zoho's own answer; null when it no longer has the invoice */
-    private function raw(Connection $connection, string $invoiceId): ?array
+    public function raw(Connection $connection, string $invoiceId): ?array
     {
         try {
             return (array) $this->clients->forConnection($connection)->get('/invoices/' . rawurlencode($invoiceId))->json('invoice', []);

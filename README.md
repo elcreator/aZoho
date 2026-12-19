@@ -5,7 +5,7 @@ aZoho helps Evolution CMS shop owners keep their Zoho Books accounting in step w
 > **Status: early development.** Connecting a Zoho Books organization works (OAuth, organization choice,
 > metadata snapshot), and so do routing, contacts, items, mappings and the export of invoices and payments. Invoices in
 > euro and their full payments are checked against a real EU organization, the rest only against a fake of Zoho Books.
-> Refunds and reading statuses back follow.
+> Credit notes for refunds are built but off by default until they are checked there too. Reading statuses back follows.
 > Nothing here is ready for production use yet.
 
 ## What it does
@@ -21,6 +21,7 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 - **Taxes**: mapped rows or your own resolver; aZoho never decides a tax. See [Taxes](docs/taxes.md).
 - **Invoices**: one invoice per order, on payment, on order or by hand; never a second one after a lost answer; links to it, its contact and the organization in aFina. See [Invoices](docs/invoices.md).
 - **Payments**: a captured payment is recorded on the invoice of its order with your payment mode and account, so the invoice closes by itself. See [Payments](docs/payments.md).
+- **Refunds** (off by default): a refund becomes a credit note of the invoice, applied and refunded in Zoho once. See [Refunds and credit notes](docs/refunds.md).
 - **Mappings**: currencies, countries, items, accounts, routes and tax rows, with JSON import and export. See [Mappings](docs/mappings.md).
 - **API limits**: a shared request budget below Zoho's limits; waits cost no delivery attempts. See [Zoho API limits](docs/rate-limits.md).
 - **Testing**: `FakeZohoBooks`, an in-process and HTTP fake of Zoho Books. See [Development and testing](docs/development.md).

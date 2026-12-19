@@ -152,9 +152,19 @@ Details: [Invoices](invoices.md).
 
 Details: [Payments](payments.md).
 
+### Refunds
+
+| Key | Type, default | Per connection | Meaning |
+| --- | --- | --- | --- |
+| `refund.export` | bool, `false` | yes | Turns refunds into credit notes. Off by default, because credit notes were not checked against a real Zoho organization yet. |
+| `refund.partial_mode` | string, `manual` | yes | A refund of a part of an invoice that names no order lines: `manual` leaves it to you, `single_line` makes one line from the `refund_line` mapping. `proportional` is not built and is refused. |
+
+Refunds also follow `payments.allow_default_account`, `payments.default_account_id`, `payments.defer_max_days` and
+`fx.payment_rate_source`. Details: [Refunds and credit notes](refunds.md).
+
 ### Not read yet
 
-These options belong to features that are not built: shipment triggers, retainers, fees, refunds, polling and webhooks. They have
+These options belong to features that are not built: shipment triggers, retainers, fees, cancellations, polling and webhooks. They have
 defaults in `config/aZoho.php` and no effect today.
 
 | Key | Default |
@@ -165,7 +175,6 @@ defaults in `config/aZoho.php` and no effect today.
 | `deposit.line_name` | `[]` |
 | `deposit.retainer_on_order` | `false` |
 | `fees.mode` | `none` |
-| `refund.partial_mode` | `manual` |
 | `cancel.draft` | `void` |
 | `cancel.unpaid` | `void` |
 | `cancel.fallback_credit_note` | `false` |

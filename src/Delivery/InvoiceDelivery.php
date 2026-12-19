@@ -68,6 +68,12 @@ final class InvoiceDelivery
         });
     }
 
+    /** A person asked for the order: its invoice is made, or brought up to date, with the same keys an event has. A new one stays a draft. */
+    public function push(string $connectionId, string $source, string $orderId): DeliveryOutcome
+    {
+        return $this->run($connectionId, [[$source, $orderId]], fn (OrderSnapshot $order, Connection $connection): array => $this->exporter->export($order, $connection, InvoiceTrigger::MANUAL));
+    }
+
     /**
      * Only the event that cancelled the order acts on the invoice. Any other change of a cancelled order is skipped, so
      * editing old orders voids nothing.

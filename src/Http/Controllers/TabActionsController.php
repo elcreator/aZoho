@@ -4,15 +4,20 @@
 
 namespace Elcreator\aZoho\Http\Controllers;
 
+use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\ConnectionStateException;
+use Elcreator\aZoho\Exceptions\ValidationException;
 use Elcreator\aZoho\Exceptions\ZohoAuthException;
 use Elcreator\aZoho\Http\ModulePage;
 use Elcreator\aZoho\Jobs\MetadataJob;
+use Elcreator\aZoho\Jobs\PushJob;
+use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\SiteUrls;
@@ -53,6 +58,24 @@ final class TabActionsController
         });
     }
 
+    /** Queues the export of one order on the connection that takes it; one that waits already is not doubled. */
+    public function pushOrder(Request $request, string $type, string $order, OrderSource $orders, ConnectionRouter $router): HttpResponse
+    {
+        return $this->act($request, null, function () use ($type, $order, $orders, $router) {
+            try {
+                $found = $orders->get($order);
+            } catch (NotFoundException) {
+                $found = null;
+            }
+
+            if ($found === null || ConnectionRouter::orderType($found) !== $type) {
+                throw new ValidationException(ValidationException::ORDER_NOT_FOUND, "There is no order {$order} of {$type}.");
+            }
+
+            return ['job' => (string) $this->jobs->enqueue(PushJob::request($found, $router->forOrder($found)))];
+        });
+    }
+
     /** Whether Zoho can be asked for the snapshot now: an organization in use and a connection aZoho may call. */
     public static function refreshable(Connection $connection): bool
     {
@@ -61,7 +84,7 @@ final class TabActionsController
     }
 
     /** @param callable(): array<string, mixed> $action */
-    private function act(Request $request, string $id, callable $action): HttpResponse
+    private function act(Request $request, ?string $id, callable $action): HttpResponse
     {
         try {
             $this->access->require(Permissions::MANAGE);
@@ -69,7 +92,7 @@ final class TabActionsController
         } catch (AZohoException $e) {
             $status = match ($e->errorCode) {
                 ConnectionStateException::FORBIDDEN => 403,
-                ConnectionStateException::NOT_FOUND => 404,
+                ConnectionStateException::NOT_FOUND, ValidationException::ORDER_NOT_FOUND => 404,
                 default => 409,
             };
 

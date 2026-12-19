@@ -94,6 +94,7 @@ return [
     'error_azoho_item_unmapped' => 'No Zoho item fits this order line. Create the item in Zoho or add an azoho.item mapping; the export runs again after that.',
     'error_azoho_item_ambiguous' => 'Zoho holds several items with this SKU. Make the SKU unique in Zoho or add an azoho.item mapping.',
     'error_azoho_contact_ambiguous' => 'Zoho holds several customers with this email. Merge them in Zoho, or choose how aZoho decides (contacts.on_ambiguous).',
+    'error_azoho_order_not_found' => 'The shop has no such order.',
     'error_azoho_contact_identity_missing' => 'The guest order has no email, so aZoho cannot tell which Zoho customer it belongs to. Add the email to the order.',
     'error_azoho_routing_no_connection' => 'No active Zoho connection takes this order. Check the azoho.route mappings and that the connection is active with export enabled; the export waits until then.',
     'error_azoho_operation_request_changed' => 'The same Zoho write was recorded earlier with other data. Check the operation in the aFina log and resolve it by hand.',

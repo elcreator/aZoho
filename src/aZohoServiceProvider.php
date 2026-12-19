@@ -41,6 +41,7 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Items\ItemResolver;
 use Elcreator\aZoho\Jobs\MetadataJob;
+use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Jobs\StatusJob;
 use Elcreator\aZoho\Manager\ZohoTab;
 use Elcreator\aZoho\Mappings\MappingExporter;
@@ -179,6 +180,7 @@ class aZohoServiceProvider extends ServiceProvider
     {
         $jobs->register(MetadataJob::TYPE, MetadataJob::class);
         $jobs->register(StatusJob::TYPE, StatusJob::class);
+        $jobs->register(PushJob::TYPE, PushJob::class);
     }
 
     /** Invoice export (§14): lazy services, and the consumers of the connections that export. */

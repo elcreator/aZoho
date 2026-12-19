@@ -11,6 +11,10 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Added
 
+- **A Zoho tab in aFina's manager module** (aFina with package tabs, permission `azoho_view`): for each connection a
+  readiness check that says what the invoice export still needs and links to where it is set, the organization as Zoho
+  described it, and **Refresh reference data**, which queues the new job `azoho.metadata`. Opening the tab never calls
+  Zoho. The aZoho module now opens this tab. See `docs/manager.md`. `readiness.currencies` is read now.
 - **Payment export.** A captured payment becomes one Zoho customer payment applied to the invoice of its order, so a paid
   order's invoice closes by itself; partial payments, several orders of one customer, excess as credit and foreign currencies
   at the invoice's rate are covered. A payment that comes before its invoice waits for it, and a lost answer is looked up in
@@ -82,6 +86,10 @@ keep working without a reconnect; press Test on their aFina card once, so it sho
 
 ### Changed
 
+- **The invoice export can be switched on only when the readiness check is passed**, on aFina's form,
+  in `afina:connection:update` and in the agent tools alike. An export that is on already stays on and keeps
+  exporting, and its other settings save as before; the tab warns about what is missing. Once switched off, it needs
+  the check like any other.
 - `azoho_documents` is rebuilt with text ids for the aFina connection and reference. No version wrote the table before.
 - The grant is stored under aFina's OAuth keys (`expires_at`, `oauth_issued_at`, `grant_client`, `oauth_scope`,
   `oauth_claims`) by every path: aFina's Connect, the self-client code, aZoho's callback and the token refresh. A

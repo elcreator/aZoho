@@ -631,7 +631,7 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
-        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $config));
+        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory());
 }
 
 /** An item in the fake's books for the line of partial credit notes. */

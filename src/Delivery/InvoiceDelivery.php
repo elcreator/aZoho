@@ -6,6 +6,7 @@ namespace Elcreator\aZoho\Delivery;
 
 use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Subject;
@@ -19,7 +20,6 @@ use Elcreator\aZoho\Invoices\InvoiceCanceller;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
-use Elcreator\aZoho\Orders\OrderJournal;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentRows;
@@ -41,7 +41,7 @@ final class InvoiceDelivery
         private readonly PaymentExporter $payments,
         private readonly RefundExporter $refunds,
         private readonly InvoiceCanceller $canceller,
-        private readonly OrderJournal $journal = new OrderJournal(),
+        private readonly OrderStatusHistoryInterface $history,
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
     ) {
     }
@@ -83,22 +83,22 @@ final class InvoiceDelivery
      */
     private function cancelled(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
     {
-        ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+        $change = $this->history->change($event);
         // Nothing else looks at a cancelled order again.
         $this->exporter->accepted($order, $connection);
 
-        return $before === InvoiceCanceller::CANCELLED || ($after !== null && $after !== InvoiceCanceller::CANCELLED)
+        return $change->entered([InvoiceCanceller::CANCELLED]) === false
             ? ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId]
-            : $this->canceller->cancel($order, $connection, $event, $before !== null && $after !== null);
+            : $this->canceller->cancel($order, $connection, $event, $change->entered([InvoiceCanceller::CANCELLED]) === true);
     }
 
     /** @return array<string, mixed> */
     private function changed(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
     {
         if (InvoiceExporter::exportable($order)) {
-            ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+            $change = $this->history->change($event);
 
-            if ($before === InvoiceCanceller::CANCELLED && $after !== InvoiceCanceller::CANCELLED) {
+            if ($change->before === InvoiceCanceller::CANCELLED && $change->after !== InvoiceCanceller::CANCELLED) {
                 $this->canceller->reinstated($order, $connection);
             }
         }

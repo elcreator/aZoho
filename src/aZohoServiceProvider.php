@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentRegistry;
@@ -295,6 +296,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(PaymentExporter::class),
             $app->make(RefundExporter::class),
             $app->make(InvoiceCanceller::class),
+            $app->make(OrderStatusHistoryInterface::class),
         ));
 
         if (!self::enabled($this->app)) {

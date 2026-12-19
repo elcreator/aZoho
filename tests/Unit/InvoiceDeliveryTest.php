@@ -220,6 +220,7 @@ it('wires the export in the service provider, and nothing while the package is o
     $this->app->singleton(EventPublisher::class, fn ($app) => new OutboxPublisher($app->make(SubscriptionRegistry::class), 'eu'));
     $this->app->singleton(DocumentRegistry::class, fn ($app) => new DocumentRegistry($app->make(EventPublisher::class)));
     $this->app->singleton(OperationRunner::class, fn () => new DatabaseOperationRunner());
+    $this->app->bind(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class, fn () => new \Elcreator\aFina\Commerce\JournalOrderStatusHistory());
     $this->app->instance(Factory::class, new Factory());
     $this->app->singleton(\Elcreator\aFina\Finance\ProviderRegistry::class);
     $this->app->singleton(\Elcreator\aFina\Review\ReviewSources::class);

@@ -13,6 +13,7 @@ use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\DeferredException;
+use Elcreator\aZoho\Exceptions\MappingException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Exceptions\ValidationException;
@@ -89,6 +90,11 @@ final class InvoiceCanceller
 
             $credited = $this->refunds->credited($connection, $reference->externalId, $invoice);
 
+            if ($credited !== true && $confirmed && $this->creditRest($order, $connection, $event, $reference, $row)) {
+                $invoice = $this->invoices->raw($connection, $reference->externalId) ?? [];
+                $credited = $this->refunds->credited($connection, $reference->externalId, $invoice);
+            }
+
             if ($credited === true) {
                 return $this->receipt($order, $connection, 'credit_note');
             }
@@ -109,6 +115,22 @@ final class InvoiceCanceller
         $this->documents->register($connection, $order, $reference, $this->documents->find($connection, $reference->externalId));
 
         return $this->receipt($order, $connection, InvoiceDocuments::VOID);
+    }
+
+    /**
+     * Refunds that returned all the money leave the unpaid part of the invoice open; only the cancellation can credit it.
+     *
+     * @return bool whether a credit note for the rest was settled
+     */
+    private function creditRest(OrderSnapshot $order, Connection $connection, IntegrationEvent $event, ExternalReference $reference, object $row): bool
+    {
+        try {
+            return $this->refunds->creditRest($connection, $event, $order, $reference->externalId);
+        } catch (PolicyException|ValidationException|MappingException|ConfigurationException $e) {
+            // One code for a cancellation that waits for its credit notes, with the reason in the details.
+            throw new PolicyException(PolicyException::CANCEL_WITH_PAYMENTS, "Zoho invoice {$row->zoho_number} of the cancelled order {$order->localId} is not credited to the end: {$e->getMessage()}",
+                ['order' => $order->localId, 'invoice_id' => $reference->externalId, 'reason' => $e->errorCode]);
+        }
     }
 
     /**

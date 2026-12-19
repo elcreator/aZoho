@@ -610,3 +610,12 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
     return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), azohoPackage($package), $services['logger']);
 }
+
+/** A payment of order 813 in aFina's ledger. */
+function azohoShopPayment(int $captured, int $refunded): void
+{
+    $id = \Elcreator\aFina\Events\IntegrationEvent::newId();
+    \Illuminate\Support\Facades\DB::table('afina_payments')->insert(['uuid' => $id, 'connection_id' => '', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce',
+        'order_local_type' => 'order', 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => $captured, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured',
+        'captured_minor' => $captured, 'refunded_minor' => $refunded, 'create_operation_key' => $id]);
+}

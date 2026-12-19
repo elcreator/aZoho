@@ -17,9 +17,15 @@ use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Manager\PackageTabs;
 use Elcreator\aFina\Manager\Ui;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\ProviderException;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
@@ -55,12 +61,16 @@ use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Payments\PaymentMethodCodes;
+use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Readiness\DeliveryCharges;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Refunds\CreditNoteBuilder;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
 use Elcreator\aZoho\Refunds\RefundExporter;
+use Elcreator\aZoho\Review\Reviews;
+use Elcreator\aZoho\Review\ZohoReviewSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
@@ -222,6 +232,8 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoClientFactory::class),
             self::package($app),
         ));
+        $this->app->singleton(PaymentRows::class, static fn ($app) => new PaymentRows($app->make(ZohoClientFactory::class)->clock()));
+        $this->app->singleton(Reviews::class, static fn ($app) => new Reviews($app->make(ZohoClientFactory::class)->clock()));
         $this->app->singleton(PaymentExporter::class, static fn ($app) => new PaymentExporter(
             $app->make(InvoiceExporter::class),
             $app->make(ZohoClientFactory::class),
@@ -229,6 +241,20 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoOperations::class),
             $app->make(Mappings::class),
             self::package($app),
+            $app->make(PaymentRows::class),
+        ));
+        $this->app->singleton(PaymentImporter::class, static fn ($app) => new PaymentImporter(
+            $app->make(PaymentRows::class),
+            $app->make(Reviews::class),
+            $app->make(InvoiceExporter::class),
+            $app->make(OrderSource::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(ZohoOperations::class),
+            static fn (): ?InternalPayments => self::finance($app),
+            static fn (OrderSnapshot $order): array => $app->make(PaymentQueries::class)->forOrder($order->localId, $order->environment, $order->source, limit: PaymentImporter::RECORDS),
+            self::package($app),
+            $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(RefundExporter::class, static fn ($app) => new RefundExporter(
             $app->make(InvoiceExporter::class),
@@ -258,6 +284,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(CheckpointRepository::class),
             self::package($app),
             $app->bound('log') ? $app->make('log') : null,
+            $app->make(PaymentImporter::class),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
@@ -274,6 +301,24 @@ class aZohoServiceProvider extends ServiceProvider
             return;
         }
 
+        $this->whenResolved(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(PaymentImporter::SOURCE) ?? $sources->add(new ZohoReviewSource(
+            static fn () => $app->make(Reviews::class),
+            static fn () => $app->make(PaymentRows::class),
+            static fn (string $id): bool => $app->make(StatusPoller::class)->wanted($connection = $app->make(ConnectionRepository::class)->get($id))
+                && $app->make(PaymentImporter::class)->mode($connection) !== PaymentImporter::OFF,
+            static function (string $id) use ($app): void {
+                $app->bound(TaskQueue::class) && $app->make(TaskQueue::class)->enqueue(StatusJob::request($app->make(ConnectionRepository::class)->get($id)));
+            },
+        )));
+        // Payments entered in Zoho are captured into Finance as this internal source.
+        $this->whenResolved(ProviderRegistry::class, static function (ProviderRegistry $providers, $app): void {
+            try {
+                $providers->registerInternalSource(PaymentImporter::SOURCE);
+            } catch (ProviderException $e) {
+                // A payment provider of another package has the id: payments entered in Zoho stay there.
+                $app->bound('log') && $app->make('log')->warning('aZoho: payments entered in Zoho cannot be recorded: ' . $e->getMessage());
+            }
+        });
         // Consumers and their policies go in when the registry is built; the minimiser reads the policies once, so the registry comes first.
         $this->app->beforeResolving(Minimiser::class, static fn (string $abstract, array $parameters, $app) => $app->make(SubscriptionRegistry::class));
         $this->whenResolved(SubscriptionRegistry::class, static function (SubscriptionRegistry $registry, $app): void {
@@ -387,6 +432,13 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         return $defaults;
+    }
+
+    /** aFina Finance when it is installed and takes payments of Zoho. */
+    private static function finance($app): ?InternalPayments
+    {
+        return $app->bound(InternalPayments::class) && $app->bound(ProviderRegistry::class) && $app->make(ProviderRegistry::class)->hasInternalSource(PaymentImporter::SOURCE)
+            ? $app->make(InternalPayments::class) : null;
     }
 
     private static function enabled($app): bool

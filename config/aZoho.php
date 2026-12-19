@@ -153,6 +153,13 @@ return [
         'on_overpayment' => 'record_excess',
         'defer_max_days' => 60,
         'finalize_draft_on_payment' => true,
+        // auto | review | off: payments entered in Zoho on exported invoices are recorded in aFina, so the order is paid in the shop.
+        'import' => 'auto',
+        // Payment mode of Zoho => payment method code of the shop. A payment of any other mode waits for a person.
+        'import_methods' => [
+            'banktransfer' => 'bank_transfer',
+            'bankremittance' => 'bank_transfer',
+        ],
     ],
 
     'fees' => [

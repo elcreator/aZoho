@@ -17,9 +17,9 @@ The check **only reads Zoho** and looks only at invoices aZoho exported. Others 
 | was deleted | stores `deleted_remote`, writes one warning to the log and names the invoice on the [Zoho tab](manager.md). The document in aFina stays as it is |
 | was edited to another total | stores the new total and flags the invoice as `edited_in_zoho` when the difference to the order is more than `rounding.tolerance_max`. A flag `order_changed` stays |
 
-It never creates an invoice again, not for a void or deleted one either. A **paid invoice never becomes a payment of the
-order**: to aFina and the shop the order stays as paid or unpaid as it was. Record money you received outside the shop
-in the shop.
+It never creates an invoice again, not for a void or deleted one either. The status `paid` alone never makes the order paid:
+a credit note or a write-off closes an invoice, too. What pays the order is a payment entered on the invoice in Zoho, see
+[Payments entered in Zoho](payments.md#payments-entered-in-zoho).
 
 An edit in Zoho still counts as one afterwards: a draft whose total you changed is not rewritten when the order changes,
 and an invoice with another total is not voided when the order is cancelled.
@@ -40,7 +40,10 @@ check waits or runs, no second one is queued.
    change, or an hour before the last check when that is later, so the long one is read once.
 2. It reads up to 5 open invoices by id that it has not seen for `reconcile.stale_days`. A list never names a deleted invoice,
    so this is how aZoho finds one. Paid, void and deleted invoices are not read again; a change of them is in the list.
-3. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
+3. It reads the [payments](payments.md#payments-entered-in-zoho) of up to 10 changed invoices: the invoice, the list of its payments and each
+   payment aZoho did not send. An invoice whose paid amount is exactly what aZoho sent needs no request. One with a payment that waits
+   for a person is read again once a day, one whose payments Zoho did not tell after 6 hours; the log names it.
+4. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
    changed since they were last compared, as the list does not show their lines. One whose total changed is not read: the list says enough.
    An invoice Zoho gives no time of change for is read once a day.
    The others wait for the next run, where those not tried for the longest time come first. Without accepted differences this costs nothing.
@@ -49,7 +52,9 @@ check waits or runs, no second one is queued.
 | --- | --- |
 | a run without changes | 1 |
 | a day of such runs, by default | 96 |
-| the most in one run, by default | 30, and 10 more with many accepted differences |
+| an invoice with payments aZoho did not send, each time it changes | 2, and 1 for each such payment |
+| an invoice closed or lowered by a credit or a write-off, each time it changes | 2 |
+| the most in one run, by default | 30, 10 more with many accepted differences, and 20 with 1 for each payment entered in Zoho |
 | the first list, once | 1 for each 200 invoices of the organization changed since aZoho last saw its oldest paid or void invoice |
 
 The first list counts every invoice of the organization, also those aZoho did not export. With 10,000 changed invoices it
@@ -64,7 +69,7 @@ again after 6 hours by itself, or at once with `azoho:poll {key}`. The Zoho tab 
 Each check leaves one finished row in aFina's table `afina_jobs`, which aFina does not clean up yet.
 
 With many open invoices, a deleted one is found later than after 7 days: 5 a run are 480 a day. A paid invoice deleted in Zoho together with
-its payment is not noticed. If an invoice is deleted in Zoho while a list of several pages is being read, the list can pass over another one;
+its payment is not noticed, so a recorded payment is not reported as removed then. If an invoice is deleted in Zoho while a list of several pages is being read, the list can pass over another one;
 an open one is then read by id, a paid or void one is seen at its next change.
 
 ## Switching it off
@@ -77,5 +82,4 @@ Without the check aZoho still updates an invoice whenever it exports, records a 
 
 ## Not covered yet
 
-The status of customer payments and credit notes in Zoho is not read back. A payment entered or removed in Zoho shows in
-the status and balance of its invoice.
+The status of credit notes in Zoho is not read back, and neither is a refund entered in Zoho: the shop does not learn of it.

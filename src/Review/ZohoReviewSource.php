@@ -1,0 +1,188 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Review;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Review\ResolvesWithAction;
+use Elcreator\aFina\Review\ReviewAction;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aZoho\Payments\PaymentImporter;
+use Elcreator\aZoho\Payments\PaymentRows;
+use Elcreator\aZoho\Support\Lang;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * aZoho's reviews in aFina's Reviews tab. Whether a payment entered in Zoho is recorded is decided with its own actions only, so that
+ * no general button records or drops money.
+ */
+final class ZohoReviewSource implements ResolvesWithAction
+{
+    /** The payment is other money than the shop has: it is recorded. */
+    public const REAL = 'real';
+
+    /** The shop has the money already, or it is not for this order: the payment is never recorded. */
+    public const DUPLICATE = 'duplicate';
+
+    /**
+     * @param \Closure(): Reviews $reviews
+     * @param \Closure(): PaymentRows $rows
+     * @param \Closure(string): bool $takesPayments whether the connection with this id takes payments over at all
+     * @param \Closure(string): void $check asks for a status check of the connection with this id
+     */
+    public function __construct(
+        private readonly \Closure $reviews,
+        private readonly \Closure $rows,
+        private readonly \Closure $takesPayments,
+        private readonly \Closure $check,
+    ) {
+    }
+
+    public function key(): string
+    {
+        return PaymentImporter::SOURCE;
+    }
+
+    public function label(): string
+    {
+        return Lang::PREFIX . 'reviews_label';
+    }
+
+    public function openCount(?\DateTimeInterface $since = null): int
+    {
+        return ($this->reviews)()->openCount($since);
+    }
+
+    public function open(int $page, array $filters = []): array
+    {
+        $code = (string) ($filters['code'] ?? '');
+
+        return array_map($this->item(...), ($this->reviews)()->open((max(1, $page) - 1) * self::PAGE_SIZE, self::PAGE_SIZE, $code === '' ? null : $code));
+    }
+
+    public function find(string $id): ?ReviewItem
+    {
+        $review = $this->review($id);
+
+        return $review === null ? null : $this->item($review);
+    }
+
+    public function resolve(string $id, string $actor, string $reason): void
+    {
+        $this->close($id, Reviews::RESOLVED, $actor, $reason);
+    }
+
+    public function dismiss(string $id, string $actor, string $reason): void
+    {
+        $this->close($id, Reviews::DISMISSED, $actor, $reason);
+    }
+
+    public function resolveWith(string $id, string $action, string $actor, string $reason): void
+    {
+        $review = $this->review($id) ?? throw self::notOpen();
+        $details = self::details($review);
+        $check = DB::connection()->transaction(function () use ($review, $details, $action, $actor, $reason): bool {
+            $rows = ($this->rows)();
+            // The order of the locks in the status check: first the invoice, then its payment.
+            $rows->lock($review->connection_id, (string) ($details['invoice_id'] ?? ''));
+            $row = $rows->held($review->connection_id, (string) ($details['payment_id'] ?? ''), (string) ($details['invoice_id'] ?? ''));
+
+            if ($review->code !== Reviews::PAYMENT_DECISION || $row === null || $this->review((string) $review->id) === null) {
+                throw self::notOpen();
+            }
+
+            // What the person was shown is what is accepted.
+            if (!in_array($action, array_map(static fn (ReviewAction $offered) => $offered->key, $this->actions($review)), true) || !self::shown($review, $row)) {
+                throw new ReviewException(Lang::get('review_action_refused'));
+            }
+
+            if ($action === self::REAL && !($this->takesPayments)((string) $review->connection_id)) {
+                throw new ReviewException(Lang::get('review_import_off'));
+            }
+
+            $rows->update($row, $action === self::REAL ? ['accepted' => $row->doubts] : ['status' => PaymentRows::DISMISSED]);
+            ($this->reviews)()->close((int) $review->id, $action === self::REAL ? Reviews::RESOLVED : Reviews::DISMISSED, $actor, $reason, $action);
+
+            if ($action === self::REAL) {
+                $rows->again((string) $review->connection_id, (string) $details['invoice_id']);
+            }
+
+            return $action === self::REAL;
+        });
+
+        // The check reads the payment in Zoho once more before it is recorded.
+        $check && ($this->check)((string) $review->connection_id);
+    }
+
+    private function close(string $id, string $status, string $actor, string $reason): void
+    {
+        $review = $this->review($id);
+
+        if ($review === null) {
+            throw self::notOpen();
+        }
+
+        if ($review->code === Reviews::PAYMENT_DECISION) {
+            throw new ReviewException(Lang::get('review_action_refused'));
+        }
+
+        if (!($this->reviews)()->close((int) $review->id, $status, $actor, $reason)) {
+            throw self::notOpen();
+        }
+    }
+
+    private function review(string $id): ?object
+    {
+        $review = preg_match('~^[1-9]\d{0,17}$~D', $id) === 1 ? ($this->reviews)()->find((int) $id) : null;
+
+        return $review?->status === Reviews::OPEN ? $review : null;
+    }
+
+    private function item(object $review): ReviewItem
+    {
+        $code = strtolower((string) $review->code);
+        $details = self::details($review);
+        $details['why'] = implode(' ', array_map(static fn (string $why): string => Lang::get('review_why_' . explode(':', $why, 2)[0]), (array) ($details['why'] ?? [])));
+        $actions = $this->actions($review);
+
+        return new ReviewItem((string) $review->id, (string) $review->code, (string) $review->subject_key, Carbon::parse((string) $review->created_at, 'UTC'),
+            Lang::get('review_' . $code), Lang::get('review_' . $code . '_remedy'),
+            ['connection_id' => (string) $review->connection_id] + array_filter($details, static fn ($value) => $value !== null && $value !== ''),
+            $actions, $actions === [] ? ReviewItem::CLOSABLE_ANY : ReviewItem::CLOSABLE_ACTIONS_ONLY);
+    }
+
+    /** @return list<ReviewAction> */
+    private function actions(object $review): array
+    {
+        if ($review->code !== Reviews::PAYMENT_DECISION) {
+            return [];
+        }
+
+        $duplicate = new ReviewAction(self::DUPLICATE, Lang::get('review_action_duplicate'), Lang::get('review_action_duplicate_confirm'));
+
+        return (self::details($review)['recordable'] ?? false) === true
+            ? [new ReviewAction(self::REAL, Lang::get('review_action_real'), Lang::get('review_action_real_confirm')), $duplicate] : [$duplicate];
+    }
+
+    private static function shown(object $review, object $row): bool
+    {
+        $doubts = (array) json_decode((string) $row->doubts, true);
+        $why = (array) (self::details($review)['why'] ?? []);
+
+        return array_values(array_map(static fn (string $doubt) => str_starts_with($doubt, PaymentImporter::BLOCK) ? substr($doubt, strlen(PaymentImporter::BLOCK)) : $doubt,
+            array_filter($doubts, static fn (string $doubt) => !str_starts_with($doubt, 'as:')))) === array_values($why);
+    }
+
+    /** @return array<string, mixed> */
+    private static function details(object $review): array
+    {
+        return (array) json_decode((string) $review->details, true);
+    }
+
+    private static function notOpen(): ReviewException
+    {
+        return new ReviewException(Lang::get('review_not_open'));
+    }
+}

@@ -17,6 +17,7 @@ use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Settings;
@@ -27,7 +28,7 @@ use Psr\Log\LoggerInterface;
 /**
  * Learns what became in Zoho of the invoices aZoho exported (§19.1): lists the invoices changed since the last check,
  * then reads a few open ones by id that no list named for long, which finds the deleted ones. It only reads Zoho,
- * ignores invoices aZoho does not know, and makes no document, payment or delivery. An invoice whose difference to its order was
+ * ignores invoices aZoho does not know, and makes no document or delivery; {@see PaymentImporter} records the payments entered in Zoho. An invoice whose difference to its order was
  * accepted is also read by id once it changed, as a list does not show the content.
  *
  * The cursor belongs to a window: `since` stays until the last page of the list, however many runs that takes, so
@@ -73,6 +74,7 @@ final class StatusPoller
         private readonly CheckpointRepository $checkpoints,
         private readonly array $package,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?PaymentImporter $payments = null,
     ) {
     }
 
@@ -89,12 +91,12 @@ final class StatusPoller
 
     /**
      * @param (\Closure(): bool)|null $goOn asked before each request; false ends the run, the next one continues
-     * @return array{pages: int, changed: int, reread: int, deleted: int, stopped: string|null} `stopped`: why the run ended early
+     * @return array{pages: int, changed: int, reread: int, deleted: int, payments: int, stopped: string|null} `stopped`: why the run ended early
      * @throws AZohoException when Zoho refuses or does not answer; every page handled before is kept
      */
     public function poll(Connection $connection, ?\Closure $goOn = null): array
     {
-        $result = ['pages' => 0, 'changed' => 0, 'reread' => 0, 'deleted' => 0, 'stopped' => null];
+        $result = ['pages' => 0, 'changed' => 0, 'reread' => 0, 'deleted' => 0, 'payments' => 0, 'stopped' => null];
 
         if (!$this->wanted($connection)) {
             return ['stopped' => 'not_wanted'] + $result;
@@ -109,7 +111,7 @@ final class StatusPoller
         $result = $this->changed($connection, $client, $stop, $result);
 
         // Only after a list Zoho answered: a wrong address would answer 404 for every invoice.
-        foreach ([$this->compare(...), $this->stale(...)] as $step) {
+        foreach ([$this->payments(...), $this->compare(...), $this->stale(...)] as $step) {
             $result = in_array($result['stopped'], [null, 'max_pages', 'filter_ignored'], true) ? $step($connection, $stop, $result) : $result;
         }
 
@@ -207,6 +209,16 @@ final class StatusPoller
                 return $result;
             }
         }
+    }
+
+    /**
+     * @param \Closure(): ?string $stop
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    private function payments(Connection $connection, \Closure $stop, array $result): array
+    {
+        return $this->payments?->run($connection, $stop, $result) ?? $result;
     }
 
     /**
@@ -354,7 +366,7 @@ final class StatusPoller
         return ['connection_id' => $connection->id(), 'invoice_id' => (string) $row->zoho_id, 'order' => (string) $row->local_id];
     }
 
-    private static function time(mixed $value): ?\DateTimeImmutable
+    public static function time(mixed $value): ?\DateTimeImmutable
     {
         if (!is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/', $value) !== 1) {
             return null;

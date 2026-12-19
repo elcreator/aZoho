@@ -621,7 +621,8 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
 
     $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
     $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
-    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], $references, $operations, $resolvers['mappings'], $config);
+    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], $references, $operations, $resolvers['mappings'], $config,
+        new \Elcreator\aZoho\Payments\PaymentRows($services['clients']->clock()));
     $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
     $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
         new \Elcreator\aZoho\Refunds\CreditNoteBuilder(azohoOrderTaxes($services, $resolvers['mappings'], $config), $resolvers['mappings'], $config),
@@ -639,13 +640,18 @@ function azohoRefundItem(array $services, Connection $connection): string
     return (string) $services['clients']->forConnection($connection)->post('/items', ['name' => 'Refund', 'rate' => 0])->json('item.item_id');
 }
 
-/** The status check of exported invoices, wired as the provider wires it. */
-function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Sync\StatusPoller
+/** The status check of exported invoices, wired as the provider wires it; it takes payments over only with `$finance`. */
+function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Elcreator\aFina\Finance\Internal\InternalPayments $finance = null): \Elcreator\aZoho\Sync\StatusPoller
 {
-    ['exporter' => $exporter, 'documents' => $documents] = azohoInvoices($services, $shop, $package);
+    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders] = azohoInvoices($services, $shop, $package);
+    $clock = $services['clients']->clock();
+    $importer = new \Elcreator\aZoho\Payments\PaymentImporter(new \Elcreator\aZoho\Payments\PaymentRows($clock), new \Elcreator\aZoho\Review\Reviews($clock), $exporter, $orders,
+        $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()),
+        static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: 500),
+        azohoPackage($package), $services['logger']);
 
     return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
-        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), azohoPackage($package), $services['logger']);
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), azohoPackage($package), $services['logger'], $importer);
 }
 
 /** The acceptance of differences, wired as the provider wires it. */

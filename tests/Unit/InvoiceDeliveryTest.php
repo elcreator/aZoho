@@ -221,9 +221,14 @@ it('wires the export in the service provider, and nothing while the package is o
     $this->app->singleton(DocumentRegistry::class, fn ($app) => new DocumentRegistry($app->make(EventPublisher::class)));
     $this->app->singleton(OperationRunner::class, fn () => new DatabaseOperationRunner());
     $this->app->instance(Factory::class, new Factory());
+    $this->app->singleton(\Elcreator\aFina\Finance\ProviderRegistry::class);
+    $this->app->singleton(\Elcreator\aFina\Review\ReviewSources::class);
     (new aZohoServiceProvider($this->app))->register();
 
     expect($this->app->make(SubscriptionRegistry::class)->handledConsumers())->toHaveCount($enabled ? 2 : 0)
+        ->and($this->app->make(\Elcreator\aFina\Finance\ProviderRegistry::class)->hasInternalSource('zoho'))->toBe($enabled)
+        ->and($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('zoho') !== null)->toBe($enabled)
+        ->and($this->app->make(\Elcreator\aZoho\Sync\StatusPoller::class))->toBeInstanceOf(\Elcreator\aZoho\Sync\StatusPoller::class)
         ->and($this->app->make(InvoiceDelivery::class))->toBeInstanceOf(InvoiceDelivery::class)
         ->and($this->app->make(\Elcreator\aZoho\Differences\DifferenceAcceptor::class))->toBeInstanceOf(\Elcreator\aZoho\Differences\DifferenceAcceptor::class);
 })->with([true, false]);

@@ -468,6 +468,36 @@ it('queues one check for each exporting connection with invoices', function () {
     expect($count())->toBe(2);
 });
 
+it('does not repeat a check that fails for good at every tick', function (Closure $break, int $lists) {
+    [$jobs, $work, $command] = azohoPollJobs($this);
+    $id = ($this->export)();
+    $this->fake->advance(600);
+    $break->call($this, $id);
+    $this->fake->clearJournal();
+    $tick = function (int $minutes, string $connection = '') use ($work, $command): int {
+        $this->fake->advance($minutes * 60);
+        Carbon::setTestNow(Carbon::instance($this->fake->now()));
+        $command($connection);
+        $work();
+
+        return DB::table(JobTable::TABLE)->count();
+    };
+
+    expect([$tick(0), $tick(15), $tick(15)])->toBe([1, 1, 1])
+        ->and(StatusJob::last($jobs, $this->connection->id())->state)->toBe(JobStatus::DEAD)
+        ->and(($this->lists)())->toHaveCount($lists)
+        ->and($tick(15, $this->connection->accountKey()))->toBe(2)
+        ->and([$tick(15), $tick(360)])->toBe([2, 3]);
+})->with([
+    'the filter is ignored' => [function (string $id) {
+        ($this->edit)($id, ['last_modified_time' => '2020-01-01T00:00:00+0000']);
+        $this->http->globalRequestMiddleware(fn ($request) => $request->withUri($request->getUri()->withQuery(preg_replace('/last_modified_time=[^&]*&?/', '', $request->getUri()->getQuery()))));
+    }, 1],
+    'the sign-in was revoked' => [function () {
+        $this->fake->inject(Fault::invalidJson(401), 'GET', AZOHO_INVOICES, 100);
+    }, 2],
+]);
+
 it('waits for the end of a rate limit without spending an attempt or piling up checks', function () {
     [$jobs, $work, $command] = azohoPollJobs($this);
     ($this->export)();

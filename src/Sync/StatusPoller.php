@@ -30,7 +30,8 @@ use Psr\Log\LoggerInterface;
  * ignores invoices aZoho does not know, and makes no document, payment or delivery.
  *
  * The cursor belongs to a window: `since` stays until the last page of the list, however many runs that takes, so
- * the order Zoho lists in does not matter. What changes meanwhile is in the next window.
+ * it needs no certain order of the list. What changes meanwhile is in the next window. An invoice deleted in Zoho between two
+ * pages can shift one past the check; an open one is then read by id.
  */
 final class StatusPoller
 {

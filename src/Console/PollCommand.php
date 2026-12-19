@@ -37,6 +37,8 @@ class PollCommand extends Command
             } elseif (StatusJob::last($jobs, $connection->id())?->isFinished() === false) {
                 // Asking again would only add another run behind one that waits for its limit.
                 $this->line($label . 'a check is waiting or running already.');
+            } elseif ($wanted === '' && StatusJob::resting($connection->id())) {
+                $this->line($label . 'the last check failed; the schedule tries again after some hours, or name the connection to do it now.');
             } else {
                 $this->line($label . 'queued ' . $jobs->enqueue(StatusJob::request($connection)));
             }

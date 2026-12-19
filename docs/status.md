@@ -47,7 +47,10 @@ check waits or runs, no second one is queued.
 
 They count against the same limits as the exports ([Zoho API limits](rate-limits.md)). Once 75 % of `rate.per_day` is used,
 the check stops until the next day and leaves the rest to the exports. After a limit of Zoho it waits as long as Zoho
-says and goes on at the page it had reached.
+says and goes on at the page it had reached. A check that failed for good, for example because the sign-in was revoked, is tried
+again after 6 hours by itself, or at once with `azoho:poll {key}`. The Zoho tab says why it failed.
+
+Each check leaves one finished row in aFina's table `afina_jobs`, which aFina does not clean up yet.
 
 With many open invoices, a deleted one is found later than after 7 days: 5 a run are 480 a day. A paid invoice deleted between
 two checks together with its payment is not noticed.

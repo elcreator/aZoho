@@ -2,6 +2,7 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use Carbon\Carbon;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\Parking;
@@ -20,6 +21,7 @@ use Elcreator\aZoho\Support\ManagerAccess;
 use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -90,6 +92,21 @@ it('makes no invoice for a cancelled order and says why an order stops', functio
         ->and($this->jobs->status(new JobId($unmapped))->state)->toBe(JobStatus::DEAD)
         ->and($this->jobs->status(new JobId($unmapped))->lastError)->toStartWith('AZOHO_TAX')
         ->and(($this->creates)())->toBe(0);
+});
+
+it('waits for a Zoho limit instead of failing', function () {
+    $this->fake->inject(Fault::rateLimited(60), 'POST', '/books/v3/invoices');
+    $job = ($this->push)()[1]['job'];
+    ($this->work)();
+
+    expect($this->jobs->status(new JobId($job))->state)->toBe(JobStatus::RETRY);
+
+    $this->fake->advance(120);
+    Carbon::setTestNow(Carbon::now()->addMinutes(3));
+    ($this->work)();
+    Carbon::setTestNow();
+    expect($this->jobs->status(new JobId($job))->state)->toBe(JobStatus::SUCCEEDED)
+        ->and($this->fake->records('invoices'))->toHaveCount(1);
 });
 
 it('refuses an unknown order, another source and a manager without azoho_manage', function () {

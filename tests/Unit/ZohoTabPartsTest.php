@@ -189,6 +189,11 @@ describe('orders', function () {
         expect(DB::table('afina_deliveries')->value('status'))->toBe(DeliveryStatus::PARKED)
             ->and($html)->toContain('Waits for you')->toContain('<code>AZOHO_TAX_')->toContain('delivery=' . DB::table('afina_deliveries')->value('id'))->not->toContain('without a code');
 
+        // Without knowing the id.
+        $list = ($this->html)(['view' => 'orders']);
+        expect($list)->toContain('payments and refunds that wait: 1')->not->toContain('order changes that')->not->toContain('aZoho::global')
+            ->toContain(htmlspecialchars('?' . http_build_query(['tab' => 'deliveries', 'consumer' => PaymentsSubscriber::consumer($this->connection->id()), 'status' => 'parked'])));
+
         // A site that hides the payload: the parked delivery still names its order.
         $this->app->instance(Minimiser::class, new Minimiser());
         expect(($this->html)(['q' => '813']))->toContain('<code>AZOHO_TAX_');
@@ -262,6 +267,10 @@ describe('the void of a cancelled order', function () {
         // Another reason than its cancellation.
         DB::table('afina_deliveries')->update(['park_code' => 'AZOHO_INVOICE_COST_MISMATCH']);
         $other = [$status(), ($this->html)(['view' => 'orders'])];
+        // One that failed for good is redelivered in aFina.
+        DB::table('afina_deliveries')->update(['park_code' => 'AZOHO_POLICY_CANCEL_MANUAL', 'status' => 'dead', 'error_code' => 'PARKED_EXPIRED']);
+        $dead = [$status(), ($this->html)(['view' => 'orders'])];
+        DB::table('afina_deliveries')->update(['status' => 'parked']);
         $this->shop->orders['813'] = azohoSimpleOrder(['status' => 3]);
 
         expect($open)->toBe([409, 'azoho.order.void_not_waiting'])
@@ -270,6 +279,8 @@ describe('the void of a cancelled order', function () {
             ->and($status())->toBe([409, 'azoho.order.void_not_waiting'])
             ->and($other[0])->toBe([409, 'azoho.order.void_not_waiting'])
             ->and($other[1])->toContain('AZOHO_INVOICE_COST_MISMATCH')->not->toContain('/void"')
+            ->and($dead[0])->toBe([409, 'azoho.order.void_not_waiting'])
+            ->and($dead[1])->toContain('Failed')->toContain('AZOHO_POLICY_CANCEL_MANUAL')->not->toContain('/void"')
             ->and($view)->toContain('AZOHO_POLICY_CANCEL_MANUAL')->not->toContain('method="post"')
             ->and(DB::table('afina_deliveries')->value('next_at'))->toBe($next)
             ->and(DB::table('afina_delivery_actions')->count())->toBe(0)

@@ -62,6 +62,26 @@ final class WaitingDeliveries
         return ['orders' => $found, 'complete' => count($payments) < self::PAYMENTS_READ];
     }
 
+    /**
+     * How many deliveries of the connection wait or failed, also of orders that have no invoice yet.
+     *
+     * @return list<array{consumer: string, status: string, count: int}> without those that are 0
+     */
+    public function counts(Connection $connection): array
+    {
+        $counts = [];
+
+        foreach ([OrdersSubscriber::consumer($connection->id()), PaymentsSubscriber::consumer($connection->id())] as $consumer) {
+            $all = $this->deliveries->statusCounts($consumer);
+
+            foreach (self::STATUSES as $status) {
+                $all[$status] === 0 || $counts[] = ['consumer' => $consumer, 'status' => $status, 'count' => $all[$status]];
+            }
+        }
+
+        return $counts;
+    }
+
     /** The waiting cancellation of an order, the latest when there are several. */
     public function cancellation(Connection $connection, string $source, string $orderId): ?DeliveryRecord
     {
@@ -71,9 +91,10 @@ final class WaitingDeliveries
         return $waiting[0] ?? null;
     }
 
+    /** One that failed for good is not among them: redelivering it is an action of aFina with aFina's permission. */
     public static function isCancellation(DeliveryRecord $delivery): bool
     {
-        return in_array(strtolower((string) self::code($delivery)), array_map(static fn (string $code) => str_replace('.', '_', $code), self::CANCEL), true);
+        return $delivery->status === DeliveryStatus::PARKED && in_array(strtolower((string) self::code($delivery)), array_map(static fn (string $code) => str_replace('.', '_', $code), self::CANCEL), true);
     }
 
     /** Why it waits; of one that waited too long, what it waited for. */

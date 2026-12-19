@@ -76,6 +76,9 @@ with links to the invoice in Zoho and to the deliveries, documents and log of th
 order**. The list shows one connection at a time; an order id is looked up in all of them, also when the order has no invoice yet.
 A link to one order is `?tab=zoho&q={order id}` of aFina's module.
 
+Above the first page the list counts the deliveries of the connection that wait or failed and links to them in aFina. An order
+whose first export waits, for example for a mapping, has no invoice and so no row of its own; it is found there or by its id.
+
 **To do** says what an order needs and leads to where it is solved:
 
 | Shown | Solved in |
@@ -94,7 +97,7 @@ Buttons, each of which only queues work:
 - **Try the void again** is offered only while the cancellation of an order waits. It asks for a reason and makes that
   delivery run now, with the same event, checks and refund hold as before, so it voids nothing that the cancellation itself would not: an invoice
   with money on it, a changed one, one left to you by `cancel.draft` / `cancel.unpaid` = `manual`, or one whose cancellation aFina
-  cannot confirm goes on waiting. aFina keeps the manager and the reason with the delivery. The invoice of an order that is not
+  cannot confirm goes on waiting. A cancellation that **failed** is redelivered in aFina's Deliveries. aFina keeps the manager and the reason with the delivery. The invoice of an order that is not
   cancelled can be voided in Zoho only ([When the order is cancelled](invoices.md#when-the-order-is-cancelled)).
 
 Scripts use `POST orders/scommerce.order/{order}/void` of the aZoho module with `reason` and `Accept: application/json`, which answers

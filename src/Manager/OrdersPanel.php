@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryRecord;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Manager\Ui;
+use Elcreator\aZoho\Delivery\OrdersSubscriber;
 use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
@@ -63,6 +64,11 @@ final class OrdersPanel
         $html = '<p class="af-muted">' . self::t('orders_help') . '</p>'
             . self::picker($all, $wanted !== '' || $q !== '' ? $wanted : self::first($all)->id(), $q !== '', $ui)
             . self::filters(ZohoTab::ORDERS, $wanted, $q, $status, $choices, $ui);
+
+        if ($q === '' && $page === 1) {
+            $html .= $this->waiting($shown[0], $ui);
+        }
+
         $type = self::DEFAULT_TYPE;
         $rows = $this->rows($shown, $type, $q, $status, $page);
         $known = null;
@@ -121,6 +127,19 @@ final class OrdersPanel
 
         return $query->orderByDesc('id')->offset(($page - 1) * self::PAGE)->limit(self::PAGE + 1)
             ->get(['id', 'connection_id', 'zoho_id', 'zoho_number', 'local_type', 'local_id', 'status', 'currency', 'total', 'balance', 'local_total', 'drift_flag', 'drift_note', 'last_seen_at'])->all();
+    }
+
+    /** What waits or failed over the connection: an order without an invoice has no row in the list. */
+    private function waiting(Connection $connection, Ui $ui): string
+    {
+        $links = [];
+
+        foreach ($this->waiting->counts($connection) as ['consumer' => $consumer, 'status' => $status, 'count' => $count]) {
+            $label = ($consumer === OrdersSubscriber::consumer($connection->id()) ? 'orders_count_orders_' : 'orders_count_payments_') . $status;
+            $links[] = '<a href="' . self::e($ui->url(['tab' => 'deliveries', 'consumer' => $consumer, 'status' => $status])) . '">' . self::t($label, ['n' => $count]) . '</a>';
+        }
+
+        return $links === [] ? '' : '<p class="af-alert af-warn">' . self::t('orders_count') . ' ' . implode(' · ', $links) . '</p>';
     }
 
     /** @param list<DeliveryRecord> $waiting */

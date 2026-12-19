@@ -102,7 +102,7 @@ Details: [Contacts and items](contacts-and-items.md).
 | `tax.vies.enabled` | bool, `false` | no | Not read yet. |
 | `tax.vies.on_unavailable` | string, `defer` | no | Not read yet. |
 | `readiness.countries` | `auto` or list | yes | Countries the readiness check covers. |
-| `readiness.currencies` | `auto` or list | no | Not read yet. |
+| `readiness.currencies` | `auto` or list | yes | Currencies the readiness check covers; `auto` is the organization's own only. |
 
 Details: [Taxes](taxes.md), [Mappings](mappings.md).
 
@@ -220,7 +220,7 @@ connection screen. Needs the `azoho_manage` permission. Details: [Connecting Zoh
 | `client_type` | `server` or `self`. |
 | `client_id`, `client_secret` | OAuth client, stored encrypted. Without them the environment variables are used. |
 | `organization_id` | Chosen after the OAuth grant. |
-| `export_enabled` | Whether the connection takes exports; off for a new one. On aFina's connection form: **Export orders as invoices**. |
+| `export_enabled` | Whether the connection takes exports; off for a new one. On aFina's connection form: **Export orders as invoices**. Can be switched on only when the [readiness check](manager.md#ready-to-export) is passed. |
 | `azoho` | Per-connection overrides of the package options marked "yes" above. |
 
 ### Declared connections

@@ -9,11 +9,12 @@ happens, keeps its Zoho id in aFina, marks it as sent and records it with the or
 
 ## Before the first invoice
 
-1. Connect the organization and switch on **Export orders as invoices** on the connection's form in aFina, or run
-   `php artisan afina:connection:update <connection> --config=export_enabled=true`. Without it the connection has no consumers,
-   and what happens meanwhile is not exported later by itself.
-2. Map every currency you sell in (`azoho.currency`) and the taxes your accountant approved (`azoho.tax`). See
-   [Mappings](mappings.md) and [Taxes](taxes.md).
+1. Connect the organization, then map every currency you sell in (`azoho.currency`) and the taxes your accountant
+   approved (`azoho.tax`). See [Mappings](mappings.md) and [Taxes](taxes.md). The
+   [readiness check](manager.md#ready-to-export) on the Zoho tab lists everything that is missing.
+2. Switch on **Export orders as invoices** on the connection's form in aFina, or run
+   `php artisan afina:connection:update <connection> --config=export_enabled=true`. It is refused until the readiness check
+   is passed. Without it the connection has no consumers, and what happens meanwhile is not exported later by itself.
 3. Export one order by hand: `php artisan azoho:invoice:export 813`. It stays a draft, so you can check it in Zoho
    and delete it.
 

@@ -11,6 +11,9 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Manager\PackageTabs;
+use Elcreator\aFina\Manager\Ui;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -33,6 +36,8 @@ use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Items\ItemResolver;
+use Elcreator\aZoho\Jobs\MetadataJob;
+use Elcreator\aZoho\Manager\ZohoTab;
 use Elcreator\aZoho\Mappings\MappingExporter;
 use Elcreator\aZoho\Mappings\MappingImporter;
 use Elcreator\aZoho\Mappings\Mappings;
@@ -43,12 +48,15 @@ use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Payments\PaymentMethodCodes;
+use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Refunds\CreditNoteBuilder;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\EdgeBypass;
 use Elcreator\aZoho\Support\ManagerAccess;
+use Elcreator\aZoho\Support\Permissions;
 use Elcreator\aZoho\Support\SiteUrls;
 use Elcreator\aZoho\Support\SoftEvents;
 use Elcreator\aZoho\Tax\MappedTaxResolver;
@@ -146,6 +154,17 @@ class aZohoServiceProvider extends ServiceProvider
             new TaxDecisionValidator(self::package($app), $app->make(ZohoClientFactory::class)->clock()),
         ));
         $this->registerInvoices();
+        $this->app->singleton(ReadinessChecker::class, static fn ($app) => new ReadinessChecker(
+            $app->make(ZohoConnections::class),
+            $app->make(Mappings::class),
+            $app->make(TaxResolverInterface::class),
+            new PaymentMethodCodes($app),
+            self::package($app),
+            $app->make(ZohoClientFactory::class)->clock(),
+        ));
+        if (self::enabled($this->app)) {
+            $this->whenResolved(JobHandlerRegistry::class, static fn (JobHandlerRegistry $jobs) => $jobs->register(MetadataJob::TYPE, MetadataJob::class));
+        }
         $this->app->singleton(MappingExporter::class, static fn ($app) => new MappingExporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
         $this->app->singleton(MappingImporter::class, static fn ($app) => new MappingImporter($app->make(Mappings::class), $app->make(ZohoConnections::class)));
     }
@@ -259,9 +278,29 @@ class aZohoServiceProvider extends ServiceProvider
             $this->loadRoutesFrom(dirname(__DIR__) . '/routes/public.php');
         }
 
+        $this->registerManagerTab();
+
         // Refuses outside the backend; wraps the routes in `mgr` (session, CSRF) and the module ACL.
         if (method_exists($this->app, 'registerRoutingModule')) {
             $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', $this->moduleIcon());
+        }
+    }
+
+    /** The Zoho tab of aFina's manager module; nothing on an aFina without package tabs. */
+    private function registerManagerTab(): void
+    {
+        if (!class_exists(PackageTabs::class) || !$this->app->bound(PackageTabs::class)) {
+            return;
+        }
+
+        try {
+            $this->app->make(PackageTabs::class)->register(ZohoTab::KEY, ZohoTab::LABEL, Permissions::VIEW,
+                fn (array $filters, Ui $ui): string => $this->app->make(ZohoTab::class)->render($filters, $ui), ZohoTab::FILTERS);
+        } catch (\InvalidArgumentException $e) {
+            // Another package took the key: the module page goes on leading to aFina's connections.
+            if ($this->app->bound('log')) {
+                $this->app->make('log')->warning('aZoho: the Zoho tab is not registered: ' . $e->getMessage());
+            }
         }
     }
 

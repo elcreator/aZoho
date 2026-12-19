@@ -66,13 +66,25 @@ class ZohoOrganizationConnectionSource extends ZohoOAuthConnectionSource impleme
         return $choices;
     }
 
-    /** Local only: the organization another Zoho connection holds, and a change of the organization of a connection with documents. */
+    /**
+     * Local only: the organization another Zoho connection holds, a change of the organization of a connection with
+     * documents, and switching the export on before the connection is ready.
+     */
     public function validate(array $fields, ConnectionSchema $schema, string $environment, ?Connection $current = null): array
     {
         if ($schema->provider !== ZohoConnections::PROVIDER) {
             return [];
         }
 
+        return $this->organizationErrors($fields, $current) + $this->exportErrors($fields, $current);
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     * @return array<string, string>
+     */
+    private function organizationErrors(array $fields, ?Connection $current): array
+    {
         $new = (string) ($fields[self::FIELD] ?? '');
         $old = $current === null ? '' : (string) ($current->config()[self::FIELD] ?? '');
 

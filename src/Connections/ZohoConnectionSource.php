@@ -19,6 +19,10 @@ use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\OAuth\DataCentre;
 use Elcreator\aZoho\OAuth\Scopes;
 use Elcreator\aZoho\OAuth\ZohoGrant;
+use Elcreator\aZoho\Readiness\ReadinessChecker;
+use Elcreator\aZoho\Readiness\ReadinessItem;
+use Elcreator\aZoho\Support\Lang;
+use Illuminate\Container\Container;
 
 /**
  * Declares the Zoho connection kind to the aFina kernel (K36), so a Zoho connection can be
@@ -125,6 +129,31 @@ class ZohoConnectionSource implements ConnectionSource
     protected function finishOrganization(Connection $connection): Connection|ConnectionCheck
     {
         return $connection;
+    }
+
+    /**
+     * Refuses to switch the export on before the connection is ready for it ({@see ReadinessChecker}). An
+     * export that runs already is never questioned, so any other setting of it saves as before. For the
+     * sources aFina asks before a save.
+     *
+     * @param array<string, mixed> $fields the settings about to be stored
+     * @return array<string, string> a message by field key
+     */
+    protected function exportErrors(array $fields, ?Connection $current): array
+    {
+        if (($fields['export_enabled'] ?? false) !== true || ($current?->config()['export_enabled'] ?? false) === true) {
+            return [];
+        }
+
+        if ($current === null) {
+            return ['export_enabled' => Lang::get('export_refused_new')];
+        }
+
+        $missing = Container::getInstance()->make(ReadinessChecker::class)->check($current, $fields)->missing();
+
+        return $missing === [] ? [] : ['export_enabled' => Lang::get('export_refused', [
+            'list' => implode(', ', array_map(static fn (ReadinessItem $item) => Lang::get('readiness_' . $item->key), $missing)),
+        ])];
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck

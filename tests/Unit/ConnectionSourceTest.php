@@ -118,6 +118,7 @@ it('keeps what OAuth recorded when the kernel saves the form', function () {
 it('switches the invoice export on and off from the aFina form', function () {
     $id = ($this->kernelCreate)()->connection->id();
     ($this->connect)($id);
+    azohoReadyMappings(azohoConnections()->get($id));
     $consumers = function () use ($id): array {
         $delivery = static fn () => throw new LogicException('not delivered here');
 

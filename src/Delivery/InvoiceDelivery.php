@@ -239,7 +239,10 @@ final class InvoiceDelivery
         // Any of the orders being corrected wakes it.
         $subjects = array_map(static fn (Subject $s) => $s->toArray(), array_merge(...array_map(static fn (DeliveryOutcome $o) => $o->wakeOn, $parked)));
 
-        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, $parked[0]->until, $parked[0]->remedy);
+        // aFina ends the whole delivery at one deadline: the latest, or only its own limit when an order has none.
+        $deadlines = array_map(static fn (DeliveryOutcome $o) => $o->until, $parked);
+
+        return DeliveryOutcome::park($parked[0]->code, $parked[0]->error, $subjects, in_array(null, $deadlines, true) ? null : max($deadlines), $parked[0]->remedy);
     }
 
     private static function skipped(string $reason): DeliveryOutcome

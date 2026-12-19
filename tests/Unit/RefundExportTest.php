@@ -495,6 +495,25 @@ it('credits every order of a refund with its own share', function () {
         ->and(($this->sent)())->toBe([2, 2, 0]);
 });
 
+it('does not let the deadline of a waiting order end the delivery while another order can be corrected', function (array $ids) {
+    foreach (['814', '815'] as $id) {
+        $this->shop->orders[$id] = azohoSimpleOrder(['localId' => $id, 'reference' => 'DEMO-' . $id]);
+    }
+    // 813 has an invoice and needs a decision on its partial refund; 814 and 815 have no invoice yet.
+    ($this->invoice)('813');
+    $refund = fn (array $ids) => ($this->refund)(azohoRefund(100 * count($ids), ['allocations' => array_map(
+        fn (string $id) => ['commerce_source' => 'scommerce', 'order_local_id' => $id, 'amount_minor' => 100], $ids)]), ['payments' => ['defer_max_days' => 10]]);
+    $mixed = $refund($ids);
+    $waiting = $refund(['814', '815']);
+
+    expect($mixed->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($mixed->until)->toBeNull()
+        ->and(azohoSubjects($mixed))->toContain(Consumers::invoiceSubject('scommerce', '814'), Consumers::mappingSubject('live'),
+            ['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '813'], ['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '814'])
+        // Orders that all only wait keep the configured deadline.
+        ->and($waiting->until?->format('Y-m-d'))->toBe('2026-12-20');
+})->with(['waiting order first' => [['814', '813']], 'waiting order last' => [['813', '814']]]);
+
 it('parks a refund that does not say how much is for each of its orders', function () {
     $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'DEMO-814']);
     ($this->pay)(azohoCapture(['813', '814']));

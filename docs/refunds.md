@@ -60,6 +60,9 @@ since, nothing is guessed.
 - A credit note whose total, currency or customer differs from the refund is neither applied nor refunded.
 - A refund waits while the payment it belongs to is parked. If you entered that payment by hand, ignore its
   delivery, and the refund goes on.
+- A refund of several orders is one delivery. While one of them needs you, `payments.defer_max_days` does not end it for
+  another that waits for its invoice; only aFina's `delivery.park.max_days` does. If all its orders were
+  waiting for their invoices first, that deadline stays, because aFina never moves one later.
 
 ## When a refund waits for you
 

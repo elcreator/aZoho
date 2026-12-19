@@ -79,7 +79,7 @@ it('misses the sign-in without a grant, with fewer scopes, with another data cen
     $credentials(['refresh_token' => null]);
     $seen['no grant'] = $missing();
 
-    expect($seen)->toBe(['connected' => 'ok', 'degraded' => 'ok', 'paused' => 'missing', 'needs_reauth' => 'missing', 'data centre' => 'missing', 'scopes' => 'missing', 'no grant' => 'missing']);
+    expect($seen)->toBe(['connected' => 'ok', 'degraded' => 'missing', 'paused' => 'missing', 'needs_reauth' => 'missing', 'data centre' => 'missing', 'scopes' => 'missing', 'no grant' => 'missing']);
 });
 
 it('misses an organization that is not chosen, or chosen and not confirmed yet', function () {
@@ -299,8 +299,17 @@ describe('switching the export on', function () {
             ->and(($this->exporting)())->toBeTrue();
     });
 
+    it('refuses a degraded connection, whose orders would all wait', function () {
+        azohoReadyMappings(azohoConnections()->get($this->id));
+        azohoConnections()->transitionStatus($this->id, 'degraded');
+
+        expect(fn () => ($this->save)(['export_enabled' => '1']))->toThrow(ConnectionRefused::class)
+            ->and(($this->exporting)())->toBeFalse();
+    });
+
     it('never questions an export that is on: other settings save, it goes on exporting, and it can be switched off', function () {
         ($this->change)(static fn (array $s) => ['export_enabled' => true] + $s);
+        azohoConnections()->transitionStatus($this->id, 'degraded');
         // Nothing mapped, the snapshot a month old, and a check that would fail if it were asked.
         $this->fake->freeze('2027-01-07T10:00:00Z');
         Container::getInstance()->bind(Elcreator\aZoho\Readiness\ReadinessChecker::class, static fn () => throw new LogicException('asked'));

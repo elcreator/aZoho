@@ -13,7 +13,7 @@ For each connection the tab lists what the invoice export needs and links to whe
 
 | Point | Met when |
 | --- | --- |
-| Zoho account | The account is connected with every scope aZoho needs, in the data centre of the connection, and the connection is active or degraded. |
+| Zoho account | The account is connected with every scope aZoho needs, in the data centre of the connection, and the connection is active. A degraded connection gets no orders: test it first. |
 | Organization | An organization is chosen and the connection check has confirmed it. |
 | Zoho reference data | The snapshot of taxes, currencies and accounts is less than 24 hours old. |
 | Currencies | `azoho.currency` maps the currency of the organization, or every currency in `readiness.currencies`, to a currency the organization has. |

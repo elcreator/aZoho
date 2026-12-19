@@ -128,7 +128,8 @@ final class ReadinessChecker
             return [false, Lang::get('readiness_sign_in_again')];
         }
 
-        return in_array($connection->status(), ['active', 'degraded'], true)
+        // ConnectionRouter gives orders to an active connection only.
+        return $connection->status() === 'active'
             ? [true, Lang::get('readiness_sign_in_ok')]
             : [false, Lang::get('readiness_sign_in_status', ['status' => $connection->status()])];
     }

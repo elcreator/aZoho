@@ -41,7 +41,7 @@ differently, leave partial refunds at `manual`.
 | The refund | Lines of the credit note |
 | --- | --- |
 | the whole invoice | all lines of the invoice as Zoho has them, with their taxes |
-| a part, naming order lines | those lines with the taxes of the invoice; a part of a line needs its quantity at the invoiced price of a piece, without a discount |
+| a part, naming order lines | those lines with the taxes of the invoice; a part of a line needs its quantity at the invoiced price of a piece, without a discount; not from an invoice with a discount outside its lines |
 | a part, without lines | `refund.partial_mode`: `manual` (default) leaves it to you, `single_line` makes one line |
 
 `single_line` takes the Zoho item of the `azoho.account` mapping `refund_line` and the tax of your

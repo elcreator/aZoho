@@ -359,6 +359,18 @@ it('does not copy an invoice with amounts outside its lines', function (array $o
         ->and(($this->sent)())->toBe([0, 0, 0]);
 })->with([[['shipping_charge' => 5.0]], [['adjustment' => -0.01]], [['discount_type' => 'entity_level', 'discount' => '10%']]]);
 
+it('credits no named line of an invoice with a discount outside its lines', function (mixed $discount, string $kind, ?string $code) {
+    $this->shop->orders['813'] = azohoTwoLineOrder();
+    ($this->pay)(azohoCapture());
+    $invoices = &azohoBooksRecords($this->fake, 'invoices');
+    $id = array_key_first($invoices);
+    $invoices[$id] = ['discount_type' => 'entity_level', 'discount' => $discount] + $invoices[$id];
+    $outcome = ($this->refund)(azohoRefund(2000, ['lines' => [['line_key' => 'l2', 'amount_minor' => 2000]]]));
+
+    expect([$outcome->kind, $outcome->code])->toBe([$kind, $code])
+        ->and(count(($this->records)('creditnotes')))->toBe($code === null ? 1 : 0);
+})->with([['10%', DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_NOT_COPYABLE'], [5.0, DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_NOT_COPYABLE'], [0, DeliveryOutcome::SUCCEEDED, null]]);
+
 it('never credits more than the invoice', function (Closure $before, string $kind) {
     ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
     ($this->pay)(azohoCapture());

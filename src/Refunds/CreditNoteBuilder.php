@@ -81,8 +81,7 @@ final class CreditNoteBuilder
     {
         $outside = array_filter(self::OUTSIDE, static fn (string $field) => Decimal::cmp(Decimal::of($invoice[$field] ?? '0'), '0') !== 0);
 
-        // A discount of the whole document is a percentage or an amount, and Zoho spreads it over the lines itself.
-        if (($invoice['discount_type'] ?? 'item_level') !== 'item_level' && !in_array($invoice['discount'] ?? 0, [0, 0.0, '0', '0.0', '0.00', '', '0%', '0.00%'], true)) {
+        if (self::discounted($invoice)) {
             $outside[] = 'discount';
         }
 
@@ -94,6 +93,16 @@ final class CreditNoteBuilder
         }
 
         return array_map(self::copy(...), $lines);
+    }
+
+    /**
+     * Whether the whole document has a discount: a percentage or an amount Zoho spreads over the lines itself.
+     *
+     * @param array<string, mixed> $invoice
+     */
+    private static function discounted(array $invoice): bool
+    {
+        return ($invoice['discount_type'] ?? 'item_level') !== 'item_level' && !in_array($invoice['discount'] ?? 0, [0, 0.0, '0', '0.0', '0.00', '', '0%', '0.00%'], true);
     }
 
     /**
@@ -112,6 +121,12 @@ final class CreditNoteBuilder
         // A line key is unique within its order only.
         if (!$single) {
             throw $refused('The refund names lines and covers several orders.');
+        }
+
+        // The lines alone do not show what the buyer paid for them.
+        if (self::discounted($invoice)) {
+            throw new PolicyException(PolicyException::CREDIT_NOT_COPYABLE, 'The Zoho invoice has a discount outside its lines.',
+                ['invoice_id' => (string) ($invoice['invoice_id'] ?? ''), 'fields' => ['discount']]);
         }
 
         $zoho = self::lines($invoice);

@@ -21,6 +21,8 @@ use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Contacts\ContactIdentity;
 use Elcreator\aZoho\Differences\AcceptedDifferences;
 use Elcreator\aZoho\Differences\Content;
+use Elcreator\aZoho\Differences\InvoiceComparison;
+use Elcreator\aZoho\Differences\InvoiceLedger;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
@@ -44,6 +46,9 @@ use Elcreator\aZoho\Sync\StatusPoller;
  *
  * An invoice whose Zoho total differs from the order by more than the tolerance stays a draft
  * with `drift_flag`: aZoho does not finalize an amount the order does not have.
+ *
+ * Before it rewrites or sends an invoice, its content is compared with the order and with what both agreed on
+ * ({@see InvoiceLedger}); one somebody changed in Zoho is left alone, also when its total is the same.
  */
 final class InvoiceExporter
 {
@@ -74,6 +79,7 @@ final class InvoiceExporter
         private readonly OrderSource $orders,
         private readonly array $package,
         private readonly OrderClaims $claims,
+        private readonly InvoiceLedger $ledger,
         private readonly ?\Closure $onCreated = null,
     ) {
     }
@@ -111,7 +117,39 @@ final class InvoiceExporter
     {
         $invoice = $this->raw($connection, $invoiceId);
 
-        return $invoice === null ? null : self::state($invoice) + ['currency' => strtoupper((string) ($invoice['currency_code'] ?? '')), 'customer_id' => (string) ($invoice['customer_id'] ?? '')];
+        return $invoice === null ? null : self::described($invoice);
+    }
+
+    /**
+     * Reads the invoice before it may be written, and compares it with its order.
+     *
+     * @return array{0: array<string, mixed>|null, 1: InvoiceComparison|null} Zoho's own answer, null when it no longer has the invoice;
+     *     and the comparison, null when there is none: nothing may be written then
+     * @throws AZohoException also while another run is writing the invoice
+     */
+    public function look(OrderSnapshot $order, Connection $connection, ExternalReference $reference): array
+    {
+        foreach ([1, 2] as $try) {
+            $token = $this->ledger->token();
+            $invoice = $this->raw($connection, $reference->externalId);
+            $seen = $invoice === null ? null : $this->ledger->observe($order, $connection, $reference, $invoice, $token);
+
+            if ($seen === null || (!$seen->busy() && !$seen->stale())) {
+                return [$invoice, $seen];
+            }
+
+            if ($seen->busy()) {
+                break;
+            }
+        }
+
+        throw InvoiceLedger::busy($reference->externalId);
+    }
+
+    /** @throws AZohoException why no invoice can be made of the order, so that its delivery tells it */
+    private static function writable(?InvoiceComparison $seen): bool
+    {
+        return $seen?->refused === null ? $seen?->writable() === true : throw $seen->refused;
     }
 
     /**
@@ -200,7 +238,8 @@ final class InvoiceExporter
         }
 
         // As Zoho has it now, before any invoice of the payment is marked as sent.
-        $current = $this->read($connection, $reference->externalId);
+        [$invoice, $seen] = $this->look($order, $connection, $reference);
+        $current = $invoice === null ? null : self::state($invoice);
 
         if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
             $this->documents->register($connection, $order, $reference, $this->noLongerDraft($order, $connection, $reference, $row, $current));
@@ -208,7 +247,7 @@ final class InvoiceExporter
             return false;
         }
 
-        if ($this->keepEdited($order, $connection, $reference, $row, $current)) {
+        if ($this->keepEdited($order, $connection, $reference, $row, $current) || !self::writable($seen)) {
             return false;
         }
 
@@ -325,14 +364,15 @@ final class InvoiceExporter
 
         if (!(bool) $row->finalized && (bool) $this->setting($connection, 'policy.update_draft', true)) {
             // The accountant may have finalized or deleted it since aZoho last looked.
-            $current = $this->read($connection, $reference->externalId);
+            [$invoice, $seen] = $this->look($order, $connection, $reference);
+            $current = $invoice === null ? null : self::state($invoice);
 
             if ($current !== null && $current['status'] === InvoiceDocuments::DRAFT) {
                 if ($this->keepEdited($order, $connection, $reference, $row, $current)) {
                     return $this->receipt($reference, $this->documents->find($connection, $reference->externalId));
                 }
 
-                $revised = $this->revise($order, $connection, $reference);
+                $revised = self::writable($seen) ? $this->revise($order, $connection, $reference, $seen) : null;
 
                 if ($revised !== null) {
                     return $this->finish($order, $connection, $revised, $cause);
@@ -437,11 +477,12 @@ final class InvoiceExporter
 
         $client = $this->clients->forConnection($connection);
         $ambiguous = [];
+        $answer = null;
 
         try {
             // One create per order: an order corrected after a refusal is not another request.
             $invoice = $this->operations->write($connection, 'invoice.create', $key, ['order' => ConnectionRouter::orderType($order) . '-' . $order->localId],
-                function () use ($order, $client, $draft, $refused, $none, $connection): array {
+                function () use ($order, $client, $draft, $refused, $none, $connection, &$answer): array {
                     if ($draft === null) {
                         throw $refused;
                     }
@@ -452,7 +493,7 @@ final class InvoiceExporter
                         throw $none;
                     }
 
-                    return $this->send($client, $draft, $connection);
+                    return self::state($answer = $this->send($client, $draft, $connection));
                 },
                 function (OperationContext $context) use ($order, $client, $draft, $connection, $key, &$ambiguous): Recovery {
                     $found = $this->search($client, $this->attempt($order, $connection) ?? self::sent($order, $draft), $connection, $key);
@@ -501,7 +542,13 @@ final class InvoiceExporter
             'revision' => 0,
         ]);
         // Against what was sent: the caller compares it with the order as it is now. Who adopted the invoice meanwhile, such as its cancellation, knows it better.
-        $this->documents->store($connection, $order, $reference, $invoice, $sent['order_total'], $sent['tolerance'], true);
+        $row = $this->documents->store($connection, $order, $reference, $invoice, $sent['order_total'], $sent['tolerance'], true);
+
+        if ($answer !== null) {
+            $this->ledger->written($order, $connection, $reference, $draft, $answer);
+        } elseif (isset($sent['content']) && !(bool) $row->drift_flag) {
+            $this->ledger->adopted($order, $connection, $reference, $sent['content'], $this->raw($connection, $reference->externalId) ?? []);
+        }
 
         return $reference;
     }
@@ -528,17 +575,17 @@ final class InvoiceExporter
         }
     }
 
-    /** @return array{order_hash: string, contact_id: string, customer_hash: ?string, reference: string, date: string, order_total: string, tolerance: string} */
+    /** @return array{order_hash: string, contact_id: string, customer_hash: ?string, reference: string, date: string, order_total: string, tolerance: string, content: ?string} */
     private static function sent(OrderSnapshot $order, InvoiceDraft $draft): array
     {
         return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'customer_hash' => self::customerHash($order), 'reference' => $draft->reference(), 'date' => $draft->date(),
-            'order_total' => $draft->orderTotal, 'tolerance' => $draft->tolerance];
+            'order_total' => $draft->orderTotal, 'tolerance' => $draft->tolerance, 'content' => InvoiceLedger::digest($order, $draft)];
     }
 
     /**
      * What the last create sent, as {@see sent()}; null when nothing was sent yet.
      *
-     * @return array{order_hash: string, contact_id: string, customer_hash?: ?string, reference: string, date: string, order_total: string, tolerance: string}|null
+     * @return array{order_hash: string, contact_id: string, customer_hash?: ?string, reference: string, date: string, order_total: string, tolerance: string, content?: ?string}|null
      */
     private function attempt(OrderSnapshot $order, Connection $connection): ?array
     {
@@ -550,11 +597,11 @@ final class InvoiceExporter
         return 'attempt-' . hash('sha256', $connection->id() . "\n" . ConnectionRouter::orderType($order) . "\n" . $order->localId);
     }
 
-    /** @return array<string, mixed> */
+    /** @return array<string, mixed> the invoice as Zoho made it */
     private function send(ZohoHttpClient $client, InvoiceDraft $draft, Connection $connection): array
     {
         try {
-            $invoice = self::state($client->post('/invoices', $draft->payload, $draft->query)->json('invoice', []));
+            $invoice = (array) $client->post('/invoices', $draft->payload, $draft->query)->json('invoice', []);
         } catch (AZohoException $e) {
             // Which code Zoho gives a taken number is to verify, so ask for the number instead.
             if (isset($draft->payload['invoice_number']) && in_array($e->context['http_status'] ?? null, [400, 409, 422], true)
@@ -565,7 +612,7 @@ final class InvoiceExporter
             throw $e;
         }
 
-        if ($invoice['zoho_id'] === '') {
+        if (self::state($invoice)['zoho_id'] === '') {
             throw new InDoubtException('Zoho accepted the invoice without returning its id.');
         }
 
@@ -625,8 +672,10 @@ final class InvoiceExporter
      * Rewrites a draft from the order as it is now; the date and number stay. Null when the answer was
      * lost and the invoice is no draft any more: whether it got the change cannot be known. Null also when
      * somebody accepted the difference meanwhile.
+     *
+     * @param InvoiceComparison $seen the draft as it was just read
      */
-    private function revise(OrderSnapshot $order, Connection $connection, ExternalReference $reference): ?ExternalReference
+    private function revise(OrderSnapshot $order, Connection $connection, ExternalReference $reference, InvoiceComparison $seen): ?ExternalReference
     {
         $metadata = $reference->metadata ?? [];
         $hash = self::hash($order);
@@ -637,24 +686,36 @@ final class InvoiceExporter
         // The revision tells A→B from a later A→B again, which the runner would otherwise replay without sending.
         $revision = (int) ($metadata['revision'] ?? 0) + 1;
         $accepted = new PolicyException(PolicyException::DIFFERENCE_ACCEPTED, 'The difference of the draft was accepted.');
+        $key = $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($hash, 0, 16));
+        $ticket = $this->ledger->begin($seen, $key);
+        $answer = null;
 
         try {
-            $invoice = $this->operations->write($connection, 'invoice.update_draft', $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($hash, 0, 16)),
+            $invoice = $this->operations->write($connection, 'invoice.update_draft', $key,
                 ['invoice_id' => $reference->externalId, 'order_hash' => $hash],
-                fn () => $this->accepted($order, $connection) !== null ? throw $accepted : self::state($client->put($path, $payload)->json('invoice', [])),
+                function () use ($order, $connection, $client, $path, $payload, $accepted, &$answer): array {
+                    if ($this->accepted($order, $connection) !== null) {
+                        throw $accepted;
+                    }
+
+                    return self::state($answer = (array) $client->put($path, $payload)->json('invoice', []));
+                },
                 function () use ($connection, $reference): Recovery {
                     $current = $this->read($connection, $reference->externalId);
 
                     // The same full update is safe to send again while the invoice is a draft.
                     return $current === null || $current['status'] === InvoiceDocuments::DRAFT ? Recovery::absent() : Recovery::found($current + ['unproven' => true]);
                 });
-        } catch (PolicyException $e) {
+        } catch (\Throwable $e) {
+            $this->ledger->end($ticket, 'The draft was not rewritten, or nobody knows.');
+
             return $e === $accepted ? null : throw $e;
         }
 
         // Before the reference: its new hash says the change is done, and a crash in between is repeated from the stored result.
         $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $invoice, $draft->orderTotal, $draft->tolerance);
         $unproven = (bool) ($invoice['unproven'] ?? false);
+        $this->ledger->written($order, $connection, $reference, $draft, $answer, $ticket);
         $this->recheckAccepted($connection, $row, !$unproven && !(bool) $row->drift_flag);
 
         if ($unproven) {
@@ -747,14 +808,15 @@ final class InvoiceExporter
         }
 
         // The accountant may have edited, sent or deleted the draft since it was stored.
-        $current = $this->current($connection, $reference->externalId);
+        [$invoice, $seen] = $this->look($order, $connection, $reference);
 
-        if ($current === null) {
+        if ($invoice === null) {
             $this->documents->status($row, InvoiceDocuments::DELETED);
 
             return;
         }
 
+        $current = self::described($invoice);
         $open = $current['status'] === InvoiceDocuments::DRAFT;
 
         if ($open && $this->keepEdited($order, $connection, $reference, $row, $current)) {
@@ -766,13 +828,15 @@ final class InvoiceExporter
 
         $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
 
-        if ($open && (bool) $row->drift_flag) {
+        // Somebody changed its content in Zoho, or that cannot be told: it stays a draft, and aFina's Reviews tab asks about it.
+        if ($open && ((bool) $row->drift_flag || !self::writable($seen))) {
             return;
         }
 
         $client = $this->clients->forConnection($connection);
         $path = '/invoices/' . rawurlencode($reference->externalId);
         $operation = $mail ? self::EMAIL : self::MARK_SENT;
+        $ticket = $open ? $this->ledger->begin($seen, $this->key($order, $connection, $operation)) : null;
         $cancelled = new PolicyException(self::SKIPPED_STATUS, 'The order is not exportable any more.');
         $lost = false;
 
@@ -807,6 +871,8 @@ final class InvoiceExporter
             $this->refresh($connection, $reference->externalId);
 
             return;
+        } finally {
+            $ticket === null || $this->ledger->end($ticket, 'Sent or not, the content is compared at the next reading.');
         }
 
         // A recovery may find it paid or void meanwhile.
@@ -866,6 +932,15 @@ final class InvoiceExporter
     }
 
     /**
+     * @param array<string, mixed> $invoice
+     * @return array{zoho_id: string, number: string, status: string, total: string, balance: string, date: string, exchange_rate: ?string, currency: string, customer_id: string}
+     */
+    private static function described(array $invoice): array
+    {
+        return self::state($invoice) + ['currency' => strtoupper((string) ($invoice['currency_code'] ?? '')), 'customer_id' => (string) ($invoice['customer_id'] ?? '')];
+    }
+
+    /**
      * The minimal state kept of a Zoho invoice (§21.1); amounts as decimal strings.
      *
      * @return array{zoho_id: string, number: string, status: string, total: string, balance: string, date: string, exchange_rate: ?string}
@@ -921,7 +996,7 @@ final class InvoiceExporter
      *
      * @param array<string, mixed> $exported metadata of the invoice reference
      */
-    private static function sameCustomer(OrderSnapshot $order, array $exported): bool
+    public static function sameCustomer(OrderSnapshot $order, array $exported): bool
     {
         $now = self::customerHash($order);
 

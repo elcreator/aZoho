@@ -11,6 +11,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Differences\InvoiceLedger;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\TransientException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
@@ -28,8 +29,8 @@ use Psr\Log\LoggerInterface;
 /**
  * Learns what became in Zoho of the invoices aZoho exported (§19.1): lists the invoices changed since the last check,
  * then reads a few open ones by id that no list named for long, which finds the deleted ones. It only reads Zoho,
- * ignores invoices aZoho does not know, and makes no document or delivery; {@see PaymentImporter} records the payments entered in Zoho. An invoice whose difference to its order was
- * accepted is also read by id once it changed, as a list does not show the content.
+ * ignores invoices aZoho does not know, and makes no document or delivery; {@see PaymentImporter} records the payments entered in Zoho. An invoice that changed
+ * is also read by id, as a list does not show its lines, and compared with its order in aFina ({@see InvoiceLedger}).
  *
  * The cursor belongs to a window: `since` stays until the last page of the list, however many runs that takes, so
  * it needs no certain order of the list. What changes meanwhile is in the next window. An invoice deleted in Zoho between two
@@ -45,7 +46,7 @@ final class StatusPoller
     /** Invoices read by id in one run. */
     public const REREADS = 5;
 
-    /** Invoices with an accepted difference read by id in one run because Zoho changed them. The others wait for the next run. */
+    /** Invoices read by id in one run because Zoho changed them, and as many with an accepted difference. The others wait for the next run. */
     public const COMPARES = 10;
 
     /** Share of the daily request budget (`rate.per_day`) after which the check stops and leaves the rest to the exports. */
@@ -72,6 +73,7 @@ final class StatusPoller
         private readonly ZohoClientFactory $clients,
         private readonly ExternalReferenceRepository $references,
         private readonly CheckpointRepository $checkpoints,
+        private readonly InvoiceLedger $ledger,
         private readonly array $package,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?PaymentImporter $payments = null,
@@ -222,7 +224,7 @@ final class StatusPoller
     }
 
     /**
-     * Reads the accepted invoices Zoho changed since they were last compared.
+     * Reads the invoices Zoho changed since their content was last compared, those with an accepted difference first.
      *
      * @param \Closure(): ?string $stop
      * @param array<string, mixed> $result
@@ -230,7 +232,9 @@ final class StatusPoller
      */
     private function compare(Connection $connection, \Closure $stop, array $result): array
     {
-        return $this->reread($connection, $this->documents->accepted->changed($connection->id(), self::COMPARES), $stop, $result);
+        $result = $this->reread($connection, $this->documents->accepted->changed($connection->id(), self::COMPARES), $stop, $result);
+
+        return in_array($result['stopped'], ['cancelled', 'budget'], true) ? $result : $this->reread($connection, $this->documents->unread($connection->id(), self::COMPARES), $stop, $result);
     }
 
     /**
@@ -270,15 +274,20 @@ final class StatusPoller
             $readAt = $this->clients->clock()->now();
             $accepted = $this->documents->accepted->open((int) $row->id);
             $accepted === null || $this->documents->accepted->trying($accepted);
+            $this->documents->trying($row);
+            $token = $this->ledger->token();
             $invoice = $this->invoices->raw($connection, (string) $row->zoho_id);
             $result['reread']++;
 
             if ($invoice !== null) {
                 $seen = self::seen($invoice);
                 $result['changed'] += (int) $this->observe($connection, $row, $seen, $readAt);
-                $accepted === null || $this->documents->accepted->invoiceRead($accepted, $invoice, $seen['modified'] ?? self::stored($row->zoho_last_modified_at), $readAt);
+                $modified = $seen['modified'] ?? self::stored($row->zoho_last_modified_at);
+                $accepted === null || $this->documents->accepted->invoiceRead($accepted, $invoice, $modified, $readAt);
+                $this->ledger->check($connection, $row, $invoice, $token) && $this->documents->contentRead($row, $modified, $readAt);
             } elseif ($this->documents->missing($row, $readAt)) {
                 $result['deleted']++;
+                $this->ledger->check($connection, $row, null, $token);
                 $this->logger?->warning('aZoho: an exported invoice was deleted in Zoho; it is not created again', self::context($connection, $row));
             }
         }

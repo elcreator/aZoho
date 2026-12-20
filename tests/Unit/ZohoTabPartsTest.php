@@ -593,10 +593,6 @@ describe('accepting a difference', function () {
         yield 'another total: the order takes it' => ['total', $order(['total' => new \Elcreator\aFina\Events\Money(13300, 'EUR')]), 'equal', true, 'differs'];
         yield 'another total: the order changes' => ['total', $order(['total' => new \Elcreator\aFina\Events\Money(12000, 'EUR')]), 'order_changed', true, 'differs'];
         yield 'a draft: the order changes, its total was edited in Zoho' => ['draft', $order($third), 'order_changed', true, 'differs'];
-        yield 'a draft: rewritten as nobody edited it' => ['draft', function () use ($third): void {
-            DB::table(InvoiceDocuments::TABLE)->update(['drift_note' => null, 'exported_total' => null]);
-            ($this->save)($third);
-        }, 'order_changed', false, 'none'];
         yield 'another language: the order is as it was invoiced again' => ['language', $order([]), 'equal', false, 'none'];
 
         foreach (['lines', 'sent by hand'] as $kind) {

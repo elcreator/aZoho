@@ -32,6 +32,24 @@ beforeEach(function () {
         $invoices[$id] = $values + ['last_modified_time' => $this->fake->now()->format('Y-m-d\TH:i:sO')] + $invoices[$id];
     };
     $this->remote = fn (string $id): array => $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$id];
+    // An invoice Zoho itself calculated another total for, so nobody edited it.
+    $this->calculated = function (float $total, string $trigger = 'manual'): string {
+        $done = false;
+        $this->http->globalResponseMiddleware(function ($response) use (&$done, $total) {
+            $invoice = json_decode((string) $response->getBody(), true)['invoice'] ?? null;
+
+            if ($done || $invoice === null) {
+                return $response;
+            }
+
+            $done = true;
+            ($this->edit)($invoice['invoice_id'], ['total' => $total, 'balance' => $total]);
+
+            return $response->withBody(GuzzleHttp\Psr7\Utils::streamFor(json_encode(['invoice' => ($this->remote)($invoice['invoice_id'])])));
+        });
+
+        return ($this->export)($trigger);
+    };
     // An invoice whose total somebody raised to 133.00 in Zoho, as the status check stored it.
     $this->differing = function (string $trigger = 'on_order'): string {
         $id = ($this->export)($trigger);
@@ -270,10 +288,7 @@ it('ends as equal when the order takes the total of the invoice', function () {
 });
 
 it('never sends or rewrites an accepted draft, and follows the order again once it ended', function () {
-    // Differs although nobody edited it, so an export would rewrite it.
-    $id = ($this->export)('manual');
-    DB::table('azoho_documents')->update(['total' => '133', 'drift_flag' => true]);
-    ($this->edit)($id, ['total' => 133.0, 'balance' => 133.0]);
+    $id = ($this->calculated)(133.0);
     $this->fake->advance(600);
     ($this->accept)();
     $this->fake->clearJournal();
@@ -291,9 +306,7 @@ it('never sends or rewrites an accepted draft, and follows the order again once 
 });
 
 it('does not rewrite a draft accepted while its export was preparing the change', function () {
-    $id = ($this->export)('manual');
-    DB::table('azoho_documents')->update(['total' => '133', 'drift_flag' => true]);
-    ($this->edit)($id, ['total' => 133.0, 'balance' => 133.0]);
+    $id = ($this->calculated)(133.0);
     $this->fake->advance(600);
     $changed = azohoSimpleOrder(['revision' => 2, 'lang' => 'en']);
     $done = false;
@@ -344,9 +357,7 @@ it('leaves the cancellation of the order as it is without an acceptance', functi
 });
 
 it('ends with a rewrite that was on its way when somebody accepted', function () {
-    $id = ($this->export)('manual');
-    DB::table('azoho_documents')->update(['total' => '133', 'drift_flag' => true]);
-    ($this->edit)($id, ['total' => 133.0, 'balance' => 133.0]);
+    $id = ($this->calculated)(133.0);
     $this->fake->advance(600);
     $this->shop->orders['813'] = azohoSimpleOrder(['revision' => 2, 'lang' => 'en']);
     $state = 'waiting';
@@ -366,10 +377,9 @@ it('ends with a rewrite that was on its way when somebody accepted', function ()
 
 it('keeps an acceptance of the draft as it was just rewritten, and ends one of the draft before', function (bool $after, float $total, bool $readable, ?string $ended) {
     $this->package = ['invoice' => ['create_as_draft_only' => true]];
-    $id = ($this->export)();
+    $id = ($this->calculated)($total, 'on_order');
     $this->package = [];
-    DB::table('azoho_documents')->update(['total' => $total, 'drift_flag' => true, 'drift_note' => 'order_changed']);
-    ($this->edit)($id, ['total' => $total, 'balance' => $total]);
+    DB::table('azoho_documents')->update(['drift_flag' => true, 'drift_note' => 'order_changed']);
     $this->fake->advance(600);
     $this->shop->orders['813'] = azohoSimpleOrder(['revision' => 2, 'lang' => 'en']);
     $state = 'waiting';
@@ -392,7 +402,8 @@ it('keeps an acceptance of the draft as it was just rewritten, and ends one of t
         }
 
         // Zoho calculates the same total as before for the new content.
-        $lines = [['name' => 'Rewritten'] + ($this->remote)($id)['line_items'][0]];
+        $lines = ($this->remote)($id)['line_items'];
+        $lines[0]['name'] = 'Rewritten';
         ($this->edit)($id, ['total' => $total, 'balance' => $total, 'line_items' => $lines]);
         $state = 'answered';
         !$after || $accept();
@@ -428,7 +439,7 @@ it('leaves a refund as it is without an acceptance, and holds after it', functio
     $this->fake->advance(600);
     $this->fake->clearJournal();
     ($this->poll)();
-    expect(($this->reads)())->toBe((int) $accept)->and(DB::table('azoho_accepted_differences')->whereNull('ended_at')->count())->toBe((int) $accept);
+    expect(($this->reads)())->toBe(1)->and(DB::table('azoho_accepted_differences')->whereNull('ended_at')->count())->toBe((int) $accept);
 })->with(['accepted' => true, 'not accepted' => false]);
 
 it('is not ended by an order read before the accepted one', function () {

@@ -457,7 +457,11 @@ it('flags an invoice finalized in Zoho before the lost answer to a draft update 
     azohoCatch(fn () => ($this->exporter)()->orderChanged($order, $this->connection));
     // The accountant finalizes it after aZoho read a draft and before it recovers the update.
     $events = new Dispatcher();
-    $events->listen(InvoiceBuilder::PAYLOAD_EVENT, fn () => $this->services['clients']->forConnection($this->connection)->post("/invoices/{$id}/status/sent"));
+    $payloads = 0;
+    // The first one is only compared with the draft.
+    $events->listen(InvoiceBuilder::PAYLOAD_EVENT, function () use (&$payloads, $id) {
+        ++$payloads !== 2 || $this->services['clients']->forConnection($this->connection)->post("/invoices/{$id}/status/sent");
+    });
     ['exporter' => $exporter] = azohoInvoices($this->services, $this->shop, [], $events);
     $receipt = $exporter->orderChanged($order, $this->connection);
 

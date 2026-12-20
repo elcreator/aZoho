@@ -28,6 +28,9 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Reconciliation\Reconciliation;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
+use Elcreator\aFina\Reconciliation\ReconciliationSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
@@ -43,6 +46,8 @@ use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
 use Elcreator\aZoho\Differences\DifferenceAcceptor;
+use Elcreator\aZoho\Differences\InvoiceLedger;
+use Elcreator\aZoho\Differences\ZohoReconciliationSource;
 use Elcreator\aZoho\Http\KernelThrottleStore;
 use Elcreator\aZoho\Http\ThrottleStore;
 use Elcreator\aZoho\Http\ZohoClientFactory;
@@ -240,6 +245,15 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoClientFactory::class)->clock(),
             $app->bound('log') ? $app->make('log') : null,
         ));
+        $this->app->singleton(InvoiceLedger::class, static fn ($app) => new InvoiceLedger(
+            $app->make(Reconciliation::class),
+            $app->make(ReconciliationQueries::class),
+            $app->make(InvoiceBuilder::class),
+            $app->make(InvoiceDocuments::class),
+            $app->make(OrderSource::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->bound('log') ? $app->make('log') : null,
+        ));
         $this->app->singleton(InvoiceExporter::class, static fn ($app) => new InvoiceExporter(
             $app->make(InvoiceBuilder::class),
             $app->make(InvoiceDocuments::class),
@@ -249,6 +263,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(OrderSource::class),
             self::package($app),
             $app->make(OrderClaims::class),
+            $app->make(InvoiceLedger::class),
             // A payment that came before the invoice goes on at once.
             static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(Consumers::invoiceSubject($order->source, $order->localId)),
         ));
@@ -257,6 +272,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(InvoiceDocuments::class),
             $app->make(OrderSource::class),
             $app->make(ZohoClientFactory::class),
+            $app->make(InvoiceLedger::class),
             self::package($app),
         ));
         $this->app->singleton(PaymentRows::class, static fn ($app) => new PaymentRows($app->make(ZohoClientFactory::class)->clock()));
@@ -301,6 +317,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(RefundExporter::class),
             $app->make(ZohoClientFactory::class),
             $app->make(ZohoOperations::class),
+            $app->make(InvoiceLedger::class),
             self::package($app),
         ));
         $this->app->singleton(StatusPoller::class, static fn ($app) => new StatusPoller(
@@ -309,6 +326,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ZohoClientFactory::class),
             $app->make(ExternalReferenceRepository::class),
             $app->make(CheckpointRepository::class),
+            $app->make(InvoiceLedger::class),
             self::package($app),
             $app->bound('log') ? $app->make('log') : null,
             $app->make(PaymentImporter::class),
@@ -330,6 +348,9 @@ class aZohoServiceProvider extends ServiceProvider
             return;
         }
 
+        $this->whenResolved(ReconciliationSources::class, static fn (ReconciliationSources $sources, $app) => $sources->get(ZohoConnections::PROVIDER) ?? $sources->add(
+            new ZohoReconciliationSource(static fn () => $app->make(InvoiceLedger::class), $app->make(ZohoClientFactory::class), $app->make(ConnectionRepository::class)),
+        ));
         $this->whenResolved(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(PaymentImporter::SOURCE) ?? $sources->add(new ZohoReviewSource(
             static fn () => $app->make(Reviews::class),
             static fn () => $app->make(PaymentRows::class),

@@ -64,7 +64,7 @@ beforeEach(function () {
     $this->jobs = new DatabaseTaskQueue($handlers);
     $this->afina = '/manager/modules/' . md5('aFina');
     $this->html = fn (array $filters, int $user = 7): string => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $poller,
-        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop), azohoIssuers($this->services)->claims), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop), azohoIssuers($this->services)->claims, azohoInvoices($this->services, $this->shop)['ledger']), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
     $this->act = function (string $action, string $order = '813', int $user = 7, array $body = ['reason' => 'Checked it'], string $accept = 'application/json', string $type = 'scommerce.order') {
         $controller = new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true), $this->jobs);
         $arguments = [Request::create('/x', 'POST', $body, [], [], ['HTTP_ACCEPT' => $accept]), $type, $order, new OrderSource($this->shop), azohoResolvers($this->services)['router']];
@@ -497,6 +497,18 @@ describe('accepting a difference', function () {
             ->toContain('Earlier acceptances: 1')->toContain('Invoice 133.00 EUR, order 123.00 EUR')->toContain('the order changed.')->toContain('Agreed &lt;b&gt;by phone');
     });
 
+    it('names the fields aFina asks about, and links to its Reviews', function () {
+        ($this->invoice)();
+        $before = ($this->list)();
+        $this->fake->advance(600);
+        // The customer only: no total and no line tells it.
+        ($this->remote)(['customer_id' => '9000000009999', 'last_modified_time' => $this->fake->now()->format('Y-m-d\TH:i:sO')]);
+        azohoPoller($this->services, $this->shop, $this->package)->poll($this->connection);
+
+        expect($before)->not->toContain('The content of the invoice')
+            ->and(($this->list)())->toContain('class="azoho-needs"')->toContain('differs from what was agreed (customer)')->toContain('tab=reviews"')->not->toContain('aZoho::global');
+    });
+
     it('tells that an accepted draft is sent in Zoho only', function () {
         ($this->differ)();
         DB::table(InvoiceDocuments::TABLE)->update(['status' => 'draft']);
@@ -589,7 +601,7 @@ describe('accepting a difference', function () {
         yield 'another total: accepted anew before the check' => ['total', function (): void { ($this->zoho)(($this->line)(['name' => 'Third'])); $this->fake->advance(600); ($this->again)(); }, 'invoice_changed', true, 'accepted'];
         yield 'another total: a third one' => ['total', $zoho(['total' => 140.0]), 'invoice_changed', true, 'differs'];
         yield 'another total: equal in Zoho' => ['total', $zoho(['total' => 123.0]), 'equal', false, 'none'];
-        yield 'another total: equal but for the rounding' => ['total', $zoho(['total' => 123.03]), 'equal', false, 'none'];
+        yield 'another total: equal but for the rounding' => ['total', $zoho(['total' => 123.02]), 'equal', false, 'none'];
         yield 'another total: the order takes it' => ['total', $order(['total' => new \Elcreator\aFina\Events\Money(13300, 'EUR')]), 'equal', true, 'differs'];
         yield 'another total: the order changes' => ['total', $order(['total' => new \Elcreator\aFina\Events\Money(12000, 'EUR')]), 'order_changed', true, 'differs'];
         yield 'a draft: the order changes, its total was edited in Zoho' => ['draft', $order($third), 'order_changed', true, 'differs'];

@@ -17,7 +17,7 @@ use Elcreator\aZoho\Support\Decimal;
  * Zoho, so both sides use the same words. A field Zoho leaves out is unavailable and never becomes empty or zero.
  *
  * What aZoho does not send, such as an account, is unavailable on the shop's side: only a change against what was agreed shows there.
- * Such columns are in `line_details`, as equal `lines` would hide a change in a column only one side knows.
+ * Such columns are in `line_details` and `accounts`, as equal `lines` would hide a change in a column only one side knows.
  */
 final class InvoiceFields
 {
@@ -73,9 +73,10 @@ final class InvoiceFields
                 FieldSpec::decimal('tax_rate', required: false),
                 $code('exemption'),
                 $code('treatment'),
-                $code('account'),
                 FieldSpec::text('description', required: false),
             ], required: false),
+            // Apart from the others, as an acceptance on the Orders tab says nothing about them.
+            FieldSpec::rows('accounts', [$code('account')], required: false),
             FieldSpec::text('status', FieldSpec::STATUS, FieldSpec::EXTERNAL, false, true),
             FieldSpec::text('number', FieldSpec::STATUS, FieldSpec::EXTERNAL, false, true),
             // A void asks unless the order is cancelled.
@@ -173,9 +174,9 @@ final class InvoiceFields
                 'tax_rate' => self::number($line, 'tax_percentage'),
                 'exemption' => self::text($line, 'tax_exemption_id'),
                 'treatment' => self::text($line, 'tax_treatment_code'),
-                'account' => self::text($line, 'account_id'),
                 'description' => self::text($line, 'description'),
             ]),
+            'accounts' => $rows(static fn (array $line): array => ['account' => self::text($line, 'account_id')]),
             'status' => $status ?? new Unavailable(),
             'number' => self::text($invoice, 'invoice_number'),
             'voided' => is_string($status) ? $status === InvoiceDocuments::VOID : new Unavailable(),

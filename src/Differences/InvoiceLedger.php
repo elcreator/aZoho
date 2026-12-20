@@ -8,9 +8,11 @@ use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Reconciliation\Classification;
 use Elcreator\aFina\Reconciliation\DeletionEvidence;
 use Elcreator\aFina\Reconciliation\EntityIdentity;
 use Elcreator\aFina\Reconciliation\FieldComparison;
+use Elcreator\aFina\Reconciliation\FieldSpec;
 use Elcreator\aFina\Reconciliation\Observation;
 use Elcreator\aFina\Reconciliation\ObserveResult;
 use Elcreator\aFina\Reconciliation\Reconciliation;
@@ -33,6 +35,7 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
+use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -43,7 +46,7 @@ final class InvoiceLedger
 {
     /** The fields {@see Content} compares too, so that an acceptance kept by its hashes says something about them. */
     private const ACCEPTED_CONTENT = ['customer', 'currency', 'tax_inclusive', 'vat_treatment', 'tax_treatment', 'place_of_supply', 'tax_exemption', 'vat_number', 'discount', 'shipping',
-        'shipping_tax', 'adjustment', 'total', 'lines'];
+        'shipping_tax', 'adjustment', 'total', 'lines', 'line_details'];
 
     public function __construct(
         private readonly Reconciliation $reconciliation,
@@ -243,13 +246,32 @@ final class InvoiceLedger
         return InvoiceFields::local($draft->payload, self::known($order, $draft->customerId(), self::align($draft->orderTotal, $draft->tolerance, $total), false));
     }
 
-    public function find(Connection $connection, string $invoiceId): ?ReconciliationRecord
+    /**
+     * The fields the open reviews of invoices are about, all invoices at once for a list.
+     *
+     * @param array<string> $invoiceIds
+     * @return array<string, non-empty-list<string>> by invoice id
+     */
+    public function asked(Connection $connection, array $invoiceIds): array
     {
-        return $this->queries->find(self::identity($connection, $invoiceId));
+        $identity = self::identity($connection, '-');
+        $followed = array_filter(InvoiceFields::schema()->fields, static fn (FieldSpec $field) => $field->owner === FieldSpec::EXTERNAL);
+        $asked = [];
+
+        foreach (DB::table(ReconciliationQueries::RECORDS)->where(['provider' => $identity->provider, 'environment' => $identity->environment, 'entity_type' => $identity->entityType,
+            'connection_id' => $identity->connectionId, 'organization' => $identity->organization])->whereIn('stable_id', array_values($invoiceIds))->whereNotNull('review_code')
+            ->get(['stable_id', 'review_code', 'comparison']) as $row) {
+            $comparison = (array) json_decode((string) $row->comparison, true);
+            $fields = array_filter((array) ($comparison['fields'] ?? []), static fn (mixed $class) => !in_array($class, [Classification::UNCHANGED, Classification::CONVERGED, Classification::LOCAL_ONLY], true));
+            $keys = array_keys(array_diff_key($fields, $followed)) ?: array_values((array) ($comparison['overwrites'] ?? []));
+            $asked[(string) $row->stable_id] = $keys ?: [(string) $row->review_code];
+        }
+
+        return $asked;
     }
 
     /** @return array{actor: string, reason: string, at: string}|null who accepted the pair both sides are agreed on; null when nobody did or an export came after it */
-    public function decision(ReconciliationRecord $record): ?array
+    private function decision(ReconciliationRecord $record): ?array
     {
         foreach (array_reverse($this->queries->history($record->id)) as $event) {
             if ($event['event'] === 'agreed') {
@@ -323,10 +345,12 @@ final class InvoiceLedger
         $record = $result->record;
         $comparison = $result->comparison;
         $asked = $comparison === null || $record->reviewCode === null ? [] : [...$comparison->undecided(), ...$comparison->overwrites];
+        // Other lines bring their accounts along; on its own another account is nothing the Orders tab shows.
+        $covered = in_array('lines', $asked, true) ? [...self::ACCEPTED_CONTENT, 'accounts'] : self::ACCEPTED_CONTENT;
         $row = $asked === [] ? null : $this->documents->find($connection, $record->identity->stableId);
         $accepted = $row === null ? null : $this->documents->accepted->open((int) $row->id);
 
-        if ($accepted === null || array_diff($asked, self::ACCEPTED_CONTENT) !== [] || (int) $accepted->hash_version !== Content::VERSION
+        if ($accepted === null || array_diff($asked, $covered) !== [] || (int) $accepted->hash_version !== Content::VERSION
             || $accepted->invoice_hash !== Content::invoice($invoice) || $accepted->order_hash !== Content::order($order)) {
             return false;
         }

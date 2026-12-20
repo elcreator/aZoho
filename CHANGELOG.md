@@ -59,6 +59,11 @@ draft, waits with `AZOHO_SHIPPING_UNMAPPED` until you map one. Finished invoices
 **Upgrade note for accepted differences:** run the migrations; exports, payments, cancellations and the status check need the new table
 `azoho_accepted_differences`. Nothing is accepted by the update. The Orders list no longer shows a difference on void or deleted invoices.
 
+**Upgrade note: the content of invoices is compared.** Run the migrations; one adds two columns to `azoho_documents`. The status check makes 1 more request for each invoice that changed, at most 10
+a run. Old invoices are not read all at once. Accepted differences stay accepted and are passed on to aFina. Three things behave differently: a draft you edited in Zoho is no longer sent, rewritten or voided
+when its total still fits; a draft with an accepted difference no longer follows its order by itself, aFina asks first; and an invoice with an accepted difference is not voided when its order is cancelled.
+A draft exported before the update whose order changes is asked about once in aFina's Reviews. Listeners of `aZoho.InvoicePayload` now also run for comparisons.
+
 **Upgrade note: payments entered in Zoho now pay the order in the shop.** A payment your accountant enters in Zoho Books on an invoice aZoho
 exported is recorded in aFina, and the order counts as paid. This is on by default. On a site that has exported invoices it starts with the day of the
 update: payments entered before are not recorded. Run the migrations with the update, as their time is that start. If you enter such payments in
@@ -68,6 +73,9 @@ the shop reach Zoho another way than by aZoho (`payments.export` = `false`). It 
 
 ### Added
 
+- **Changes of an invoice in Zoho are found at equal totals too.** Before aZoho rewrites, sends, emails or voids an invoice, and after each change in Zoho, it compares the customer, currency, dates,
+  lines, discounts, taxes and accounts with the order and with what was last agreed on. One somebody changed is left alone, and aFina's Reviews tab shows the fields. See
+  [Changes made in Zoho](docs/invoices.md#changes-made-in-zoho).
 - **One invoicing service per order.** aZoho is a document issuer of aFina: it creates an invoice, on its trigger or by hand, only for an
   order aFina gave to Zoho Books. Payments, refunds and cancellations of another service's order end without a request to Zoho, without waiting and
   without stopping the orders after it, and run again when the order is given to Zoho. A payment of several orders records the shares of the orders

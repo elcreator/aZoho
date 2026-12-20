@@ -40,7 +40,7 @@ It is parked in aFina's Deliveries with the reason:
 | --- | --- |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED` | a mapping is missing |
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |
-| `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft whose order changed or whose total you changed in Zoho, or drafts are left to you (`payments.finalize_draft_on_payment`). Other edits of a draft, such as its texts, are kept and do not stop the payment |
+| `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft whose order changed or whose [content](invoices.md#changes-made-in-zoho) you changed in Zoho, or drafts are left to you (`payments.finalize_draft_on_payment`). Edits aZoho does not compare, such as the notes, are kept and do not stop the payment |
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |
 | `AZOHO_POLICY_INVOICE_CUSTOMER` | an invoice belongs to another Zoho customer than the order, or Zoho does not tell whose it is ([below](#whose-invoice-it-is)) |
 | `AZOHO_POLICY_PAYMENT_ALLOCATION` | the answer to a payment was lost, and Zoho has it for another customer, amount or day, or on other invoices, than it was sent |

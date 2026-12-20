@@ -16,6 +16,7 @@ The check **only reads Zoho** and looks only at invoices aZoho exported. Others 
 | was voided | stores it and cancels the document in aFina, once. aFina's event wakes deliveries that wait for the order |
 | was deleted | stores `deleted_remote`, writes one warning to the log and names the invoice on the [Zoho tab](manager.md). The document in aFina stays as it is |
 | was edited to another total | stores the new total and flags the invoice as `edited_in_zoho` when the difference to the order is more than `rounding.tolerance_max`. A flag `order_changed` stays |
+| was edited in any other way, also with the same total | compares the [content](invoices.md#changes-made-in-zoho) with the order and asks in aFina's Reviews |
 
 It never creates an invoice again, not for a void or deleted one either. The status `paid` alone never makes the order paid:
 a credit note or a write-off closes an invoice, too. What pays the order is a payment entered on the invoice in Zoho, see
@@ -43,7 +44,10 @@ check waits or runs, no second one is queued.
 3. It reads the [payments](payments.md#payments-entered-in-zoho) of up to 10 changed invoices: the invoice, the list of its payments and each
    payment aZoho did not send. An invoice whose paid amount is exactly what aZoho sent needs no request. One with a payment that waits
    for a person is read again once a day, one whose payments Zoho did not tell after 6 hours; the log names it.
-4. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
+4. It reads up to 10 invoices by id that Zoho changed since their content was last compared, because a list shows no lines, customer details or taxes of them.
+   aZoho's own writes and new payments change an invoice, too. The others wait for the next run, where those not tried for the longest time come first. Invoices from before the
+   update are read once Zoho changes them, not all at once.
+5. Before these it reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
    changed since they were last compared, as the list does not show their lines. One whose total changed is not read: the list says enough.
    An invoice Zoho gives no time of change for is read once a day.
    The others wait for the next run, where those not tried for the longest time come first. Without accepted differences this costs nothing.
@@ -52,9 +56,10 @@ check waits or runs, no second one is queued.
 | --- | --- |
 | a run without changes | 1 |
 | a day of such runs, by default | 96 |
+| an invoice, each time it changed, also by an export or a payment | 1 |
 | an invoice with payments aZoho did not send, each time it changes | 2, and 1 for each such payment |
 | an invoice closed or lowered by a credit or a write-off, each time it changes | 2 |
-| the most in one run, by default | 30, 10 more with many accepted differences, and 20 with 1 for each payment entered in Zoho |
+| the most in one run, by default | 40, 10 more with many accepted differences, and 20 with 1 for each payment entered in Zoho |
 | the first list, once | 1 for each 200 invoices of the organization changed since aZoho last saw its oldest paid or void invoice |
 
 The first list counts every invoice of the organization, also those aZoho did not export. With 10,000 changed invoices it
@@ -76,9 +81,9 @@ an open one is then read by id, a paid or void one is seen at its next change.
 
 - `poll.enabled` = `false`, in the package config or in the `azoho` object of one connection: no request is sent for it.
 - `poll.interval_minutes` = `0`: only `azoho:poll` starts a check.
-- `reconcile.stale_days` = `0`: invoices are not read by id, so deleted ones are not found.
+- `reconcile.stale_days` = `0`: no open invoices are read by id because of their age, so deleted ones are not found.
 
-Without the check aZoho still updates an invoice whenever it exports, records a payment or cancels.
+Without the check aZoho still updates an invoice whenever it exports, records a payment or cancels, and still compares its content before it writes.
 
 ## Not covered yet
 

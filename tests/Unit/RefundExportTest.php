@@ -92,7 +92,7 @@ it('does nothing with refunds until the owner turns their export on', function (
     ($this->pay)(azohoCapture());
     $outcome = ($this->refund)(azohoRefund(), ['refund' => ['export' => false]]);
 
-    expect((require azohoPath('config/aZoho.php'))['refund']['export'])->toBeFalse()
+    expect((require azohoPath('config/aZoho.php'))['refund']['export'])->toBe('off')
         ->and([$outcome->kind, $outcome->receipt])->toBe([DeliveryOutcome::SUCCEEDED, ['skipped' => 'refund_export_off']])
         ->and(($this->sent)())->toBe([0, 0, 0]);
 });

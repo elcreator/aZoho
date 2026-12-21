@@ -659,25 +659,48 @@ function azohoLater(int $seconds, callable $call): mixed
 }
 
 /** What an event does to the invoices of a connection, over {@see azohoInvoices()}. */
-function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
+function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null,
+    ?array $wired = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package, $events);
-
-    $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
+    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds, 'ledger' => $ledger]
+        = $wired ?? azohoRefunds($services, $shop, $package, $events, $onSettled);
     $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
-    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], $references, $operations, $resolvers['mappings'], $config,
-        new \Elcreator\aZoho\Payments\PaymentRows($services['clients']->clock()));
-    $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
-    $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
-        new \Elcreator\aZoho\Refunds\CreditNoteBuilder(azohoOrderTaxes($services, $resolvers['mappings'], $config), $resolvers['mappings'], $config),
-        new \Elcreator\aZoho\Refunds\CreditNoteDocuments(new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']),
-        $services['clients'], $references, $operations, $config, $onSettled);
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
         new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $ledger, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims);
+}
+
+/**
+ * The refunds of a connection as the provider wires them: credit notes of aZoho, and the accountant's tasks.
+ *
+ * @param \Closure|null $onMatched runs with the source and id of the order when an accountant's credit note fits its refund
+ * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, orders: \Elcreator\aZoho\Orders\OrderSource, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, payments: \Elcreator\aZoho\Payments\PaymentExporter, refunds: \Elcreator\aZoho\Refunds\RefundExporter, accountant: \Elcreator\aZoho\Refunds\AccountantRefunds, reviews: \Elcreator\aZoho\Review\Reviews, ledger: \Elcreator\aZoho\Differences\InvoiceLedger}
+ */
+function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null, ?\Closure $onMatched = null): array
+{
+    $resolvers = azohoResolvers($services, $package);
+    $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
+    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package, $events);
+    $clock = $services['clients']->clock();
+
+    $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
+    $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $payments = new \Elcreator\aZoho\Payments\PaymentExporter($exporter, $services['clients'], $references, $operations, $resolvers['mappings'], $config,
+        new \Elcreator\aZoho\Payments\PaymentRows($clock));
+    $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
+    $reviews = new \Elcreator\aZoho\Review\Reviews($clock);
+    $accountant = new \Elcreator\aZoho\Refunds\AccountantRefunds($exporter, $payments, $documents, $references, $reviews, $clock,
+        new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $onMatched, $services['logger'], azohoConnections());
+    $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
+        new \Elcreator\aZoho\Refunds\CreditNoteBuilder(azohoOrderTaxes($services, $resolvers['mappings'], $config), $resolvers['mappings'], $config),
+        new \Elcreator\aZoho\Refunds\CreditNoteDocuments(new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $clock, $services['logger']),
+        $services['clients'], $references, $operations, $config, $onSettled, $accountant);
+
+    return ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds, 'accountant' => $accountant, 'reviews' => $reviews,
+        'ledger' => $ledger];
 }
 
 /** An item in the fake's books for the line of partial credit notes. */
@@ -696,8 +719,12 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
         static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: 500),
         azohoPackage($package), $services['logger']);
 
+    ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package);
+    $discovery = new \Elcreator\aZoho\Refunds\CreditNoteDiscovery($refunds, $accountant, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aZoho\Review\Reviews($clock), $services['logger']);
+
     return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
-        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $ledger, azohoPackage($package), $services['logger'], $importer);
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $ledger, azohoPackage($package), $services['logger'], $importer, $discovery);
 }
 
 /** The acceptance of differences, wired as the provider wires it. */

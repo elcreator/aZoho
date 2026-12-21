@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Route;
 /**
  * Manager module routes (§25.1), included by `registerRoutingModule()` inside the
  * `modules/{md5('aZoho')}` prefix, the `mgr` middleware (manager session, CSRF) and the module
- * ACL. Every change is a POST. The page checks `azoho_view`, every action `azoho_manage`, from the stored role.
+ * ACL. Every change is a POST. The page checks `azoho_view`, every action `azoho_manage` (those of refunds `azoho_credit_notes`), from the stored role.
  */
 
 $uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -30,4 +30,7 @@ Route::post('/orders/{type}/{order}/push', [TabActionsController::class, 'pushOr
 Route::post('/orders/{type}/{order}/void', [TabActionsController::class, 'voidOrder'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_void');
 // Accepts that the invoice of the order differs from it, as both are now; changes nothing in Zoho.
 Route::post('/orders/{type}/{order}/accept-difference', [TabActionsController::class, 'acceptDifference'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_accept_difference');
+// The accountant's (azoho_credit_notes): approve the reconciliation of a refund, and make tasks of the refunds skipped while refund.export was off.
+Route::post('/refund-tasks/{task}/approve', [TabActionsController::class, 'approveRefund'])->where('task', '[1-9][0-9]{0,17}')->name('azoho.manager.refund_approve');
+Route::post('/connections/{id}/refund-tasks/queue', [TabActionsController::class, 'queueRefunds'])->where('id', $uuid)->name('azoho.manager.refund_queue');
 Route::post('/connections/{id}/disconnect', [ConnectionsController::class, 'disconnect'])->where('id', $uuid)->name('azoho.manager.disconnect');

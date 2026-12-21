@@ -82,6 +82,9 @@ final class PolicyException extends AZohoException
     /** Zoho has the credit note and refused to apply or refund it. */
     public const CREDIT_REFUSED = 'azoho.creditnote.settlement_refused';
 
+    /** A credit note made in Zoho, not by aZoho, may be the one of this refund already. */
+    public const CREDIT_SIMILAR = 'azoho.creditnote.similar';
+
     /** The invoice of a cancelled order has payments or credits, or the shop received money for it (§18). */
     public const CANCEL_WITH_PAYMENTS = 'azoho.policy.cancel_with_payments';
 

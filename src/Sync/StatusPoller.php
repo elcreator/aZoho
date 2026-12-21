@@ -19,6 +19,7 @@ use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Payments\PaymentImporter;
+use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Settings;
@@ -77,6 +78,7 @@ final class StatusPoller
         private readonly array $package,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?PaymentImporter $payments = null,
+        private readonly ?CreditNoteDiscovery $creditNotes = null,
     ) {
     }
 
@@ -93,12 +95,12 @@ final class StatusPoller
 
     /**
      * @param (\Closure(): bool)|null $goOn asked before each request; false ends the run, the next one continues
-     * @return array{pages: int, changed: int, reread: int, deleted: int, payments: int, stopped: string|null} `stopped`: why the run ended early
+     * @return array{pages: int, changed: int, reread: int, deleted: int, payments: int, credit_notes: int, stopped: string|null} `stopped`: why the run ended early
      * @throws AZohoException when Zoho refuses or does not answer; every page handled before is kept
      */
     public function poll(Connection $connection, ?\Closure $goOn = null): array
     {
-        $result = ['pages' => 0, 'changed' => 0, 'reread' => 0, 'deleted' => 0, 'payments' => 0, 'stopped' => null];
+        $result = ['pages' => 0, 'changed' => 0, 'reread' => 0, 'deleted' => 0, 'payments' => 0, 'credit_notes' => 0, 'stopped' => null];
 
         if (!$this->wanted($connection)) {
             return ['stopped' => 'not_wanted'] + $result;
@@ -113,7 +115,7 @@ final class StatusPoller
         $result = $this->changed($connection, $client, $stop, $result);
 
         // Only after a list Zoho answered: a wrong address would answer 404 for every invoice.
-        foreach ([$this->payments(...), $this->compare(...), $this->stale(...)] as $step) {
+        foreach ([$this->payments(...), $this->creditNotes(...), $this->compare(...), $this->stale(...)] as $step) {
             $result = in_array($result['stopped'], [null, 'max_pages', 'filter_ignored'], true) ? $step($connection, $stop, $result) : $result;
         }
 
@@ -221,6 +223,16 @@ final class StatusPoller
     private function payments(Connection $connection, \Closure $stop, array $result): array
     {
         return $this->payments?->run($connection, $stop, $result) ?? $result;
+    }
+
+    /**
+     * @param \Closure(): ?string $stop
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    private function creditNotes(Connection $connection, \Closure $stop, array $result): array
+    {
+        return $this->creditNotes?->run($connection, $stop, $result) ?? $result;
     }
 
     /**

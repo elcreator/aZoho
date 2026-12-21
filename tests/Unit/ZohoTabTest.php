@@ -261,7 +261,7 @@ describe('the place of the tab', function () {
         $tab = $this->app->make(PackageTabs::class)->get('zoho');
         $html = ($tab->render)([], new Ui(null, $this->afina, 'x', 'zoho', []));
 
-        expect([$tab->permission, $tab->label, $tab->filters])->toBe([Permissions::VIEW, 'aZoho::global.tab_zoho', ['connection', 'view', 'q', 'status', 'page']])
+        expect([$tab->permission, $tab->label, $tab->filters])->toBe([Permissions::VIEW, 'aZoho::global.tab_zoho', ['connection', 'view', 'q', 'status', 'page', 'task']])
             ->and($html)->toContain('Ready to export')
             ->and($this->app->make(JobHandlerRegistry::class)->has(MetadataJob::TYPE))->toBeTrue()
             ->and(($this->open)()->headers->get('Location'))->toBe('https://shop.example.test' . $this->afina . '?tab=zoho')

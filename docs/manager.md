@@ -1,14 +1,16 @@
 # The Zoho tab
 
 aZoho has no module of its own: opening **aZoho** in the manager leads to the **Zoho** tab of aFina's module. The tab
-needs the permission `azoho_view`; its buttons need `azoho_manage`, and who lacks it sees the data without them. A role that should open it
+needs the permission `azoho_view`; its buttons need `azoho_manage`, and who lacks it sees the data without them. The accountant's buttons on
+[Refunds](#refunds) need `azoho_credit_notes` instead, which gives no access to the connection settings; give the accountant's role
+`azoho_view` and `azoho_credit_notes`. A role that should open it
 also needs `afina_view` and `exec_module` of the CMS, without which the manager opens no module, and, like every role that signs in to the
 manager, `access_permissions`, `home`, `frames` and `logout`. The tab shows
 what aZoho has stored and never calls Zoho while it opens. Connections, mappings, deliveries and documents stay on
 aFina's own tabs, and the Zoho tab links to them.
 
-It has four parts: **Connections** (readiness, status check and organization, below), [Orders](#orders), [Sync log](#sync-log) and
-[Tasks](#tasks).
+It has five parts: **Connections** (readiness, status check and organization, below), [Orders](#orders), [Refunds](#refunds),
+[Sync log](#sync-log) and [Tasks](#tasks).
 
 On an aFina without package tabs there is no Zoho tab, and the module leads to aFina's Connections tab.
 
@@ -184,6 +186,14 @@ Scripts use `POST orders/scommerce.order/{order}/accept-difference` of the aZoho
 `order_total` and `invoice_total`, and `Accept: application/json`. It answers `{"ok": true, "accepted": 12}`, or with status 409
 `azoho.difference.changed` (other totals by now), `azoho.difference.none` (nothing to accept), `azoho.difference.currency` (the invoice has
 another currency than the order) or `azoho.difference.accepted` (accepted already by somebody else or for another reason).
+
+## Refunds
+
+The refunds left to the accountant while `refund.export` is `accountant` ([how it works](refunds.md#your-accountant-makes-the-credit-notes)),
+newest first, with a filter by order and state: waits for the accountant, differs, fits, approved. *Reconciliation* opens one: what the
+credit note should be, the credit note found in Zoho, and each compared field with the refund's value, Zoho's and the result. Whoever has
+`azoho_credit_notes` approves it there with a reason, and can make tasks of the refunds skipped while refunds were off. The Orders view
+names the task on the invoice it is for.
 
 ## Sync log
 

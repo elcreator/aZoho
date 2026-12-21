@@ -5,6 +5,16 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**`refund.export` takes `off`, `accountant` or `auto`.** `false` and `true` keep working as `off` and `auto`. With `accountant` a refund
+becomes a task for your accountant, who makes the credit note in Zoho; the status check finds it, also one made without aZoho's reference,
+and compares invoice, customer, currency, amount, tax by rate, what was applied, refunded and left, day, payment mode, account and status.
+A fitting one closes the task, is linked to the refund and appears in aFina's documents; one that differs keeps the exact difference; one
+without a refund is reported and never refunded in the shop. A Refunds view on the Zoho tab and `azoho:refund:report` show the
+reconciliation, which the accountant approves with a reason; `azoho:refund:queue` and a button make tasks of refunds skipped while refunds
+were off. The new permission `azoho_credit_notes` allows this without `azoho_manage`; run the migrations. Switching to `auto` never makes a
+credit note for a refund the accountant has, and parks one a hand-made credit note may cover (`AZOHO_CREDITNOTE_SIMILAR`). See
+[Refunds](docs/refunds.md#your-accountant-makes-the-credit-notes).
+
 **Upgrade note: aFina now chooses the invoicing service of each order.** Update aFina to 0.1.81 or later
 and run its migrations; aZoho does not work with an older one and Composer refuses it.
 

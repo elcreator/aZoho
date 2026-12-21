@@ -71,6 +71,7 @@ final class OutcomeMapper
         PolicyException::CREDIT_DRAFT,
         PolicyException::CREDIT_CHANGED,
         PolicyException::CREDIT_REFUSED,
+        PolicyException::CREDIT_SIMILAR,
         PolicyException::CANCEL_WITH_PAYMENTS,
         PolicyException::CANCEL_MANUAL,
         PolicyException::CANCEL_CHANGED,

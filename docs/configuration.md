@@ -161,7 +161,7 @@ Details: [Payments](payments.md).
 
 | Key | Type, default | Per connection | Meaning |
 | --- | --- | --- | --- |
-| `refund.export` | bool, `false` | yes | Turns refunds into credit notes. Off by default, because credit notes were not checked against a real Zoho organization yet. |
+| `refund.export` | string, `off` | yes | `off`: refunds are skipped. `accountant`: each refund is a task for the accountant, who makes the credit note in Zoho, and aZoho compares it ([Refunds](refunds.md#your-accountant-makes-the-credit-notes)). `auto`: aZoho makes the credit note. `false` and `true` of earlier versions mean `off` and `auto`; another value means `off`. Off by default, because credit notes were not checked against a real Zoho organization yet. |
 | `refund.partial_mode` | string, `manual` | yes | A refund of a part of an invoice that names no order lines: `manual` leaves it to you, `single_line` makes one line from the `refund_line` mapping. `proportional` is not built and is refused. |
 
 Refunds also follow `payments.allow_default_account`, `payments.default_account_id`, `payments.defer_max_days` and

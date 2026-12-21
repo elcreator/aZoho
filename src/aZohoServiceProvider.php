@@ -42,6 +42,8 @@ use Elcreator\aZoho\Console\MappingsExportCommand;
 use Elcreator\aZoho\Console\MappingsImportCommand;
 use Elcreator\aZoho\Console\MetadataCommand;
 use Elcreator\aZoho\Console\PollCommand;
+use Elcreator\aZoho\Console\RefundQueueCommand;
+use Elcreator\aZoho\Console\RefundReportCommand;
 use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
@@ -80,7 +82,10 @@ use Elcreator\aZoho\Payments\PaymentMethodCodes;
 use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Readiness\DeliveryCharges;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
+use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Refunds\CreditNoteBuilder;
+use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
+use Elcreator\aZoho\Refunds\RefundBacklog;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
@@ -310,6 +315,35 @@ class aZohoServiceProvider extends ServiceProvider
             self::package($app),
             // The cancellation of the order waits for a settled credit note.
             static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]),
+            $app->make(AccountantRefunds::class),
+        ));
+        $this->app->singleton(AccountantRefunds::class, static fn ($app) => new AccountantRefunds(
+            $app->make(InvoiceExporter::class),
+            $app->make(PaymentExporter::class),
+            $app->make(InvoiceDocuments::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(Reviews::class),
+            $app->make(ZohoClientFactory::class)->clock(),
+            $app->make(DocumentRegistry::class),
+            // The cancellation of the order waits until credit notes cover its invoice.
+            static fn (string $source, string $order) => $app->make(Parking::class)->wake(['source' => $source, 'entity_type' => 'order', 'entity_id' => $order]),
+            $app->bound('log') ? $app->make('log') : null,
+            $app->make(ConnectionRepository::class),
+        ));
+        $this->app->singleton(RefundBacklog::class, static fn ($app) => new RefundBacklog(
+            $app->make(RefundExporter::class),
+            $app->make(AccountantRefunds::class),
+            static fn (): InvoiceDelivery => $app->make(InvoiceDelivery::class),
+        ));
+        $this->app->singleton(CreditNoteDiscovery::class, static fn ($app) => new CreditNoteDiscovery(
+            $app->make(RefundExporter::class),
+            $app->make(AccountantRefunds::class),
+            $app->make(InvoiceExporter::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(Reviews::class),
+            $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(InvoiceCanceller::class, static fn ($app) => new InvoiceCanceller(
             $app->make(InvoiceExporter::class),
@@ -330,6 +364,7 @@ class aZohoServiceProvider extends ServiceProvider
             self::package($app),
             $app->bound('log') ? $app->make('log') : null,
             $app->make(PaymentImporter::class),
+            $app->make(CreditNoteDiscovery::class),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
@@ -407,7 +442,7 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
-            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class]);
+            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class, RefundReportCommand::class, RefundQueueCommand::class]);
         Schedules::everyMinute($this->app, IssuerCommand::NAME);
         $this->schedulePoll();
 

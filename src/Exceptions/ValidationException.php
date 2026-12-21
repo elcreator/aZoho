@@ -52,6 +52,12 @@ final class ValidationException extends AZohoException
     /** An action a person has to give a reason for came without one. */
     public const REASON_MISSING = 'azoho.order.reason_missing';
 
+    /** A refund task without a credit note found in Zoho, or one approved before, cannot be approved. */
+    public const TASK_NOT_APPROVABLE = 'azoho.refund.task_not_approvable';
+
+    /** Refunds can be queued for the accountant only while `refund.export` is `accountant`. */
+    public const NOT_ACCOUNTANT = 'azoho.refund.not_accountant';
+
     /** A listener of `aZoho.InvoicePayload` failed or changed a field it must not. */
     public const PAYLOAD_HOOK = 'azoho.invoice.payload_hook';
 

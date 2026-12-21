@@ -63,6 +63,12 @@ final class OrderInvoices
         return self::open($state) || ($state === null && $this->reference($connection, InvoiceExporter::ATTEMPT, $source, $localId) !== null);
     }
 
+    /** Whether the invoice was created or may have been, also when no invoice is linked yet: a retry has to go to this connection. */
+    public function begun(Connection $connection, string $source, string $localId): bool
+    {
+        return $this->live($connection, $source, $localId) || $this->creating($connection, $source, $localId);
+    }
+
     /** A payment that got its answer but is not linked yet is in Zoho, too. */
     private function paying(Connection $connection, string $invoice): bool
     {

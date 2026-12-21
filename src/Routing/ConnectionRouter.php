@@ -66,7 +66,7 @@ final class ConnectionRouter
             $recorded = $this->references->find(new ReferenceQuery(ZohoConnections::PROVIDER, self::INVOICE_ENTITY, self::orderType($order), $order->localId,
                 $connection->id(), $connection->environment()));
 
-            if ($recorded !== null || $this->invoices->creating($connection, $order->source, $order->localId)) {
+            if ($recorded !== null || $this->invoices->begun($connection, $order->source, $order->localId)) {
                 return $this->usable($connection, $order, 'recorded');
             }
         }

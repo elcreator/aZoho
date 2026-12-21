@@ -33,7 +33,7 @@ The [status check](status.md#credit-notes-made-in-zoho) finds it, also without t
 
 | Field | Fits when |
 | --- | --- |
-| invoice | the credit note was made from the invoice, is applied to it, or has the reference of the refund; and it is applied to no other invoice |
+| invoice | the credit note was made from the invoice; or, made from no invoice, it is applied to it or has the reference of the refund; and it is applied to no other invoice |
 | customer, currency, amount | they are those of the invoice and the refund |
 | tax by rate | the whole invoice credited: the tax of each rate as on the invoice. A part: only rates of the invoice, none larger than there |
 | applied, refunded, left | refunded from it what the shop gave back, the rest applied to the invoice, nothing left on it |

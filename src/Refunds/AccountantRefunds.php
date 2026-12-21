@@ -251,6 +251,9 @@ final class AccountantRefunds
         DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
         $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
         $this->ask($connection, $this->find((int) $task->id), $why);
+        // Another credit note of the customer that found no free task may be the one now.
+        $this->notes($connection)->whereNull('task_id')->where('customer_id', $task->customer_id)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            ->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $this->now()]);
     }
 
     /**
@@ -302,7 +305,8 @@ final class AccountantRefunds
         $applied = array_keys((array) json_decode((string) ($note->applied ?? ''), true));
 
         return DB::table(self::TABLE)->where('connection_id', $connection->id())
-            ->where(static fn (Builder $q) => $q->whereIn('status', self::OPEN)->orWhere('creditnote_id', $note->creditnote_id))
+            // A task keeps the first credit note it was compared with until that one is gone.
+            ->where(static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->whereIn('status', self::OPEN)->whereNull('creditnote_id'))->orWhere('creditnote_id', $note->creditnote_id))
             ->where(static fn (Builder $q) => $q->where('reference', (string) $note->reference)->orWhereIn('invoice_id', array_map('strval', $applied))
                 ->orWhere('customer_id', (string) $note->customer_id))
             ->orderBy('id')->get()->all();

@@ -189,6 +189,27 @@ it('opens the task again when its credit note is voided or deleted in Zoho', fun
     expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null])->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK]);
 });
 
+it('links a second credit note for the same refund to nothing while the first holds its task, and to the task once the first is voided', function () {
+    ($this->refund)();
+    $first = ($this->credit)([], null);
+    ($this->poll)();
+    $second = ($this->credit)();
+    ($this->poll)();
+    $linked = DB::table('azoho_credit_notes')->whereNotNull('task_id')->pluck('creditnote_id')->all();
+
+    expect($linked)->toBe([$first])
+        ->and(($this->task)())->toMatchObject(['status' => AccountantRefunds::DIFFERS, 'creditnote_id' => $first])
+        ->and(json_decode(DB::table(Reviews::TABLE)->where(['code' => Reviews::CREDIT_NOTE_UNMATCHED, 'status' => 'open'])->value('details'), true)['creditnote_id'])->toBe($second);
+
+    ($this->books)()->post("/creditnotes/{$first}/status/void", []);
+    ($this->poll)();
+    ($this->poll)();
+
+    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => $second])
+        ->and(DB::table('azoho_credit_notes')->whereNotNull('task_id')->pluck('creditnote_id')->all())->toBe([$second])
+        ->and(($this->reviews)())->toBe([]);
+});
+
 it('never makes a second credit note after a switch to auto for a refund the accountant has', function () {
     ($this->refund)();
     $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);

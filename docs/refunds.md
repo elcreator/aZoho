@@ -70,7 +70,7 @@ connection settings.
 ### Refunds skipped while refunds were off
 
 They become tasks only when somebody asks: the button on the Refunds view, or `php artisan azoho:refund:queue {connection}`. aZoho looks
-through the latest 500 refund deliveries aFina still has and runs each skipped one again as the consumer saw it. A refund that is a task
+through all the refund deliveries aFina still has, page by page, and runs each skipped one again as the consumer saw it. A refund that is a task
 already, or that aZoho credited, is not taken twice.
 
 ### Never twice

@@ -458,6 +458,36 @@ describe('when a write meets another', function () {
 
         expect(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE);
     });
+
+    it('agrees on the invoice of a create whose answer was lost only when nobody edited it meanwhile', function (array $invoice, array $line, bool $agreed, array $order = []) {
+        $order === [] || $this->shop->orders['813'] = ($this->order)($order);
+        // With a description, so that aZoho sends one.
+        $this->package = ['invoice' => ['create_as_draft_only' => true, 'line_description_template' => '{title}']];
+        $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/invoices');
+        azohoCatch(fn () => ($this->export)());
+        ($invoice === [] && $line === []) || ($this->edit)($invoice, $line);
+        ($this->export)();
+        $history = ($this->record)() === null ? [] : array_column($this->queries->history(($this->record)()->id), 'event');
+        $this->package = ['invoice' => ['line_description_template' => '{title}']];
+        ($this->clean)();
+        ($this->export)();
+
+        expect(in_array('agreed', $history, true))->toBe($agreed)
+            ->and(($this->remote)()['status'])->toBe($agreed ? 'sent' : 'draft')
+            ->and($this->fake->calls('PUT'))->toBe([])
+            ->and(($this->record)()->reviewCode)->toBe($agreed ? null : Reconciliation::NO_BASELINE);
+    })->with([
+        'untouched' => [[], [], true],
+        'untouched, with several lines, a discount and shipping' => [[], [], true, ['lines' => [
+            azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR'), 'lineTotal' => new Money(10000, 'EUR'), 'discountAmount' => new Money(1500, 'EUR')]),
+            azohoLine(['lineKey' => 'l2', 'name' => 'Spare cartridge', 'unitPrice' => new Money(12000, 'EUR'), 'lineTotal' => new Money(12000, 'EUR')]),
+        ], 'total' => new Money(22800, 'EUR'), 'shipping' => ['cost' => '23.00']]],
+        'name of a line' => [[], ['name' => 'Edited in Zoho'], false],
+        'description of a line' => [[], ['description' => 'Edited in Zoho'], false],
+        'item of a line' => [[], ['item_id' => '4600000000001'], false],
+        'discount of a line' => [[], ['discount' => 5.0], false],
+        'due date' => [['due_date' => '2027-01-31'], [], false],
+    ]);
 });
 
 describe('the status check', function () {

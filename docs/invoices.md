@@ -132,6 +132,8 @@ A change of the order alone is no difference anybody has to decide: a draft foll
 - An edit made in the moment between the reading and the write. A rewrite replaces it; after a sending or a void the next reading finds it.
 - What was in Zoho before. An invoice from before this version, or one whose create got no answer and which no longer is as it was sent, has nothing agreed on. If it is equal to the order, that becomes
   the agreed content; otherwise Reviews asks once, without telling which side changed. A draft from before the update whose order changed meanwhile is such a case.
+  "As it was sent" covers everything aZoho sends: the customer, dates, reference, currency and exchange rate, taxes, discount, shipping, adjustment, and each line's item, name,
+  description, quantity, rate, discount and tax. What it does not send, such as the account of a line, or the description when no `line_description_template` is set, is taken as Zoho has it.
 - Credit notes, payments and contacts. They are not compared this way.
 - The time Zoho does not tell: the check finds a changed invoice by its `last_modified_time`. A change that leaves that as it was is found before the next write only.
 

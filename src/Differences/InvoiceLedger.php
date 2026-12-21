@@ -223,7 +223,7 @@ final class InvoiceLedger
     {
         $external = InvoiceFields::external($invoice);
 
-        if ($external->state === Observation::PRESENT && InvoiceFields::digest($external->fields) === $digest) {
+        if ($external->state === Observation::PRESENT && InvoiceFields::digest($external->fields, $digest) === $digest) {
             // The order may have changed since, so what was sent is told by the invoice itself.
             $this->agree($order, $connection, $reference, Observation::present($external->fields), $external, null);
         }

@@ -37,6 +37,11 @@ final class InvoiceFields
     private const AMOUNTS = [...self::NEEDED, 'discount', 'shipping', 'shipping_tax', 'adjustment', 'vat_treatment', 'tax_treatment', 'tax_exemption'];
     private const AMOUNTS_IN_LINES = [...self::NEEDED_IN_LINES, 'discount', 'exemption'];
 
+    /** What a lost create is recognised by: all of the content aZoho sends. */
+    private const DIGEST = ['customer', 'currency', 'reference', 'date', 'due_date', 'exchange_rate', 'tax_inclusive', 'vat_treatment', 'tax_treatment',
+        'place_of_supply', 'tax_exemption', 'discount', 'shipping', 'shipping_tax', 'adjustment'];
+    private const DIGEST_IN_LINES = [...self::AMOUNTS_IN_LINES, 'item', 'name', 'description'];
+
     public static function schema(): EntitySchema
     {
         $code = static fn (string $key, bool $required = false): FieldSpec => FieldSpec::text($key, required: $required, clear: true);
@@ -213,29 +218,66 @@ final class InvoiceFields
     }
 
     /**
-     * A digest of who is invoiced and of the lines with their prices and taxes, to recognise the invoice of a request that got no
-     * answer; null when something of that is not told.
+     * A digest of the content of the invoice that was sent, to recognise the invoice of a request that got no answer, so that an
+     * edit of that content made in Zoho meanwhile is not taken for agreed. What aZoho did not send is left out and named in front of
+     * the hash, so that Zoho's side leaves it out too: an edit of it cannot be told from what Zoho itself filled in. Null when
+     * something needed is not told.
      *
      * @param array<string, mixed> $fields of either side
+     * @param string|null $sent the digest made of what was sent, for Zoho's side; null for the shop's
      */
-    public static function digest(array $fields): ?string
+    public static function digest(array $fields, ?string $sent = null): ?string
     {
-        $plain = static fn (mixed $value): mixed => is_string($value) && is_numeric($value) ? Decimal::round($value, Decimal::SCALE) : $value;
-        $of = static function (array $from, array $keys) use ($plain): ?array {
-            $values = array_map(static fn (string $key) => $plain($from[$key] ?? null), $keys);
+        $lines = is_array($fields['lines'] ?? null) ? array_values($fields['lines']) : null;
 
-            return array_filter($values, static fn (mixed $value) => $value instanceof Unavailable) === [] ? $values : null;
-        };
-        $head = $of($fields, array_diff(self::NEEDED, ['lines']));
-        $lines = is_array($fields['lines'] ?? null) ? array_map(static fn (array $line) => $of($line, self::NEEDED_IN_LINES), $fields['lines']) : [null];
-
-        if ($head === null || in_array(null, $lines, true)) {
+        if ($lines === null) {
             return null;
         }
 
-        sort($lines);
+        $optional = [...array_diff(self::DIGEST, self::NEEDED), ...array_map(static fn (string $key) => 'lines.' . $key, array_diff(self::DIGEST_IN_LINES, self::NEEDED_IN_LINES))];
 
-        return hash('sha256', json_encode([$head, $lines], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        if ($sent === null) {
+            $missing = static fn (array $from, array $keys): array => array_values(array_filter($keys, static fn (string $key) => ($from[$key] ?? null) instanceof Unavailable));
+            $left = $missing($fields, self::DIGEST);
+
+            foreach ($lines as $line) {
+                $left = [...$left, ...array_map(static fn (string $key) => 'lines.' . $key, $missing((array) $line, self::DIGEST_IN_LINES))];
+            }
+
+            $left = array_values(array_unique($left));
+            sort($left);
+        } else {
+            $named = strstr($sent, ':', true);
+
+            if ($named === false) {
+                return null;
+            }
+
+            $left = $named === '' ? [] : explode(',', $named);
+        }
+
+        if (array_diff($left, $optional) !== []) {
+            return null;
+        }
+
+        $plain = static fn (mixed $value): mixed => is_string($value) && is_numeric($value) ? Decimal::round($value, Decimal::SCALE) : $value;
+        // As in taken(): what Zoho leaves out of its answer is no other value, unless it has to be told.
+        $of = static function (array $from, array $keys, array $needed) use ($plain, $sent): ?array {
+            $values = array_map(static fn (string $key) => $sent !== null && !in_array($key, $needed, true) && ($from[$key] ?? null) instanceof Unavailable ? null : $plain($from[$key] ?? null), $keys);
+
+            return array_filter($values, static fn (mixed $value) => $value instanceof Unavailable) === [] ? $values : null;
+        };
+        $inLines = array_values(array_diff(self::DIGEST_IN_LINES, array_map(static fn (string $key) => substr($key, 6), array_filter($left, static fn (string $key) => str_starts_with($key, 'lines.')))));
+        $head = $of($fields, array_values(array_diff(self::DIGEST, $left)), self::NEEDED);
+        $rows = array_map(static fn (mixed $line) => is_array($line) ? $of($line, $inLines, self::NEEDED_IN_LINES) : null, $lines);
+
+        if ($head === null || in_array(null, $rows, true)) {
+            return null;
+        }
+
+        sort($rows);
+
+        return implode(',', $left) . ':' . hash('sha256', json_encode([$left, $head, $rows], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
 
     /**

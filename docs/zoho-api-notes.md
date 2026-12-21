@@ -187,6 +187,7 @@ Read for the accountant's credit notes (`refund.export` = `accountant`); nothing
 | Assumption | State | What aZoho does |
 | --- | --- | --- |
 | `GET /creditnotes?last_modified_time=…` lists the credit notes changed since then, with `customer_id`, `reference_number`, `status`, `total`, `balance`, `last_modified_time` | to verify | Keeps only those of known customers or with a reference `REFUND-…`; a filter Zoho ignores costs requests, not correctness |
+| `GET /creditnotes?customer_id=…` lists only that customer's credit notes, with `creditnote_id`, `reference_number`, `status`, `total` and `currency_code` | to verify | Before it makes a credit note itself, holds the refund for a person when one made by hand has its amount or its reference; filters again by customer, and holds it when the list has more pages |
 | `GET /creditnotes/{id}` has `invoices_credited[].invoice_id` and `amount_applied`, and `invoice_id` of the invoice it was made from | to verify | Without them the credit note fits a refund by its reference, or by customer and amount when only one refund fits |
 | `GET /creditnotes/{id}/refunds` lists `amount`, `date`, `refund_mode` and `from_account_id` | to verify | A missing mode or account is not compared, never taken as equal |
 | `taxes[]` of a credit note and an invoice have `tax_id` or `tax_name` and `tax_amount`, and `line_items[].tax_percentage` tells the rate | to verify | A rate it cannot tell is keyed by the tax name |

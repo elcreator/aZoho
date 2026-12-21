@@ -356,6 +356,54 @@ it('holds a refund in auto mode when a credit note made by hand may be its own',
         ->and(($this->creditNotesSent)())->toBe(2);
 });
 
+it('holds a refund in auto mode when a credit note made by hand is in Zoho before the status check found it', function (array $o, ?float $refund) {
+    ($this->credit)($o, $refund);
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])
+        ->and(($this->creditNotesSent)())->toBe($refund === null ? 1 : 2);
+})->with([
+    'same amount by hand' => [['reference_number' => 'by hand'], 123.0],
+    'the reference of the refund, another amount' => [['line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null],
+]);
+
+it('still makes the credit note in auto mode when what Zoho has by hand cannot be the one of the refund', function (Closure $prepare) {
+    $prepare->call($this);
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)->and(DB::table('azoho_documents')->where('doc_type', 'credit_note')->count())->toBe(1);
+})->with([
+    'another amount' => [function () { ($this->credit)(['reference_number' => 'by hand', 'line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null); }],
+    'void' => [function () {
+        $id = ($this->credit)(['reference_number' => 'by hand'], null);
+        $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$id]['status'] = 'void';
+    }],
+    'nothing' => [function () {}],
+]);
+
+it('makes a second credit note of the same amount for the same customer in auto mode next to aZoho\'s own first one', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814']);
+    ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));
+    $auto = ['refund' => ['export' => 'auto']];
+    $first = ($this->refund)(null, $auto);
+    $second = ($this->refund)(azohoRefund(12300, ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000009', 'provider_ref' => 're_demo_9',
+        'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '814', 'amount_minor' => 12300]]]), $auto);
+
+    expect([$first->kind, $second->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and(DB::table('azoho_documents')->where('doc_type', 'credit_note')->count())->toBe(2)
+        ->and(count(array_unique(array_column(($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes']), 'customer_id'))))->toBe(1);
+});
+
+it('holds a refund in auto mode when Zoho does not list all credit notes of the customer at once', function () {
+    for ($i = 0; $i < 201; $i++) {
+        ($this->credit)(['reference_number' => "by hand {$i}", 'line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null);
+    }
+
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])->and(($this->creditNotesSent)())->toBe(201);
+});
+
 it('does not look for credit notes while refunds are off', function () {
     ($this->credit)();
     ($this->poll)(['refund' => ['export' => 'off']]);

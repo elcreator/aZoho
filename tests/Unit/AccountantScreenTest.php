@@ -148,5 +148,11 @@ it('prints the reconciliation of one refund and records its approval from the co
     [$code, $text] = $run(['task' => $id, '--approve' => true, '--name' => 'Accountant', '--reason' => 'First one checked']);
 
     expect([$code, ($this->task)()->status, ($this->task)()->approval_reason])->toBe([0, AccountantRefunds::APPROVED, 'First one checked'])
-        ->and($run(['task' => $id, '--approve' => true, '--reason' => 'again'])[0])->toBe(1);
+        ->and($run(['task' => $id, '--approve' => true, '--reason' => 'again'])[0])->toBe(1)
+        ->and($run(['task' => $id])[1])->toContain('Approved by Accountant');
+
+    // Its credit note was voided in Zoho since.
+    DB::table(AccountantRefunds::TABLE)->where('id', $id)->update(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null, 'report' => null]);
+
+    expect($run(['task' => $id])[1])->toContain('Approved for an earlier credit note by Accountant');
 });

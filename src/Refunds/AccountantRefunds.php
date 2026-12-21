@@ -241,13 +241,12 @@ final class AccountantRefunds
         return $task;
     }
 
-    /** The credit note no longer fits a task it closed, or is gone: the task waits again. */
+    /**
+     * The credit note no longer fits a task it closed, or is gone: the task waits again, also an approved one. Who approved it and why stay
+     * in the `approved_*` columns and in the resolved review until a new approval.
+     */
     public function lost(Connection $connection, object $task, string $why): void
     {
-        if ($task->status === self::APPROVED) {
-            return;
-        }
-
         DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
         $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
         $this->ask($connection, $this->find((int) $task->id), $why);

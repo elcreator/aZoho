@@ -250,6 +250,20 @@ it('records who approved a reconciliation and why, also one with a difference', 
         ->and(fn () => $accountant->approve($id, 7, 'Accountant', 'again'))->toThrow(Elcreator\aZoho\Exceptions\ValidationException::class, 'only once');
 });
 
+it('opens an approved task again when its credit note is voided, and keeps who approved it', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)([], null);
+    ($this->poll)();
+    $id = (int) ($this->task)()->id;
+    ($this->accountant)()->approve($id, 7, 'Accountant', 'Refunded by bank transfer.');
+    ($this->books)()->post("/creditnotes/{$creditNote}/status/void", []);
+    ($this->poll)();
+
+    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null, 'report' => null, 'approved_by' => 7, 'approval_reason' => 'Refunded by bank transfer.'])
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK])
+        ->and(DB::table(Reviews::TABLE)->where(['code' => Reviews::CREDIT_NOTE_DIFFERS, 'action' => 'approved'])->value('reason'))->toBe('Refunded by bank transfer.');
+});
+
 it('counts what the accountant\'s fitting credit notes gave back towards crediting the whole invoice', function () {
     ($this->refund)();
     ($this->credit)();

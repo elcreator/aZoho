@@ -296,6 +296,7 @@ return [
     'refunds_backlog' => 'Refunds skipped while refunds were off: :connection',
     'refunds_backlog_help' => 'Makes a task for the accountant of each refund that was skipped while refund.export was off, as far as aFina still has it. A refund that is a task already, or that aZoho credited, is not taken again. Nothing is sent to Zoho.',
     'refunds_backlog_button' => 'Make tasks of the skipped refunds',
+    'refunds_backlog_incomplete' => 'Tasks were made of :queued of the :refunds skipped refunds found. The refund deliveries kept changing while they were read, so a skipped refund may not have been looked at. Make the tasks again; a refund that is a task already is not taken twice.',
     'refunds_none' => 'No refunds here.',
     'refunds_amount' => 'Credit note',
     'refunds_returned' => 'Given back',

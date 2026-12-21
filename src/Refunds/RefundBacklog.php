@@ -25,8 +25,8 @@ final class RefundBacklog
     /** The refund deliveries read in one page, the latest first; all pages are looked through. */
     public const READ = 500;
 
-    /** Readings of the whole list at most, while it keeps moving. */
-    public const PASSES = 3;
+    /** Readings of the whole list at most; two at least, as only two equal readings show that it held still. */
+    public const PASSES = 4;
 
     /**
      * @param \Closure(): InvoiceDelivery $delivery
@@ -55,39 +55,43 @@ final class RefundBacklog
         $filter = new DeliveryFilter(PaymentsSubscriber::consumer($connection->id()), [DeliveryStatus::SUCCEEDED], 'PaymentRefunded', withPayload: true);
         $result = ['queued' => 0, 'refunds' => 0, 'failed' => 0, 'complete' => false];
         $seen = [];
+        $previous = null;
 
         // The list has offsets only, latest change first: a delivery that changes or goes meanwhile shifts the pages, and one could be
-        // passed over. Each page starts at the last row of the one before; another row there means the list moved, and it is read again
-        // from the start, until a whole reading finds it unmoved. A delivery read again is not taken twice.
+        // passed over. So the whole list is read again until two readings in a row give the same deliveries in the same order, each
+        // page starting on the last row of the one before. A delivery read again is not taken twice.
         for ($pass = 0; $pass < self::PASSES && !$result['complete']; $pass++) {
-            $result['complete'] = true;
+            $order = [];
+            $moved = false;
             $last = null;
 
             for ($offset = 0; ; $offset += self::READ - 1) {
                 $page = $list($filter, self::READ, $offset);
+                $shifted = $last !== null && ($page[0] ?? null)?->id !== $last;
+                $moved = $moved || $shifted;
+                $new = [];
 
-                $moved = $last !== null && ($page[0] ?? null)?->id !== $last;
-                $moved && $result['complete'] = false;
+                foreach ($page as $delivery) {
+                    $order[$delivery->id] = true;
 
-                $new = array_values(array_filter($page, static fn (DeliveryRecord $delivery): bool => !isset($seen[$delivery->id])));
-
-                foreach ($new as $delivery) {
-                    $seen[$delivery->id] = true;
+                    if (!isset($seen[$delivery->id])) {
+                        $seen[$delivery->id] = true;
+                        $new[] = $delivery;
+                    }
                 }
 
                 $this->queuePage($connection, $new, $result);
 
-                if (count($page) < self::READ) {
-                    break;
-                }
-
                 // Moved and nothing new: the list moved back by a page or more, or does not page at all; the next reading starts over.
-                if ($moved && $new === []) {
+                if (count($page) < self::READ || ($shifted && $new === [])) {
                     break;
                 }
 
                 $last = $page[self::READ - 1]->id;
             }
+
+            $result['complete'] = !$moved && array_keys($order) === $previous;
+            $previous = array_keys($order);
         }
 
         return $result;

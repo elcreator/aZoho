@@ -36,7 +36,7 @@ class RefundQueueCommand extends Command
             }
 
             $this->line("[azoho:refund:queue] {$connection->accountKey()}: {$result['queued']} tasks made of {$result['refunds']} skipped refunds; {$result['failed']} could not be made now."
-                . ($result['complete'] ? '' : ' The deliveries kept changing while they were read: run it again.'));
+                . ($result['complete'] ? '' : ' The deliveries kept changing while they were read, so a skipped refund may not have been looked at: run it again.'));
 
             return self::SUCCESS;
         }

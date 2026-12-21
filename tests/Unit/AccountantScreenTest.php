@@ -183,7 +183,39 @@ it('does not pass over a skipped refund when the list of deliveries moves while 
 
         return [...$first, ...$list];
     }],
+    // Both at once: the next page still begins on the last row read, as the two shifts cancel.
+    'the skipped refund comes first while a delivery read already goes away' => [function (array $list) {
+        $at = array_search('d1', array_map(static fn ($d) => $d->id, $list), true);
+        $first = array_splice($list, $at, 1);
+
+        return [...$first, ...array_slice($list, 1)];
+    }],
 ]);
+
+it('says on the page that the skipped refunds may be incomplete when the deliveries never held still', function () {
+    DB::table(AccountantRefunds::TABLE)->delete();
+    $event = azohoRefund();
+    $consumer = PaymentsSubscriber::consumer($this->connection->id());
+    $skipped = new DeliveryRecord('d1', $consumer, $event->event_id, 'PaymentRefunded', 'afina', 'payment', $event->source_entity_id, 'succeeded', 1, null, '', '',
+        ['skipped' => 'refund_export_off'], null, new DateTimeImmutable('2026-12-11T23:31:00Z'), null, null, null, $event->payload);
+    $calls = 0;
+    // Every reading finds one more delivery than the one before.
+    $moving = new RefundBacklog($this->refunds, $this->accountant, $this->delivery, function () use (&$calls, $skipped, $consumer, $event): array {
+        $calls++;
+
+        return [...array_map(fn (int $i) => new DeliveryRecord("n{$i}", $consumer, "e{$i}", 'PaymentRefunded', 'afina', 'payment', "p{$i}", 'succeeded', 1, null, '', '',
+            ['creditnote_id' => (string) $i], null, null, null, null, null, $event->payload), range(1, $calls)), $skipped];
+    });
+    $page = ($this->controller)(9)->queueRefunds(Request::create('/x', 'POST'), $this->connection->id(), $moving);
+    $json = ($this->controller)(9)->queueRefunds(($this->post)([]), $this->connection->id(), $moving);
+
+    expect($page->getStatusCode())->toBe(200)
+        ->and((string) $page->getContent())->toContain('Tasks were made of 1 of the 1 skipped refunds found.')->toContain('kept changing')
+        ->and(json_decode((string) $json->getContent(), true))->toMatchArray(['ok' => true, 'complete' => false])
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(1)
+        // A reading that held still goes back to the view.
+        ->and(($this->controller)(9)->queueRefunds(Request::create('/x', 'POST'), $this->connection->id(), ($this->backlog)([$skipped]))->getStatusCode())->toBe(303);
+});
 
 it('prints the reconciliation of one refund and records its approval from the console', function () {
     ($this->credit)();

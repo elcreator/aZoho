@@ -39,6 +39,8 @@ use Elcreator\aZoho\Console\MappingsExportCommand;
 use Elcreator\aZoho\Console\MappingsImportCommand;
 use Elcreator\aZoho\Console\MetadataCommand;
 use Elcreator\aZoho\Console\PollCommand;
+use Elcreator\aZoho\Console\RefundQueueCommand;
+use Elcreator\aZoho\Console\RefundReportCommand;
 use Elcreator\aZoho\Contacts\ContactResolver;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
@@ -78,6 +80,7 @@ use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Refunds\CreditNoteBuilder;
 use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
+use Elcreator\aZoho\Refunds\RefundBacklog;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
@@ -310,6 +313,11 @@ class aZohoServiceProvider extends ServiceProvider
             static fn (string $source, string $order) => $app->make(Parking::class)->wake(['source' => $source, 'entity_type' => 'order', 'entity_id' => $order]),
             $app->bound('log') ? $app->make('log') : null,
         ));
+        $this->app->singleton(RefundBacklog::class, static fn ($app) => new RefundBacklog(
+            $app->make(RefundExporter::class),
+            $app->make(AccountantRefunds::class),
+            static fn (): InvoiceDelivery => $app->make(InvoiceDelivery::class),
+        ));
         $this->app->singleton(CreditNoteDiscovery::class, static fn ($app) => new CreditNoteDiscovery(
             $app->make(RefundExporter::class),
             $app->make(AccountantRefunds::class),
@@ -412,7 +420,7 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
-            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class]);
+            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class, RefundReportCommand::class, RefundQueueCommand::class]);
         Schedules::everyMinute($this->app, IssuerCommand::NAME);
         $this->schedulePoll();
 

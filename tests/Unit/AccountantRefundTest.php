@@ -226,7 +226,7 @@ it('records who approved a reconciliation and why, also one with a difference', 
     expect($task)->toMatchObject(['status' => AccountantRefunds::APPROVED, 'approved_by' => 7, 'approved_by_name' => 'Accountant', 'approval_reason' => 'The rest was paid out in cash, see the bank statement.'])
         ->and($task->approved_report)->toBe($task->report)
         ->and(($this->reviews)())->toBe([])
-        ->and(fn () => $accountant->approve($id, 7, 'Accountant', 'again'))->toThrow(InvalidArgumentException::class);
+        ->and(fn () => $accountant->approve($id, 7, 'Accountant', 'again'))->toThrow(Elcreator\aZoho\Exceptions\ValidationException::class, 'only once');
 });
 
 it('counts what the accountant\'s fitting credit notes gave back towards crediting the whole invoice', function () {

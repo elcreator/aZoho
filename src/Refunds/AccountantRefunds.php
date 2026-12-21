@@ -59,6 +59,9 @@ final class AccountantRefunds
     public const FROM_REFUND = 'refund';
     public const FROM_BACKLOG = 'backlog';
 
+    /** Where the tasks made now come from. */
+    private string $origin = self::FROM_REFUND;
+
     /**
      * @param (\Closure(string, string): void)|null $onMatched source and local id of an order whose refund found its credit note
      */
@@ -81,7 +84,7 @@ final class AccountantRefunds
      * @return array<string, mixed> the receipt; no personal data
      * @throws AZohoException
      */
-    public function record(Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $origin = self::FROM_REFUND): array
+    public function record(Connection $connection, IntegrationEvent $event, OrderSnapshot $order): array
     {
         $refunded = PaymentExporter::amount($event);
         $shares = PaymentExporter::shares($event, $refunded, PolicyException::SPLIT_REFUND);
@@ -134,7 +137,7 @@ final class AccountantRefunds
             'payment_mode' => self::optional(fn () => $this->payments->mode($method, $connection)),
             'account_id' => self::optional(fn () => $this->payments->account($method, $connection)),
             'provider_ref' => self::text($event->payload['provider_ref'] ?? null),
-            'origin' => $origin,
+            'origin' => $this->origin,
             'status' => self::WAITING,
             'created_at' => $now,
             'updated_at' => $now,
@@ -148,6 +151,24 @@ final class AccountantRefunds
         $this->notes($connection)->whereNull('task_id')->where('customer_id', $task->customer_id)->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
 
         return self::receipt($task);
+    }
+
+    /**
+     * Runs the work with the tasks it makes marked as coming from there.
+     *
+     * @template T
+     * @param \Closure(): T $work
+     * @return T
+     */
+    public function from(string $origin, \Closure $work): mixed
+    {
+        [$before, $this->origin] = [$this->origin, $origin];
+
+        try {
+            return $work();
+        } finally {
+            $this->origin = $before;
+        }
     }
 
     /**
@@ -236,7 +257,7 @@ final class AccountantRefunds
      * Records that a person checked the report of the task and agrees with it, also with a difference it shows; the task is closed then.
      *
      * @throws ValidationException REASON_MISSING without a reason
-     * @throws \InvalidArgumentException for a task without a credit note, or one approved before
+     * @throws ValidationException TASK_NOT_APPROVABLE for a task without a credit note, or one approved before
      */
     public function approve(int $id, int $userId, ?string $name, string $reason): object
     {
@@ -250,7 +271,7 @@ final class AccountantRefunds
             $task = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
 
             if ($task === null || $task->creditnote_id === null || $task->status === self::APPROVED) {
-                throw new \InvalidArgumentException('Only a task with a credit note found in Zoho can be approved, and only once.');
+                throw new ValidationException(ValidationException::TASK_NOT_APPROVABLE, 'Only a task with a credit note found in Zoho can be approved, and only once.');
             }
 
             $now = $this->now();

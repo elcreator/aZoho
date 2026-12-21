@@ -57,6 +57,12 @@ final class SiteUrls
         return $this->zohoTab() . '&' . http_build_query(['view' => ZohoTab::ORDERS, 'q' => $orderId]);
     }
 
+    /** A refund left to the accountant in the Refunds part of aZoho's tab, or that part. */
+    public function zohoRefund(?string $taskId): string
+    {
+        return $this->zohoTab() . '&' . http_build_query(['view' => ZohoTab::REFUNDS] + ($taskId === null ? [] : ['task' => $taskId]));
+    }
+
     /** Where the callback sends the browser: the module page with the outcome, never input. */
     public function afterCallback(?string $connectionId, ?string $errorCode): string
     {

@@ -25,6 +25,8 @@ use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Refunds\AccountantRefunds;
+use Elcreator\aZoho\Refunds\RefundBacklog;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Support\ManagerAccess;
@@ -38,7 +40,7 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 /**
  * The forms of the Zoho tab in aFina's module ({@see \Elcreator\aZoho\Manager\ZohoTab}). Each needs
- * `azoho_manage` from the stored role, answers a person with a redirect back to the tab (or a page
+ * `azoho_manage` from the stored role, those of refunds `azoho_credit_notes`, answers a person with a redirect back to the tab (or a page
  * that says what was refused) and a script with JSON.
  */
 final class TabActionsController
@@ -121,6 +123,28 @@ final class TabActionsController
         });
     }
 
+    /** Approves the reconciliation of a refund with the credit note the accountant made in Zoho; needs `azoho_credit_notes`. */
+    public function approveRefund(Request $request, string $task, AccountantRefunds $tasks): HttpResponse
+    {
+        $back = $this->urls->zohoRefund($task);
+
+        return $this->act($request, $back, function (int $user) use ($request, $task, $tasks) {
+            $found = $tasks->find((int) $task);
+
+            if ($found === null) {
+                throw new ConnectionStateException(ConnectionStateException::NOT_FOUND, "There is no refund task {$task}.");
+            }
+
+            return ['status' => $tasks->approve((int) $task, $user, $this->access->name($user), self::reason($request))->status];
+        }, Permissions::CREDIT_NOTES);
+    }
+
+    /** Makes tasks of the refunds that were skipped while refund.export was off; needs `azoho_credit_notes`. */
+    public function queueRefunds(Request $request, string $id, RefundBacklog $backlog): HttpResponse
+    {
+        return $this->act($request, $this->urls->zohoRefund(null), fn () => $backlog->queue($this->connections->get($id)), Permissions::CREDIT_NOTES);
+    }
+
     private static function reason(Request $request): string
     {
         $reason = $request->input('reason');
@@ -152,14 +176,15 @@ final class TabActionsController
      * @param string $back where a person is sent afterwards
      * @param callable(int): array<string, mixed> $action gets the manager's user id
      */
-    private function act(Request $request, string $back, callable $action): HttpResponse
+    private function act(Request $request, string $back, callable $action, string $permission = Permissions::MANAGE): HttpResponse
     {
         try {
-            $result = $action($this->access->require(Permissions::MANAGE));
+            $result = $action($this->access->require($permission));
         } catch (AZohoException $e) {
             $status = match ($e->errorCode) {
                 ConnectionStateException::FORBIDDEN => 403,
                 ConnectionStateException::NOT_FOUND, ValidationException::ORDER_NOT_FOUND => 404,
+                ValidationException::TASK_NOT_APPROVABLE, ValidationException::NOT_ACCOUNTANT => 409,
                 ValidationException::REASON_MISSING => 422,
                 default => 409,
             };

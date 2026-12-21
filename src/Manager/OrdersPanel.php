@@ -18,6 +18,8 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Lang;
@@ -42,7 +44,7 @@ final class OrdersPanel
 
     private const DEFAULT_TYPE = 'scommerce.order';
 
-    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders, private readonly OrderClaims $claims)
+    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders, private readonly OrderClaims $claims, private readonly ?AccountantRefunds $refunds = null)
     {
     }
 
@@ -107,11 +109,13 @@ final class OrdersPanel
             $waiting = $this->waiting->of($connection, $orders);
             $queued = array_map(static fn (array $order) => WaitingDeliveries::key(...$order), PushJob::unfinished($connection, $orders));
             $complete = $complete && $waiting['complete'];
+            $tasks = $this->refunds?->ofOrders($connection, array_column($orders, 1)) ?? [];
 
             foreach ($mine as $at => $row) {
                 $key = WaitingDeliveries::key(...self::order($row));
                 $cells[$at] = $this->row($connection, $row, $accepted[(int) $row->id] ?? [], $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1,
-                    $others ? $this->claims->otherService($connection->environment(), ...self::order($row)) : null, $manage, $ui);
+                    $others ? $this->claims->otherService($connection->environment(), ...self::order($row)) : null, $manage, $ui,
+                    array_values(array_filter($tasks[(string) $row->local_id] ?? [], static fn (object $task) => $task->invoice_id === (string) $row->zoho_id)));
             }
         }
 
@@ -162,7 +166,8 @@ final class OrdersPanel
      * @param string|null $other the other service that has the order now
      * @return array{0: list<string>, 1: bool} the cells, and whether the order needs somebody
      */
-    private function row(Connection $connection, object $row, array $accepted, array $waiting, bool $queued, bool $named, ?string $other, bool $manage, Ui $ui): array
+    /** @param list<object> $tasks the refunds of the invoice left to the accountant */
+    private function row(Connection $connection, object $row, array $accepted, array $waiting, bool $queued, bool $named, ?string $other, bool $manage, Ui $ui, array $tasks = []): array
     {
         $url = ZohoLinks::invoice($connection, (string) $row->zoho_id);
         $money = static fn (mixed $amount): string => Decimal::round(Decimal::of((string) $amount), InvoiceBuilder::precision($connection, (string) $row->currency)) . ' ' . $row->currency;
@@ -202,6 +207,10 @@ final class OrdersPanel
         $agreed === null || $attention[] = self::badge(self::t('orders_accepted'), 'is-ok') . ' ' . self::acceptance($agreed, $money, $ui)
             . ($row->status === InvoiceDocuments::DRAFT ? ' ' . self::t('orders_accepted_draft') : '') . ($url === null ? '' : ' ' . self::link($url, 'orders_open', true));
         $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
+        $needs = $needs || array_filter($tasks, static fn (object $task) => in_array($task->status, AccountantRefunds::OPEN, true)) !== [];
+        $attention = array_merge($attention, array_map(static fn (object $task) => self::badge(self::t('refunds_status_' . $task->status), in_array($task->status, AccountantRefunds::OPEN, true) ? 'is-warn' : 'is-ok')
+            . ' ' . self::t('orders_refund_task', ['amount' => PaymentExporter::plain(Decimal::of((string) $task->amount), (string) $task->currency) . ' ' . $task->currency, 'date' => (string) $task->refunded_on])
+            . ' ' . self::link($ui->url(['view' => ZohoTab::REFUNDS, 'task' => (string) $task->id, 'q' => null, 'status' => null, 'page' => null]), 'refunds_report'), $tasks));
         $actions = '';
         // The router refuses an action over any other connection.
         $manage = $manage && ConnectionRouter::exports($connection);

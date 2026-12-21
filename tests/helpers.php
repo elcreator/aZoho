@@ -650,11 +650,12 @@ function azohoLater(int $seconds, callable $call): mixed
 }
 
 /** What an event does to the invoices of a connection, over {@see azohoInvoices()}. */
-function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
+function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null,
+    ?array $wired = null): \Elcreator\aZoho\Delivery\InvoiceDelivery
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds] = azohoRefunds($services, $shop, $package, $events, $onSettled);
+    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds] = $wired ?? azohoRefunds($services, $shop, $package, $events, $onSettled);
     $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],

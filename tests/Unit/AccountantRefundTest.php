@@ -239,6 +239,42 @@ it('reads a credit note again when its refund comes to the shop while it is read
     expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED)->and(($this->reviews)())->toBe([]);
 });
 
+it('compares a credit note made from the invoice of a refund for another customer with that refund', function (bool $refundFirst) {
+    // Another customer of the shop, as the accountant may pick by mistake.
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814', 'customerId' => '16',
+        'customer' => ['type' => 'person', 'name' => 'Peter Horák', 'email' => 'peter@example.test', 'phone' => '+421900000001']]);
+    ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));
+    $other = (string) $this->fake->record('invoices', (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->where('zoho_id', '!=', $this->invoiceId)->value('zoho_id'))['customer_id'];
+    $refundFirst && ($this->refund)();
+    $creditNote = ($this->credit)(['reference_number' => 'by hand', 'invoice_id' => $this->invoiceId]);
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$creditNote]['customer_id'] = $other;
+    ($this->poll)();
+
+    if (!$refundFirst) {
+        expect(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_UNMATCHED]);
+        ($this->refund)();
+        ($this->poll)();
+    }
+
+    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::DIFFERS, 'creditnote_id' => $creditNote])
+        ->and(json_decode(($this->task)()->report, true)['differences'])->toBe(['customer'])
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_DIFFERS]);
+})->with(['the refund first' => [true], 'the credit note first' => [false]]);
+
+it('holds a refund in auto mode when a credit note made by hand from its invoice is for another customer', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814', 'customerId' => '16',
+        'customer' => ['type' => 'person', 'name' => 'Peter Horák', 'email' => 'peter@example.test', 'phone' => '+421900000001']]);
+    ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));
+    $other = (string) $this->fake->record('invoices', (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->where('zoho_id', '!=', $this->invoiceId)->value('zoho_id'))['customer_id'];
+    $creditNote = ($this->credit)(['reference_number' => 'by hand', 'invoice_id' => $this->invoiceId], null);
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$creditNote]['customer_id'] = $other;
+    ($this->poll)();
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])
+        ->and(($this->creditNotesSent)())->toBe(1);
+});
+
 it('does not guess between two refunds of the same customer and amount', function () {
     $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814']);
     ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));

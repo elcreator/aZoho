@@ -238,6 +238,7 @@ final class CreditNoteDiscovery
         $refunds = $this->refundsOf($client, $id);
         $applied = CreditNoteReconciler::applied($detail);
         $this->accountant->notes($connection)->where('id', $note->id)->update(self::state($detail) + [
+            'invoice_id' => self::id($detail['invoice_id'] ?? null),
             'applied' => $applied === [] ? null : json_encode($applied, JSON_THROW_ON_ERROR),
             'refunded' => array_reduce($refunds, static fn (string $sum, array $r) => Decimal::add($sum, is_numeric($r['amount'] ?? null) ? Decimal::of($r['amount']) : '0'), '0'),
             'updated_at' => $this->now()]);
@@ -251,7 +252,7 @@ final class CreditNoteDiscovery
             return 0;
         }
 
-        [$task, $why] = $this->task($connection, $note, (string) ($detail['invoice_id'] ?? ''));
+        [$task, $why] = $this->task($connection, $note);
 
         if ($task === null) {
             $linked === null || $this->accountant->lost($connection, $linked, 'creditnote_changed');
@@ -285,11 +286,10 @@ final class CreditNoteDiscovery
      *
      * @return array{0: ?object, 1: string} the task, or why none: `none` | `ambiguous`
      */
-    private function task(Connection $connection, object $note, string $invoiceId): array
+    private function task(Connection $connection, object $note): array
     {
         $candidates = $this->accountant->candidates($connection, $note);
-        $applied = array_keys((array) json_decode((string) ($note->applied ?? ''), true));
-        $invoices = array_filter(array_merge(array_map('strval', $applied), [$invoiceId]));
+        $invoices = AccountantRefunds::invoicesOf($note);
         $amount = static fn (object $task): bool => (string) $task->currency === (string) $note->currency && $note->total !== null
             && Decimal::cmp(Decimal::of($task->amount), Decimal::of($note->total)) === 0;
 

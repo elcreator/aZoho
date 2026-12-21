@@ -151,7 +151,7 @@ final class AccountantRefunds
         $this->ask($connection, $task);
 
         // A credit note made before the refund came is compared at the next check.
-        $this->notes($connection)->whereNull('task_id')->where('customer_id', $task->customer_id)->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
+        $this->free($connection, $task)->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
 
         return self::receipt($task);
     }
@@ -187,7 +187,7 @@ final class AccountantRefunds
 
         $similar = $this->notes($connection)->whereNull('task_id')->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
             ->where('currency', strtoupper($amount->currency))->where('total', $amount->toDecimalString())
-            ->where(static fn (Builder $q) => $q->where('customer_id', $customerId)->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%'))
+            ->where(static fn (Builder $q) => $q->where('customer_id', $customerId)->orWhere('invoice_id', $invoiceId)->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%'))
             ->orderBy('id')->first();
 
         return $similar === null ? null : ['creditnote_id' => (string) $similar->creditnote_id, 'number' => (string) ($similar->number ?? $similar->creditnote_id)];
@@ -257,8 +257,8 @@ final class AccountantRefunds
         DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
         $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
         $this->ask($connection, $this->find((int) $task->id), $why);
-        // Another credit note of the customer that found no free task may be the one now.
-        $this->notes($connection)->whereNull('task_id')->where('customer_id', $task->customer_id)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+        // Another credit note of the customer or the invoice that found no free task may be the one now.
+        $this->free($connection, $task)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
             ->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $this->now()]);
     }
 
@@ -336,14 +336,27 @@ final class AccountantRefunds
     /** @return list<object> the tasks the credit note may belong to, the oldest first */
     public function candidates(Connection $connection, object $note): array
     {
-        $applied = array_keys((array) json_decode((string) ($note->applied ?? ''), true));
-
         return DB::table(self::TABLE)->where('connection_id', $connection->id())
             // A task keeps the first credit note it was compared with until that one is gone.
             ->where(static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->whereIn('status', self::OPEN)->whereNull('creditnote_id'))->orWhere('creditnote_id', $note->creditnote_id))
-            ->where(static fn (Builder $q) => $q->where('reference', (string) $note->reference)->orWhereIn('invoice_id', array_map('strval', $applied))
+            ->where(static fn (Builder $q) => $q->where('reference', (string) $note->reference)->orWhereIn('invoice_id', self::invoicesOf($note))
                 ->orWhere('customer_id', (string) $note->customer_id))
             ->orderBy('id')->get()->all();
+    }
+
+    /** @return list<string> the invoices a stored credit note was made from or is applied to */
+    public static function invoicesOf(object $note): array
+    {
+        $applied = array_map('strval', array_keys((array) json_decode((string) ($note->applied ?? ''), true)));
+
+        return array_values(array_unique(array_filter(array_merge($applied, [(string) ($note->invoice_id ?? '')]), static fn (string $id) => $id !== '')));
+    }
+
+    /** The credit notes linked to no task that may be the one of this task: of its customer, made from its invoice or applied to it. */
+    private function free(Connection $connection, object $task): Builder
+    {
+        return $this->notes($connection)->whereNull('task_id')->where(static fn (Builder $q) => $q->where('customer_id', $task->customer_id)
+            ->orWhere('invoice_id', (string) $task->invoice_id)->orWhere('applied', 'like', '%' . json_encode((string) $task->invoice_id) . '%'));
     }
 
     /**

@@ -77,7 +77,10 @@ already, or that aZoho credited, is not taken twice.
 
 Switching from `accountant` to `auto` makes no credit note for a refund that has a task, whatever its state: the delivery ends with
 `accountant_task`. Neither does a refund that a credit note made by hand may already cover, one of the same customer or invoice with the same
-amount and currency that belongs to no task; that refund waits under `AZOHO_CREDITNOTE_SIMILAR` until you decide. Switching from `auto` to
+amount and currency that belongs to no task; that refund waits under `AZOHO_CREDITNOTE_SIMILAR` until you decide. As the status check may not
+have found such a credit note yet, aZoho also lists the customer's credit notes in Zoho before it makes one (one request for each 200, at most
+three): one that is not its own with the amount of the refund, or with its reference whatever the amount, holds the refund the same way, and
+so do more than 600 credit notes for the customer or an invoice whose Zoho customer aZoho does not know. Switching from `auto` to
 `accountant` makes no task for a refund aZoho made a credit note of already; one it had not finished stays as it is, finish it in Zoho.
 
 ## Set it up first
@@ -187,7 +190,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone; or the rest of a cancelled order's invoice is not certain: a part was written off, or another credit note is not settled yet |
 | `AZOHO_CREDITNOTE_MISMATCH`, `AZOHO_CREDITNOTE_DRAFT`, `AZOHO_CREDITNOTE_CHANGED` | Zoho has the credit note, but with other amounts, as a draft, or already used, voided or deleted |
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
-| `AZOHO_CREDITNOTE_SIMILAR` | `auto`: a credit note made by hand for the same customer or invoice has the amount of this refund and may be its own |
+| `AZOHO_CREDITNOTE_SIMILAR` | `auto`: a credit note made by hand for the same customer or invoice has the amount or the reference of this refund and may be its own, or aZoho could not read all of the customer's credit notes |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |
 
 A refund of an order that [another service invoices](routing.md#zoho-or-another-invoicing-service) is skipped, and runs again if you give

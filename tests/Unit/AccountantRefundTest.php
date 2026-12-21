@@ -404,15 +404,17 @@ it('holds a refund in auto mode when a credit note made by hand may be its own',
         ->and(($this->creditNotesSent)())->toBe(2);
 });
 
-it('holds a refund in auto mode when a credit note made by hand is in Zoho before the status check found it', function (array $o, ?float $refund) {
+it('holds a refund in auto mode when a credit note made by hand is in Zoho, found by the status check or not yet', function (array $o, ?float $refund, bool $poll) {
     ($this->credit)($o, $refund);
+    $poll && ($this->poll)();
     $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
 
     expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])
         ->and(($this->creditNotesSent)())->toBe($refund === null ? 1 : 2);
 })->with([
-    'same amount by hand' => [['reference_number' => 'by hand'], 123.0],
-    'the reference of the refund, another amount' => [['line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null],
+    'same amount by hand' => [['reference_number' => 'by hand'], 123.0, false],
+    'the reference of the refund, another amount' => [['line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null, false],
+    'the reference of the refund, another amount, found' => [['line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null, true],
 ]);
 
 it('still makes the credit note in auto mode when what Zoho has by hand cannot be the one of the refund', function (Closure $prepare) {
@@ -442,15 +444,38 @@ it('makes a second credit note of the same amount for the same customer in auto 
         ->and(count(array_unique(array_column(($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes']), 'customer_id'))))->toBe(1);
 });
 
-it('holds a refund in auto mode when Zoho does not list all credit notes of the customer at once', function () {
-    for ($i = 0; $i < 201; $i++) {
-        ($this->credit)(['reference_number' => "by hand {$i}", 'line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]], null);
+it('holds a refund in auto mode when the Zoho customer of its invoice is not known', function () {
+    $ref = DB::table('afina_external_refs')->where('external_id', $this->invoiceId)->first();
+    DB::table('afina_external_refs')->where('id', $ref->id)->update(['metadata' => json_encode(['contact_id' => ''] + json_decode($ref->metadata, true))]);
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])->and(($this->creditNotesSent)())->toBe(0);
+});
+
+it('makes no credit note in auto mode when Zoho answers the list of the customer\'s credit notes without a list', function () {
+    $this->fake->inject(Fault::invalidJson(), 'GET', '/books/v3/creditnotes');
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)->and(($this->creditNotesSent)())->toBe(0);
+});
+
+it('reads the customer\'s credit notes page by page in auto mode, and holds the refund when there are more than it reads', function (bool $same, int $other, string $kind) {
+    $first = ($this->credit)(['reference_number' => 'by hand'] + ($same ? [] : ['line_items' => [['name' => 'Part', 'quantity' => 1, 'rate' => 10]]]), null);
+
+    for ($i = 0; $i < $other; $i++) {
+        $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes']["9{$i}"] = ['creditnote_id' => "9{$i}", 'total' => 10.0]
+            + $this->fake->record('creditnotes', $first);
     }
 
     $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
 
-    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])->and(($this->creditNotesSent)())->toBe(201);
-});
+    expect($outcome->kind)->toBe($kind)->and($outcome->code)->toBe($kind === DeliveryOutcome::PARKED ? 'AZOHO_CREDITNOTE_SIMILAR' : $outcome->code);
+})->with([
+    // The first one is the oldest, so on the last page.
+    'by hand on the third page' => [true, 450, DeliveryOutcome::PARKED],
+    'none on three pages' => [false, 450, DeliveryOutcome::SUCCEEDED],
+    'more than three pages' => [false, 600, DeliveryOutcome::PARKED],
+]);
 
 it('does not look for credit notes while refunds are off', function () {
     ($this->credit)();

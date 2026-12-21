@@ -57,6 +57,8 @@ final class RefundExporter
     public const ACCOUNTANT = 'accountant';
 
     private const PREFIX = 'REFUND-';
+    /** Pages of 200 of a customer's credit notes read before one is made; more holds the refund for a person. */
+    private const SIMILAR_PAGES = 3;
     private const MAX_REFERENCE = 50;
 
     /** Shop payment statuses. */
@@ -893,15 +895,26 @@ final class RefundExporter
             throw new PolicyException(PolicyException::CREDIT_SIMILAR, 'The Zoho customer of the invoice is not known, so credit notes made by hand cannot be looked up.', $context);
         }
 
-        $response = $this->clients->forConnection($connection)->get('/creditnotes', ['customer_id' => $customerId, 'per_page' => 200]);
-        $rows = $response->json('creditnotes');
+        $client = $this->clients->forConnection($connection);
+        $rows = [];
 
-        if (!is_array($rows)) {
-            throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the list of credit notes without a list.');
-        }
+        for ($page = 1; ; $page++) {
+            if ($page > self::SIMILAR_PAGES) {
+                throw new PolicyException(PolicyException::CREDIT_SIMILAR, 'Zoho has more credit notes for the customer than aZoho reads; one made by hand may be the one of this refund.', $context);
+            }
 
-        if ((bool) $response->json('page_context.has_more_page', false)) {
-            throw new PolicyException(PolicyException::CREDIT_SIMILAR, 'Zoho has more credit notes for the customer than aZoho reads at once; one made by hand may be the one of this refund.', $context);
+            $response = $client->get('/creditnotes', ['customer_id' => $customerId, 'page' => $page, 'per_page' => 200]);
+            $listed = $response->json('creditnotes');
+
+            if (!is_array($listed)) {
+                throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the list of credit notes without a list.');
+            }
+
+            $rows = array_merge($rows, $listed);
+
+            if ($listed === [] || !(bool) $response->json('page_context.has_more_page', false)) {
+                break;
+            }
         }
 
         // Zoho may ignore a filter it does not take.
@@ -915,7 +928,7 @@ final class RefundExporter
         $own = DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE])->whereIn('zoho_id', $ids)->pluck('zoho_id')->map('strval')->all();
         $own = array_merge($own, array_map(static fn (ExternalReference $r) => $r->externalId,
             $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment())));
-        // Those the status check found were weighed by the accountant's tasks already.
+        // Those the status check found were weighed by their amount already.
         $found = $this->accountant?->notes($connection)->whereIn('creditnote_id', $ids)->pluck('creditnote_id')->map('strval')->all() ?? [];
         $reference = self::reference($refund);
         $sent = $this->attempt($refund, $connection) !== null;
@@ -926,11 +939,11 @@ final class RefundExporter
             $currency = strtoupper((string) ($row['currency_code'] ?? ''));
             $ours = (string) ($row['reference_number'] ?? '') === $reference;
 
-            if (in_array($id, $own, true) || in_array($id, $found, true) || in_array($status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true) || ($ours && $sent)) {
+            if (in_array($id, $own, true) || in_array($status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true) || ($ours && $sent)) {
                 continue;
             }
 
-            $same = ($currency === '' || $currency === strtoupper($share->currency)) && is_numeric($row['total'] ?? null)
+            $same = !in_array($id, $found, true) && ($currency === '' || $currency === strtoupper($share->currency)) && is_numeric($row['total'] ?? null)
                 && Decimal::cmp(Decimal::of($row['total']), $share->toDecimalString()) === 0;
 
             if ($ours || $same) {

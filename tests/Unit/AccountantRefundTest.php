@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Refunds\AccountantRefunds;
+use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
 use Elcreator\aZoho\Refunds\CreditNoteReconciler;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
@@ -14,6 +15,7 @@ use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Testing\Fault;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     azohoBoot();
@@ -200,6 +202,33 @@ it('compares the task with a credit note made before the refund came to the shop
     ($this->poll)();
 
     expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED)->and(($this->reviews)())->toBe([]);
+});
+
+it('finishes the task of a refund on a retry when its first run failed after making it', function () {
+    ($this->credit)(['reference_number' => 'by hand', 'invoice_id' => $this->invoiceId]);
+    ($this->poll)();
+    $sent = ($this->creditNotesSent)();
+    // The question to the accountant cannot be stored: the run fails after the task was made.
+    Schema::rename(Reviews::TABLE, 'azoho_reviews_away');
+    $failed = ($this->refund)();
+    Schema::rename('azoho_reviews_away', Reviews::TABLE);
+
+    expect($failed->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(0)
+        ->and(DB::table(CreditNoteDiscovery::TABLE)->value('state'))->not->toBe(CreditNoteDiscovery::DUE);
+
+    $retry = ($this->refund)();
+
+    expect($retry->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(1)
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_UNMATCHED, Reviews::CREDIT_NOTE_TASK])
+        ->and(DB::table(CreditNoteDiscovery::TABLE)->value('state'))->toBe(CreditNoteDiscovery::DUE);
+
+    ($this->refund)();
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED)->and(($this->reviews)())->toBe([])
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(1)->and(($this->creditNotesSent)())->toBe($sent);
 });
 
 it('tells a person of a credit note for a customer of the shop without a refund, and gives nothing back in the shop', function () {

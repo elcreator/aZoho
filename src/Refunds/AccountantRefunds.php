@@ -146,14 +146,17 @@ final class AccountantRefunds
             'updated_at' => $now,
         ];
 
-        DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'refund_key' => $refund] + $values);
-        $task = $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.');
-        $this->ask($connection, $task);
+        // One transaction: a retry finds either no task or one whose question and credit notes to compare are stored with it.
+        return DB::transaction(function () use ($connection, $refund, $values, $now): array {
+            DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'refund_key' => $refund] + $values);
+            $task = $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.');
+            $this->ask($connection, $task);
 
-        // A credit note made before the refund came is compared at the next check.
-        $this->free($connection, $task)->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
+            // A credit note made before the refund came is compared at the next check.
+            $this->free($connection, $task)->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
 
-        return self::receipt($task);
+            return self::receipt($task);
+        });
     }
 
     /**

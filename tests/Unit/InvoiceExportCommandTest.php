@@ -5,12 +5,15 @@
 use Elcreator\aFina\Events\Money;
 use Elcreator\aZoho\Console\InvoiceExportCommand;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Console\OutputStyle;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
+
+require_once __DIR__ . '/../issuers.php';
 
 beforeEach(function () {
     $this->app = azohoBoot();
@@ -22,6 +25,7 @@ beforeEach(function () {
     ['exporter' => $exporter, 'orders' => $orders] = azohoInvoices($this->services, $this->shop);
     $this->app->instance(InvoiceExporter::class, $exporter);
     $this->app->instance(OrderSource::class, $orders);
+    $this->app->instance(\Elcreator\aZoho\Issuer\OrderClaims::class, azohoIssuers($this->services)->claims);
     $this->app->instance(ConnectionRouter::class, azohoResolvers($this->services)['router']);
     $this->run = function (string $order): array {
         $command = new InvoiceExportCommand();
@@ -66,4 +70,18 @@ it('warns that the order changed after its invoice was finalized, not of a diffe
 
     expect($text)->toContain('The order changed after its invoice')
         ->and($text)->not->toContain('differs');
+});
+
+it('refuses an order of another service by its name, also when no route takes the order', function () {
+    $set = azohoIssuers($this->services);
+    $set->registry->register(new AzohoOtherIssuer());
+    $set->rules = ['live' => [['provider' => 'fakturoid']]];
+    [$code, $text] = ($this->run)('813');
+    azohoMapping(MappingDomains::ROUTE, 'country:CZ', 'shop-new');
+    [$unrouted, $same] = ($this->run)('813');
+
+    expect([$code, $unrouted])->toBe([1, 1])
+        ->and($text)->toContain('azoho.order.other_issuer')->toContain('Fakturoid')
+        ->and($same)->toBe($text)
+        ->and($this->fake->records('invoices'))->toBe([]);
 });

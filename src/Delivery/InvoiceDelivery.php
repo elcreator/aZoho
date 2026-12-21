@@ -6,6 +6,7 @@ namespace Elcreator\aZoho\Delivery;
 
 use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Subject;
@@ -13,13 +14,15 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\DeferredException;
+use Elcreator\aZoho\Exceptions\MappingException;
+use Elcreator\aZoho\Exceptions\NotOurOrder;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\OutcomeMapper;
 use Elcreator\aZoho\Invoices\InvoiceCanceller;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
-use Elcreator\aZoho\Orders\OrderJournal;
+use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentRows;
@@ -28,10 +31,13 @@ use Elcreator\aZoho\Routing\ConnectionRouter;
 
 /**
  * What an event does to the invoices, payments and credit notes of one connection (§9.2, §14.1, §16, §17). The event only says which
- * order; the order is always read from the shop. An order another connection takes is skipped.
+ * order; the order is always read from the shop. An order another connection takes is skipped, and so is one aFina gave to
+ * another invoicing service, unless Zoho has an invoice of it.
  */
 final class InvoiceDelivery
 {
+    private const ELSEWHERE = 'routed_elsewhere';
+
     public function __construct(
         private readonly ZohoConnections $connections,
         private readonly OrderSource $orders,
@@ -41,7 +47,8 @@ final class InvoiceDelivery
         private readonly PaymentExporter $payments,
         private readonly RefundExporter $refunds,
         private readonly InvoiceCanceller $canceller,
-        private readonly OrderJournal $journal = new OrderJournal(),
+        private readonly OrderStatusHistoryInterface $history,
+        private readonly OrderClaims $claims,
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
     ) {
     }
@@ -60,19 +67,26 @@ final class InvoiceDelivery
             return self::skipped('backfill');
         }
 
+        $fires = fn (OrderSnapshot $order, Connection $connection): bool => $created && $this->trigger->for($order, $connection) === InvoiceTrigger::ON_ORDER;
+
         return $this->run($connectionId, [[$event->source, $event->source_entity_id]], fn (OrderSnapshot $order, Connection $connection): array => match (true) {
             // A deleted order voids nothing, also one that was cancelled first.
             $order->status === InvoiceCanceller::CANCELLED && !$order->deleted => $this->cancelled($order, $connection, $event),
             !$created => $this->changed($order, $connection, $event),
-            $this->trigger->for($order, $connection) !== InvoiceTrigger::ON_ORDER => ['skipped' => 'trigger', 'order' => $order->localId],
+            !$fires($order, $connection) => ['skipped' => 'trigger', 'order' => $order->localId],
             default => $this->exporter->export($order, $connection, InvoiceTrigger::ON_ORDER, null, $event),
-        });
+        }, $fires);
     }
 
-    /** A person asked for the order: its invoice is made, or brought up to date, with the same keys an event has. A new one stays a draft. */
-    public function push(string $connectionId, string $source, string $orderId): DeliveryOutcome
+    /**
+     * A person asked for the order: its invoice is made, or brought up to date, with the same keys an event has. A new one stays a draft.
+     *
+     * @param string $actor who asked, such as `manager:5`
+     */
+    public function push(string $connectionId, string $source, string $orderId, string $actor = ''): DeliveryOutcome
     {
-        return $this->run($connectionId, [[$source, $orderId]], fn (OrderSnapshot $order, Connection $connection): array => $this->exporter->export($order, $connection, InvoiceTrigger::MANUAL));
+        return $this->run($connectionId, [[$source, $orderId]], fn (OrderSnapshot $order, Connection $connection): array => $this->exporter->export($order, $connection, InvoiceTrigger::MANUAL, actor: $actor),
+            static fn (): bool => true, actor: $actor);
     }
 
     /**
@@ -83,22 +97,23 @@ final class InvoiceDelivery
      */
     private function cancelled(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
     {
-        ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+        $change = $this->history->change($event);
         // Nothing else looks at a cancelled order again.
         $this->exporter->accepted($order, $connection);
 
-        return $before === InvoiceCanceller::CANCELLED || ($after !== null && $after !== InvoiceCanceller::CANCELLED)
+        return $change->entered([InvoiceCanceller::CANCELLED]) === false
             ? ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId]
-            : $this->canceller->cancel($order, $connection, $event, $before !== null && $after !== null);
+            : $this->unlessForeign($order, fn (): array => $this->canceller->cancel($order, $connection, $event, $change->entered([InvoiceCanceller::CANCELLED]) === true));
     }
 
     /** @return array<string, mixed> */
     private function changed(OrderSnapshot $order, Connection $connection, IntegrationEvent $event): array
     {
         if (InvoiceExporter::exportable($order)) {
-            ['before' => $before, 'after' => $after] = $this->journal->statuses($event);
+            $change = $this->history->change($event);
 
-            if ($before === InvoiceCanceller::CANCELLED && $after !== InvoiceCanceller::CANCELLED) {
+            if ($change->before === InvoiceCanceller::CANCELLED && $change->after !== InvoiceCanceller::CANCELLED) {
+                $this->claims->refuseForeign($order);
                 $this->canceller->reinstated($order, $connection);
             }
         }
@@ -122,10 +137,12 @@ final class InvoiceDelivery
         $method = is_string($event->payload['method_code'] ?? null) ? $event->payload['method_code'] : null;
         $paidAt = Timestamp::parse((string) ($event->payload['captured_at'] ?? $event->occurred_at)) ?? Timestamp::parse($event->occurred_at);
 
+        $fires = fn (OrderSnapshot $order, Connection $connection): bool => $this->trigger->for($order, $connection, $method) === InvoiceTrigger::ON_PAYMENT;
+
         return $orders === [] ? self::skipped('no_order') : $this->run($connectionId, $orders,
-            fn (OrderSnapshot $order, Connection $connection): array => $this->trigger->for($order, $connection, $method) !== InvoiceTrigger::ON_PAYMENT
-                ? ['skipped' => 'trigger', 'order' => $order->localId]
-                : $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event),
+            fn (OrderSnapshot $order, Connection $connection): array => $fires($order, $connection) ? $this->exporter->export($order, $connection, InvoiceTrigger::ON_PAYMENT, $paidAt, $event)
+                : $this->unlessForeign($order, static fn (): array => ['skipped' => 'trigger', 'order' => $order->localId]),
+            $fires,
             // Money entered or collected in Zoho is there already; only its order needs an invoice. A policy of the site may hide the provider.
             ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER || PaymentRows::imported($event->source_entity_id) ? null : $event);
     }
@@ -145,7 +162,28 @@ final class InvoiceDelivery
         };
 
         return $skipped !== null ? self::skipped($skipped)
-            : $this->run($connectionId, $orders, fn (OrderSnapshot $order, Connection $connection): array => $this->refunds->record($connection, $event, $order));
+            : $this->run($connectionId, $orders, fn (OrderSnapshot $order, Connection $connection): array => $this->unlessForeign($order, fn (): array => $this->refunds->record($connection, $event, $order)));
+    }
+
+    /**
+     * Work that is no reason to choose the service of an order. Whenever it ends without an invoice in Zoho for an order of another
+     * service, aFina is told so, and runs the delivery again when the order is given to Zoho.
+     *
+     * @param \Closure(): array<string, mixed> $work
+     * @return array<string, mixed>
+     * @throws NotOurOrder
+     */
+    private function unlessForeign(OrderSnapshot $order, \Closure $work): array
+    {
+        $this->claims->refuseForeign($order);
+        $receipt = $work();
+
+        // A create without an answer was looked up meanwhile, and there is no invoice.
+        if (isset($receipt['skipped'])) {
+            $this->claims->refuseForeign($order);
+        }
+
+        return $receipt;
     }
 
     /** @return list<array{0: string, 1: string}> source and local id of the orders of a payment event */
@@ -170,14 +208,16 @@ final class InvoiceDelivery
      *
      * @param list<array{0: string, 1: string}> $orders source and local id
      * @param \Closure(OrderSnapshot, Connection): array<string, mixed> $export
+     * @param (\Closure(OrderSnapshot, Connection): bool)|null $fires whether this is when the order gets its invoice
      * @param IntegrationEvent|null $payment the capture to record once every order is done
+     * @param string $actor who asked for it by hand
      */
-    private function run(string $connectionId, array $orders, \Closure $export, ?IntegrationEvent $payment = null): DeliveryOutcome
+    private function run(string $connectionId, array $orders, \Closure $export, ?\Closure $fires = null, ?IntegrationEvent $payment = null, string $actor = ''): DeliveryOutcome
     {
         $connection = $this->connections->get($connectionId);
 
         if ($connection->status() !== 'active') {
-            return DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, 'AZOHO_AUTH_NOT_CONNECTED: the Zoho connection is not active.', OutcomeMapper::AUTH_WAIT_SECONDS);
+            return $this->inactive($connection, $orders, $fires, $actor);
         }
 
         $payment = $payment !== null && $this->payments->enabled($connection) ? $payment : null;
@@ -189,21 +229,38 @@ final class InvoiceDelivery
         $receipts = [];
         $failures = [];
         $mine = [];
+        $foreign = [];
+        $elsewhere = [];
 
-        foreach ($orders as [$source, $id]) {
+        foreach ($orders as $at => [$source, $id]) {
+            $order = null;
+
             try {
                 $order = $this->orders->get($id);
-                $skipped = $this->notMine($order, $source, $connection);
-                $receipts[] = $skipped ?? $export($order, $connection);
+                $skipped = $this->notMine($order, $source, $connection, $fires, $actor);
+
+                if ($payment !== null && count($orders) > 1 && ($skipped['skipped'] ?? null) === self::ELSEWHERE) {
+                    $this->assertOfZoho($order, $fires);
+                    $elsewhere[] = $order;
+                }
+
+                $receipts[$at] = $skipped ?? $export($order, $connection);
 
                 if ($skipped === null) {
-                    $mine[] = $order;
+                    $mine[$at] = $order;
                 }
             } catch (NotFoundException) {
-                $receipts[] = ['skipped' => 'order_not_found', 'order' => $id];
+                $receipts[$at] = ['skipped' => 'order_not_found', 'order' => $id];
             } catch (\Throwable $e) {
+                if ($e instanceof NotOurOrder && !$e->undecided()) {
+                    $receipts[$at] = self::foreign($e, $id);
+                    $foreign[] = $order;
+
+                    continue;
+                }
+
                 $wakeOn = [Consumers::mappingSubject($connection->environment()), ['source' => $source, 'entity_type' => 'order', 'entity_id' => $id]];
-                $failures[] = $this->outcomes->map($e, null, $e instanceof DeferredException && $e->subject !== null ? [...$wakeOn, $e->subject] : $wakeOn,
+                $failures[] = $this->outcomes->map($e, null, $e instanceof DeferredException ? [...$wakeOn, ...self::invoiceWakes($e, [$order])] : $wakeOn,
                     $this->payments->deadline($connection));
             }
         }
@@ -214,23 +271,103 @@ final class InvoiceDelivery
             return $failed;
         }
 
-        $done = static fn (array $receipts): array => count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts];
-
-        return $payment === null || $mine === [] ? DeliveryOutcome::succeeded($done($receipts))
-            : $this->recordPayment($connection, $payment, $mine, $receipts, $done);
+        return $payment === null || $mine === [] ? DeliveryOutcome::succeeded(self::receipt($receipts))
+            : $this->recordPayment($connection, $payment, $mine, $foreign, $elsewhere, $receipts);
     }
 
-    /** @return array{skipped: string, order: string}|null why this connection does not take the order */
-    private function notMine(OrderSnapshot $order, string $source, Connection $connection): ?array
+    /**
+     * @return array{skipped: string, order: string}|null why this connection does not take the order
+     * @throws NotOurOrder also instead of waiting for a route or a connection
+     */
+    private function notMine(OrderSnapshot $order, string $source, Connection $connection, ?\Closure $fires = null, string $actor = ''): ?array
     {
-        $why = match (true) {
-            $order->source !== $source => 'other_source',
-            $order->environment !== $connection->environment() => 'other_environment',
-            $this->router->forOrder($order)->id() !== $connection->id() => 'routed_elsewhere',
-            default => null,
-        };
+        try {
+            $why = match (true) {
+                $order->source !== $source => 'other_source',
+                $order->environment !== $connection->environment() => 'other_environment',
+                $this->router->forOrder($order)->id() !== $connection->id() => self::ELSEWHERE,
+                default => null,
+            };
+        } catch (MappingException $e) {
+            $this->assertOurs($order, $connection, $fires, $actor);
+
+            throw $e;
+        }
 
         return $why === null ? null : ['skipped' => $why, 'order' => $order->localId];
+    }
+
+    /**
+     * One order of a payment for several, which the routes lead to another connection: that stops the whole payment, unless another
+     * service has the order or gets it now.
+     *
+     * @throws NotOurOrder
+     */
+    private function assertOfZoho(OrderSnapshot $order, ?\Closure $fires): void
+    {
+        $routed = $this->router->forOrder($order);
+        $expected = $this->claims->expected($order);
+
+        if ($expected !== null && !$expected->undecided() && $fires !== null && InvoiceExporter::exportable($order) && $fires($order, $routed)) {
+            $this->claims->claim($order, $routed);
+        }
+
+        $this->claims->refuseForeign($order);
+    }
+
+    /**
+     * Before the delivery waits for a connection: only an order of Zoho waits for it, and nobody else's holds up the others.
+     *
+     * @throws NotOurOrder
+     */
+    private function assertOurs(OrderSnapshot $order, Connection $connection, ?\Closure $fires, string $actor): void
+    {
+        $routed = $this->router->fit($order)->connection;
+
+        if ($fires !== null && InvoiceExporter::exportable($order) && ($routed === null || $routed->id() === $connection->id()) && !$this->claims->held($order) && $fires($order, $connection)) {
+            $this->claims->claim($order, $routed, $actor);
+        }
+
+        $this->claims->refuseForeign($order, $actor);
+    }
+
+    /** @param list<array{0: string, 1: string}> $orders source and local id */
+    private function inactive(Connection $connection, array $orders, ?\Closure $fires, string $actor): DeliveryOutcome
+    {
+        $receipts = [];
+        $undecided = [];
+
+        foreach ($orders as [$source, $id]) {
+            try {
+                $order = $this->orders->get($id);
+                $order->source !== $source || $order->environment !== $connection->environment() || $this->assertOurs($order, $connection, $fires, $actor);
+            } catch (NotOurOrder $e) {
+                $e->undecided() ? $undecided[] = $this->outcomes->map($e) : $receipts[] = self::foreign($e, $id);
+
+                continue;
+            } catch (\Throwable) {
+                // Looked at again once the connection is back.
+            }
+
+            return DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, 'AZOHO_AUTH_NOT_CONNECTED: the Zoho connection is not active.', OutcomeMapper::AUTH_WAIT_SECONDS);
+        }
+
+        return self::combine($undecided) ?? DeliveryOutcome::succeeded(self::receipt($receipts));
+    }
+
+    /** @return array<string, mixed> aFina's receipt for an order of another service */
+    private static function foreign(NotOurOrder $e, string $order): array
+    {
+        return (array) $e->decision->outcome()?->receipt + ['order' => $order];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $receipts one per order
+     * @return array<string, mixed>
+     */
+    private static function receipt(array $receipts): array
+    {
+        return count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts];
     }
 
     /**
@@ -245,7 +382,7 @@ final class InvoiceDelivery
         foreach ($orders as [$source, $id]) {
             try {
                 $order = $this->orders->get($id);
-                $this->notMine($order, $source, $connection) !== null || $mine[] = $order;
+                $this->notMine($order, $source, $connection) !== null || $this->claims->foreign($order) || $mine[] = $order;
             } catch (\Throwable) {
                 // The export tells what is wrong with the order.
             }
@@ -271,40 +408,53 @@ final class InvoiceDelivery
     }
 
     /**
-     * @param list<OrderSnapshot> $orders the orders of the payment this connection takes
-     * @param list<array<string, mixed>> $receipts one per order of the payment
-     * @param \Closure(list<array<string, mixed>>): array<string, mixed> $done
+     * @param array<int, OrderSnapshot> $orders the orders of the payment this connection takes, under the keys of their receipts
+     * @param list<OrderSnapshot> $foreign its orders that other services invoice; their share is left out
+     * @param list<OrderSnapshot> $elsewhere its orders that go to another Zoho connection, as far as a service is chosen for them
+     * @param array<int, array<string, mixed>> $receipts one per order of the payment
      */
-    private function recordPayment(Connection $connection, IntegrationEvent $payment, array $orders, array $receipts, \Closure $done): DeliveryOutcome
+    private function recordPayment(Connection $connection, IntegrationEvent $payment, array $orders, array $foreign, array $elsewhere, array $receipts): DeliveryOutcome
     {
         try {
             // A cancelled order never gets an invoice, so its money has nothing to wait for and its share is left out; one on the way counts.
             $invoiced = array_filter($orders, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->adoptLost($order, $connection) !== null);
 
             if ($invoiced === []) {
-                return DeliveryOutcome::succeeded($done($receipts));
+                return DeliveryOutcome::succeeded(self::receipt($receipts));
             }
 
-            if (count($orders) !== count($receipts)) {
+            if (count($orders) + count($foreign) !== count($receipts)) {
                 throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment also covers orders this Zoho connection does not take.');
             }
 
-            $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)));
+            $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)), $foreign);
         } catch (\Throwable $e) {
-            $wakeOn = self::paymentWakes($connection, $orders);
+            $wakeOn = [...self::paymentWakes($connection, array_values($orders)), ...array_map(OrderClaims::subject(...), $elsewhere)];
 
-            // Only the missing invoice: this run tells of every one it exported, so waiting for such would wake it again and again.
-            if ($e instanceof DeferredException && $e->subject !== null) {
-                $wakeOn[] = $e->subject;
+            if ($e instanceof DeferredException) {
+                array_push($wakeOn, ...self::invoiceWakes($e, array_values($orders)));
             }
 
             return $this->outcomes->map($e, null, $wakeOn, $this->payments->deadline($connection));
         }
 
         // As the invoices are now, with the payment on them.
-        $receipts = array_map(fn (OrderSnapshot $order, array $receipt) => $this->exporter->describe($order, $connection) ?? $receipt, $orders, $receipts);
+        $receipts = array_filter(array_map(fn (OrderSnapshot $order) => $this->exporter->describe($order, $connection), $orders)) + $receipts;
+        ksort($receipts);
 
-        return DeliveryOutcome::succeeded($done($receipts) + ['payment' => $recorded]);
+        return DeliveryOutcome::succeeded(self::receipt($receipts) + ['payment' => $recorded]);
+    }
+
+    /**
+     * What ends the wait for an invoice: that one, and the choice of another service. Not every invoice: a run tells of all it exported,
+     * so waiting for such would wake it again and again.
+     *
+     * @param list<OrderSnapshot> $orders
+     * @return list<array{source: string, entity_type: string, entity_id: string}>
+     */
+    private static function invoiceWakes(DeferredException $e, array $orders): array
+    {
+        return [...array_filter([$e->subject]), ...array_map(OrderClaims::subject(...), $orders)];
     }
 
     /**

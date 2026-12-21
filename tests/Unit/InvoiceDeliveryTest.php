@@ -2,12 +2,17 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\PaymentMethod;
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\EventValidator;
@@ -220,9 +225,12 @@ it('wires the export in the service provider, and nothing while the package is o
     $this->app->singleton(EventPublisher::class, fn ($app) => new OutboxPublisher($app->make(SubscriptionRegistry::class), 'eu'));
     $this->app->singleton(DocumentRegistry::class, fn ($app) => new DocumentRegistry($app->make(EventPublisher::class)));
     $this->app->singleton(OperationRunner::class, fn () => new DatabaseOperationRunner());
+    $this->app->bind(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class, fn () => new \Elcreator\aFina\Commerce\JournalOrderStatusHistory());
     $this->app->instance(Factory::class, new Factory());
     $this->app->singleton(\Elcreator\aFina\Finance\ProviderRegistry::class);
     $this->app->singleton(\Elcreator\aFina\Review\ReviewSources::class);
+    $this->app->singleton(IssuerRegistry::class);
+    $this->app->singleton(DocumentIssuers::class, fn ($app) => new DocumentIssuers($app->make(IssuerRegistry::class), fn () => [], new DocumentQueries(), new DeliveryOperations(), new CheckpointRepository()));
     (new aZohoServiceProvider($this->app))->register();
 
     expect($this->app->make(SubscriptionRegistry::class)->handledConsumers())->toHaveCount($enabled ? 2 : 0)
@@ -230,6 +238,7 @@ it('wires the export in the service provider, and nothing while the package is o
         ->and($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('zoho') !== null)->toBe($enabled)
         ->and($this->app->make(\Elcreator\aZoho\Sync\StatusPoller::class))->toBeInstanceOf(\Elcreator\aZoho\Sync\StatusPoller::class)
         ->and($this->app->make(InvoiceDelivery::class))->toBeInstanceOf(InvoiceDelivery::class)
+        ->and($this->app->make(\Elcreator\aZoho\Issuer\AnswerWatch::class)->refresh())->toContain('live')
         ->and($this->app->make(\Elcreator\aZoho\Differences\DifferenceAcceptor::class))->toBeInstanceOf(\Elcreator\aZoho\Differences\DifferenceAcceptor::class);
 })->with([true, false]);
 

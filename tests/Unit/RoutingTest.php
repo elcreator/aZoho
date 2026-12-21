@@ -12,7 +12,6 @@ use Elcreator\aZoho\Exceptions\ConfigurationException;
 use Elcreator\aZoho\Exceptions\MappingException;
 use Elcreator\aZoho\Http\OutcomeMapper;
 use Elcreator\aZoho\Mappings\MappingDomains;
-use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
@@ -123,7 +122,7 @@ it('reads the order through the kernel order provider only', function () {
             return azohoOrder(['localId' => $localId]);
         }
     };
-    $router = new ConnectionRouter($this->services['connections'], new Mappings(new \Elcreator\aFina\Mappings\MappingRepository()), new ExternalReferenceRepository(), new OrderSource($provider));
+    $router = azohoRouter($this->services['connections'], orders: new OrderSource($provider));
 
     expect($router->forOrderId('901')->id())->toBe($this->sk->id())
         ->and($provider->asked)->toBe(['901'])

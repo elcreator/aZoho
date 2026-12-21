@@ -5,6 +5,16 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**Upgrade note: aFina now chooses the invoicing service of each order.** Update aFina to 0.1.81 or later
+and run its migrations; aZoho does not work with an older one and Composer refuses it.
+
+- If Zoho Books is your only invoicing service, set nothing. One thing changes: an order without the buyer's country now waits in
+  aFina's Reviews instead of getting an invoice.
+- If another package issues documents too, such as aFinaFakturoid, set `document_issuers.rules` of aFina **before updating**. Without rules
+  every new order waits in the Reviews, unless a service has to issue for it by law. Orders that have a Zoho invoice stay with Zoho; those with
+  documents of two services are shown there as conflicts.
+- A new scheduled command, `azoho:issuer:refresh`, runs every minute. It sends nothing to Zoho.
+
 **Upgrade note:** add aFina's OAuth callback URL (`https://your-site/afina/oauth/callback`, or the one aFina's
 connection card shows) as a redirect URI of your client in the Zoho API Console. Connections connected with 0.1.7
 keep working without a reconnect; press Test on their aFina card once, so it shows them as connected.
@@ -58,6 +68,11 @@ the shop reach Zoho another way than by aZoho (`payments.export` = `false`). It 
 
 ### Added
 
+- **One invoicing service per order.** aZoho is a document issuer of aFina: it creates an invoice, on its trigger or by hand, only for an
+  order aFina gave to Zoho Books. Payments, refunds and cancellations of another service's order end without a request to Zoho, without waiting and
+  without stopping the orders after it, and run again when the order is given to Zoho. A payment of several orders records the shares of the orders
+  Zoho invoices; before, it was refused. The Orders list names the other service and offers no export. `azoho.route` still chooses between Zoho
+  connections. See [Zoho or another invoicing service](docs/routing.md#zoho-or-another-invoicing-service).
 - **Payments entered in Zoho pay the order.** The status check records a payment entered in Zoho Books on an exported invoice as money for its order: in
   full, in parts, or the share of a payment for several invoices. Payments aZoho sent are never recorded again, and recorded ones never sent back. What is not certain,
   such as an order paid on the site too, an excess or an unknown payment mode, waits in aFina's Reviews with the answers **Real payment** and
@@ -178,6 +193,8 @@ the shop reach Zoho another way than by aZoho (`payments.export` = `false`). It 
 
 ### Changed
 
+- An order whose first export got no answer stays with its connection when the routes change, so it cannot get a second invoice in another one.
+- A cancellation is confirmed through aFina's public order status history instead of its internal table.
 - **The invoice export can be switched on only when the readiness check is passed**, on aFina's form,
   in `afina:connection:update` and in the agent tools alike (aFina with the organization field on its form). An export that is on already stays on and keeps
   exporting, and its other settings save as before; the tab warns about what is missing. Once switched off, it needs

@@ -63,7 +63,7 @@ beforeEach(function () {
     $this->registry->register(StatusJob::TYPE, new StatusJob($this->services['connections'], $this->poller, $this->services['clients']));
     $this->afina = '/manager/modules/' . md5('aFina');
     $this->html = fn (array $filters = [], int $user = 7) => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user), $this->jobs, $this->poller,
-        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop)), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop), azohoIssuers($this->services)->claims), new LogPanel(), new TasksPanel()))->render($filters, new Ui(null, $this->afina, 'csrf-of-the-session', 'zoho', $filters));
     $this->urls = new SiteUrls('https://shop.example.test/', 'https://shop.example.test/manager/', true);
     $this->post = fn (string $id, int $user = 7, string $accept = 'text/html') => (new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user), $this->urls, $this->jobs))
         ->refreshMetadata(Request::create('/x', 'POST', [], [], [], ['HTTP_ACCEPT' => $accept]), $id);
@@ -294,7 +294,7 @@ describe('the place of the tab', function () {
 
                         public function __call(string $name, array $arguments): self
                         {
-                            $name !== 'cron' || $this->added[$this->command] = $arguments[0];
+                            !in_array($name, ['cron', 'everyMinute'], true) || $this->added[$this->command] = $arguments[0] ?? '* * * * *';
 
                             return $this;
                         }
@@ -307,7 +307,7 @@ describe('the place of the tab', function () {
         expect($added)->toBe($expected)
             ->and($this->app->make(JobHandlerRegistry::class)->has(StatusJob::TYPE))->toBeTrue()
             ->and($this->app->make(StatusPoller::class)->wanted(azohoConnections()->get($this->id)))->toBeFalse();
-    })->with(['default' => [15, ['azoho:poll' => '*/15 * * * *']], 'off' => [0, []]]);
+    })->with(['default' => [15, ['azoho:issuer:refresh' => '* * * * *', 'azoho:poll' => '*/15 * * * *']], 'off' => [0, ['azoho:issuer:refresh' => '* * * * *']]]);
 
     it('is not there on an aFina without package tabs, and the module page leads to the connections', function () {
         ($this->boot)(false);

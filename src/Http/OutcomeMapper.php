@@ -12,6 +12,7 @@ use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\MappingException;
+use Elcreator\aZoho\Exceptions\NotOurOrder;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\RateLimitException;
 use Elcreator\aZoho\Exceptions\TransientException;
@@ -21,6 +22,7 @@ use Elcreator\aZoho\Exceptions\ZohoAuthException;
 /**
  * Turns an aZoho failure into the kernel's DeliveryOutcome (§22.3, KR-11):
  *
+ * - another invoicing service's order, or nobody's yet: aFina's own outcome, skipped or parked;
  * - rate limits: a deferred wait until `retryAt` (no attempt spent);
  * - auth: an inactive wait of one hour (no attempt spent; the consumer pauses until reconnect);
  * - transient: a retry, after Retry-After when Zoho sent one, else
@@ -95,6 +97,10 @@ final class OutcomeMapper
     {
         if (!$error instanceof AZohoException) {
             return DeliveryOutcome::retry(SecretMask::redact($error->getMessage()), $attempt !== null ? $this->times->transientDelay($attempt) : null);
+        }
+
+        if ($error instanceof NotOurOrder && ($outcome = $error->decision->outcome()) !== null) {
+            return $outcome;
         }
 
         $reason = $error->deliveryReason();

@@ -11,8 +11,11 @@ use Elcreator\aFina\Manager\Ui;
 use Elcreator\aZoho\Delivery\OrdersSubscriber;
 use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Differences\AcceptedDifferences;
+use Elcreator\aZoho\Exceptions\NotOurOrder;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
@@ -39,7 +42,7 @@ final class OrdersPanel
 
     private const DEFAULT_TYPE = 'scommerce.order';
 
-    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders)
+    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders, private readonly OrderClaims $claims)
     {
     }
 
@@ -89,6 +92,8 @@ final class OrdersPanel
         $rows = array_slice($rows, 0, self::PAGE);
         $complete = true;
         $cells = [];
+        // aFina tells one order at a time, so a list asks only in a shop with several services.
+        $others = $q !== '' || $this->claims->besideOthers();
         $accepted = AcceptedDifferences::of(array_map(static fn (object $row) => (int) $row->id, $rows));
 
         foreach ($shown as $connection) {
@@ -105,7 +110,8 @@ final class OrdersPanel
 
             foreach ($mine as $at => $row) {
                 $key = WaitingDeliveries::key(...self::order($row));
-                $cells[$at] = $this->row($connection, $row, $accepted[(int) $row->id] ?? [], $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1, $manage, $ui);
+                $cells[$at] = $this->row($connection, $row, $accepted[(int) $row->id] ?? [], $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1,
+                    $others ? $this->claims->otherService($connection->environment(), ...self::order($row)) : null, $manage, $ui);
             }
         }
 
@@ -153,9 +159,10 @@ final class OrdersPanel
     /**
      * @param list<object> $accepted every acceptance of the difference of this invoice, the latest first
      * @param list<DeliveryRecord> $waiting
+     * @param string|null $other the other service that has the order now
      * @return array{0: list<string>, 1: bool} the cells, and whether the order needs somebody
      */
-    private function row(Connection $connection, object $row, array $accepted, array $waiting, bool $queued, bool $named, bool $manage, Ui $ui): array
+    private function row(Connection $connection, object $row, array $accepted, array $waiting, bool $queued, bool $named, ?string $other, bool $manage, Ui $ui): array
     {
         $url = ZohoLinks::invoice($connection, (string) $row->zoho_id);
         $money = static fn (mixed $amount): string => Decimal::round(Decimal::of((string) $amount), InvoiceBuilder::precision($connection, (string) $row->currency)) . ' ' . $row->currency;
@@ -168,6 +175,10 @@ final class OrdersPanel
             default => '',
         };
         $attention = [];
+
+        if ($other !== null) {
+            $attention[] = self::t($open ? 'orders_other_issuer_open' : 'orders_other_issuer', ['service' => $other]);
+        }
 
         if ($row->status === InvoiceDocuments::DELETED) {
             $attention[] = self::t('orders_deleted');
@@ -187,7 +198,7 @@ final class OrdersPanel
         }
 
         $due = array_filter($waiting, WaitingDeliveries::isDue(...));
-        $needs = $attention !== [] || count($waiting) > count($due);
+        $needs = count($attention) > ($other === null || $open ? 0 : 1) || count($waiting) > count($due);
         $agreed === null || $attention[] = self::badge(self::t('orders_accepted'), 'is-ok') . ' ' . self::acceptance($agreed, $money, $ui)
             . ($row->status === InvoiceDocuments::DRAFT ? ' ' . self::t('orders_accepted_draft') : '') . ($url === null ? '' : ' ' . self::link($url, 'orders_open', true));
         $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
@@ -197,7 +208,7 @@ final class OrdersPanel
 
         if ($queued) {
             $attention[] = self::badge(self::t('orders_queued'));
-        } elseif ($manage && $open) {
+        } elseif ($manage && $open && $other === null) {
             $actions .= self::push((string) $row->local_type, (string) $row->local_id, 'orders_push_again', $ui, true);
         }
 
@@ -236,6 +247,7 @@ final class OrdersPanel
     private function none(array $connections, ?string $known, string $type, string $q, bool $manage, Ui $ui): string
     {
         $source = substr($type, 0, -strlen('.order'));
+        $other = $known === null ? null : $this->other($q);
         $waits = [];
         $queued = false;
 
@@ -246,8 +258,21 @@ final class OrdersPanel
 
         return '<p>' . self::t($known === null ? 'orders_unknown' : 'orders_none', ['order' => $q]) . ' '
             . self::link($ui->url(['tab' => 'deliveries', 'order' => $q]), 'orders_deliveries') . '</p>'
+            . ($other === null ? '' : '<p class="af-muted">' . self::e($other->userMessage()) . '</p>')
             . implode('', array_map(static fn (DeliveryRecord $delivery) => '<p class="af-alert af-warn">' . self::waits($delivery, $q, $ui) . '</p>', $waits))
-            . ($queued ? '<p>' . self::badge(self::t('orders_queued')) . '</p>' : ($manage && $known !== null && array_filter($connections, ConnectionRouter::exports(...)) !== [] ? self::push($known, $q, 'orders_push', $ui) : ''));
+            . ($queued ? '<p>' . self::badge(self::t('orders_queued')) . '</p>' : ($manage && $known !== null && ($other === null || $other->undecided()) && array_filter($connections, ConnectionRouter::exports(...)) !== [] ? self::push($known, $q, 'orders_push', $ui) : ''));
+    }
+
+    /** Why an export by hand would be refused: another service has the order, or nobody is chosen yet. */
+    private function other(string $order): ?NotOurOrder
+    {
+        try {
+            $order = $this->orders->get($order);
+
+            return InvoiceExporter::exportable($order) || $this->claims->foreign($order) ? $this->claims->expected($order) : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** `{source}.order` of an order of the shop; null when it has none or cannot say. */

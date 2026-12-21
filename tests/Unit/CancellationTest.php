@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\JournalOrderStatusHistory;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentStatus;
@@ -13,7 +14,6 @@ use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\SCommerce\OrderIngest;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
-use Elcreator\aZoho\Orders\OrderJournal;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -126,15 +126,16 @@ it('asks a person when nothing tells that the event cancelled the order', functi
         ->and(($this->voids)())->toBe(0);
 })->with(['aFina sees the order for the first time' => ['OrderCreated', true], 'another order source' => ['OrderUpdated', false]]);
 
-it('reads the statuses as aFina stores them with its order events', function () {
+it('reads the statuses aFina keeps of its order events', function () {
     $ingest = new OrderIngest(new OutboxPublisher(new SubscriptionRegistry(), 'eu'));
     $row = ['id' => 813, 'cost' => '123.00', 'currency' => 'EUR', 'payment_status' => 0, 'created_at' => '2026-12-07 10:00:00', 'updated_at' => '2026-12-07 10:00:00'];
-    $statuses = fn (int $status) => (new OrderJournal())->statuses($ingest->ingest(['status' => $status] + $row)->record->event);
+    $of = fn ($event) => array_intersect_key((array) (new JournalOrderStatusHistory())->change($event), ['before' => 1, 'after' => 1]);
+    $statuses = fn (int $status) => $of($ingest->ingest(['status' => $status] + $row)->record->event);
 
     expect($statuses(3))->toBe(['before' => null, 'after' => 3])
         ->and($statuses(9))->toBe(['before' => 3, 'after' => 9])
         ->and($statuses(2))->toBe(['before' => 9, 'after' => 2])
-        ->and((new OrderJournal())->statuses(azohoOrderEvent()))->toBe(['before' => null, 'after' => null]);
+        ->and($of(azohoOrderEvent()))->toBe(['before' => null, 'after' => null]);
 });
 
 it('voids nothing once the order is deleted, also one whose cancellation was parked', function (string $type) {

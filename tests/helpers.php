@@ -62,8 +62,11 @@ function azohoBoot(bool $migrate = true): Container
     $GLOBALS['azohoConnectionId'] = null;
 
     if ($migrate) {
+        // Each require of a migration declares a new anonymous class that is never freed: load each once.
+        static $migrations = [];
+
         foreach ([...azohoMigrations('aFina'), ...azohoMigrations()] as $file) {
-            (require $file)->up();
+            ($migrations[$file] ??= require $file)->up();
         }
 
         $GLOBALS['azohoConnectionId'] = azohoConnection()->id();
@@ -418,10 +421,44 @@ function azohoResolvers(array $services, array $package = []): array
         'mappings' => $mappings,
         'contacts' => new \Elcreator\aZoho\Contacts\ContactResolver($services['clients'], $references, $mappings, $operations, $package),
         'items' => new \Elcreator\aZoho\Items\ItemResolver($services['clients'], $references, $mappings, $operations, $package),
-        'router' => new \Elcreator\aZoho\Routing\ConnectionRouter($services['connections'], $mappings, $references),
+        'router' => azohoRouter($services['connections'], $mappings),
         'importer' => new \Elcreator\aZoho\Mappings\MappingImporter($mappings, $services['connections']),
         'exporter' => new \Elcreator\aZoho\Mappings\MappingExporter($mappings, $services['connections']),
     ];
+}
+
+function azohoRouter(\Elcreator\aZoho\Connections\ZohoConnections $connections, ?\Elcreator\aZoho\Mappings\Mappings $mappings = null, ?\Elcreator\aZoho\Orders\OrderSource $orders = null): \Elcreator\aZoho\Routing\ConnectionRouter
+{
+    $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
+
+    return new \Elcreator\aZoho\Routing\ConnectionRouter($connections, $mappings ?? new \Elcreator\aZoho\Mappings\Mappings(new \Elcreator\aFina\Mappings\MappingRepository()), $references,
+        new \Elcreator\aZoho\Issuer\OrderInvoices($references, new \Elcreator\aFina\Operations\OperationQueries()), $orders);
+}
+
+/** aFina's real choice of the invoicing service, with Zoho in it; `rules` are the `document_issuers.rules` of the site. Kept in the container, so a test and its exports share one. */
+function azohoIssuers(array $services): object
+{
+    $app = Container::getInstance();
+
+    if (!$app->bound('azoho.test.issuers')) {
+        $set = new class () {
+            public array $rules = [];
+            public \Elcreator\aFina\Documents\Issuers\IssuerRegistry $registry;
+            public \Elcreator\aFina\Documents\Issuers\DocumentIssuers $issuers;
+            public \Elcreator\aZoho\Issuer\ZohoIssuer $zoho;
+            public \Elcreator\aZoho\Issuer\OrderClaims $claims;
+        };
+        $set->registry = new \Elcreator\aFina\Documents\Issuers\IssuerRegistry();
+        $set->issuers = new \Elcreator\aFina\Documents\Issuers\DocumentIssuers($set->registry, static fn () => $set->rules, new \Elcreator\aFina\Documents\DocumentQueries(),
+            new \Elcreator\aFina\Delivery\DeliveryOperations(), new \Elcreator\aFina\Checkpoints\CheckpointRepository());
+        $set->zoho = new \Elcreator\aZoho\Issuer\ZohoIssuer($services['connections'], azohoRouter($services['connections']),
+            new \Elcreator\aZoho\Issuer\OrderInvoices(new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aFina\Operations\OperationQueries()));
+        $set->registry->register($set->zoho);
+        $set->claims = new \Elcreator\aZoho\Issuer\OrderClaims($set->zoho, static fn () => $set->issuers, static fn () => $set->registry);
+        $app->instance('azoho.test.issuers', $set);
+    }
+
+    return $app->make('azoho.test.issuers');
 }
 
 /** Whether this aFina lists choices after connect, so aZoho's form carries the organization field. */
@@ -550,7 +587,7 @@ function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     $orders = new \Elcreator\aZoho\Orders\OrderSource($shop);
     $documents = new \Elcreator\aZoho\Invoices\InvoiceDocuments($publisher, new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']);
     $exporter = new \Elcreator\aZoho\Invoices\InvoiceExporter(azohoInvoiceBuilder($services, $package, $events), $documents, $services['clients'],
-        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, $onCreated);
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, azohoIssuers($services)->claims, $onCreated);
 
     return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders];
 }
@@ -631,7 +668,7 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
-        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $config));
+        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims);
 }
 
 /** An item in the fake's books for the line of partial credit notes. */

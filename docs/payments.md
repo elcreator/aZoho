@@ -27,6 +27,8 @@ mapping. `payments.export = false` keeps aZoho from recording payments at all.
 - A deposit and the rest are two payments of the same invoice.
 - One payment for several orders of one customer is one Zoho payment applied to all their invoices. A payment of orders
   of several customers is not split: it is parked.
+- The share of an order that [another service invoices](routing.md#zoho-or-another-invoicing-service) is left out. If you give that order
+  to Zoho later, its share becomes a Zoho payment of its own. While nobody is chosen for one of the orders, the whole payment waits.
 - The share of an order cancelled before it got an invoice is not recorded. While that invoice is on its way, the payment is retried.
 - Provider fees are not recorded.
 
@@ -44,7 +46,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_PAYMENT_ALLOCATION` | the answer to a payment was lost, and Zoho has it for another customer, amount or day, or on other invoices, than it was sent |
 | `AZOHO_POLICY_OVERPAYMENT` | nothing is left to pay, for example because you entered the payment by hand: then ignore the delivery, and answer "Duplicate" when aZoho [asks about that payment](#when-azoho-asks) |
 | `AZOHO_PAYMENT_CURRENCY_MISMATCH` | the money is in another currency than the invoice; aZoho does not convert it |
-| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers or connections, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
+| `AZOHO_POLICY_SPLIT_PAYMENT` | the orders belong to several customers, or one of them goes to another Zoho connection, their invoices have different exchange rates, or the payment does not say how much of it is for each order |
 | `AZOHO_POLICY_PAYMENT_RATE` | the payment is in a foreign currency and Zoho does not tell the exchange rate of its invoice |
 
 ## Whose invoice it is

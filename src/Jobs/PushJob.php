@@ -27,9 +27,10 @@ final class PushJob implements JobHandlerInterface
     {
     }
 
-    public static function request(OrderSnapshot $order, Connection $connection): JobRequest
+    /** @param string $actor who asked, such as `manager:5`; not part of what makes two requests the same */
+    public static function request(OrderSnapshot $order, Connection $connection, string $actor = ''): JobRequest
     {
-        return self::of($connection, $order->source, $order->localId);
+        return self::of($connection, $order->source, $order->localId, $actor);
     }
 
     /**
@@ -46,17 +47,17 @@ final class PushJob implements JobHandlerInterface
         return array_values(array_intersect_key($orders, array_intersect($keys, $active)));
     }
 
-    private static function of(Connection $connection, string $source, string $order): JobRequest
+    private static function of(Connection $connection, string $source, string $order, string $actor = ''): JobRequest
     {
-        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'source' => $source, 'order' => $order],
+        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'source' => $source, 'order' => $order, 'actor' => $actor],
             new ExecutionContext('azoho', $connection->id(), $connection->environment()), hash('sha256', "{$source}.order-{$order}"),
             principal: PrincipalReference::system('azoho'));
     }
 
     public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
     {
-        ['connection_id' => $connection, 'source' => $source, 'order' => $order] = $request->payload + ['connection_id' => '', 'source' => '', 'order' => ''];
-        $outcome = $this->delivery->push((string) $connection, (string) $source, (string) $order);
+        ['connection_id' => $connection, 'source' => $source, 'order' => $order, 'actor' => $actor] = $request->payload + ['connection_id' => '', 'source' => '', 'order' => '', 'actor' => ''];
+        $outcome = $this->delivery->push((string) $connection, (string) $source, (string) $order, (string) $actor);
 
         if ($outcome->kind === DeliveryOutcome::RETRY) {
             return JobOutcome::retry($outcome->error, $outcome->retryAfterSeconds);

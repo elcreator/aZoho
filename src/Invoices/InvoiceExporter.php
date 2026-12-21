@@ -25,9 +25,11 @@ use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\MappingException;
+use Elcreator\aZoho\Exceptions\NotOurOrder;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
+use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
@@ -54,7 +56,7 @@ final class InvoiceExporter
      * A reference kept before the create: what was sent, so a lost answer is looked up by that and not by the order as it is later.
      * The order is read once more after it is kept: either that shows a cancellation, or the cancellation finds this and waits.
      */
-    private const ATTEMPT = 'azoho.invoice_attempt';
+    public const ATTEMPT = 'azoho.invoice_attempt';
 
     private const MARK_SENT = 'invoice.mark_sent';
     private const EMAIL = 'invoice.email';
@@ -71,8 +73,15 @@ final class InvoiceExporter
         private readonly ZohoOperations $operations,
         private readonly OrderSource $orders,
         private readonly array $package,
+        private readonly OrderClaims $claims,
         private readonly ?\Closure $onCreated = null,
     ) {
+    }
+
+    /** The key of the write that creates the invoice of an order. */
+    public static function operation(Connection $connection, string $source, string $localId): string
+    {
+        return ZohoOperations::key($connection->id(), 'invoice.create', $source . '.order-' . $localId);
     }
 
     public static function exportable(OrderSnapshot $order): bool
@@ -231,10 +240,11 @@ final class InvoiceExporter
      * @param string $trigger an InvoiceTrigger value; kept from the first export
      * @param \DateTimeImmutable|null $paidAt when the payment that triggered it was captured
      * @param IntegrationEvent|null $cause the event that triggered it; null for a manual export
+     * @param string $actor who exports by hand, such as `manager:5`
      * @return array<string, mixed> what was done, for the delivery receipt; no personal data
-     * @throws AZohoException
+     * @throws AZohoException NotOurOrder when aFina gives the order to another service, or to none yet
      */
-    public function export(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt = null, ?IntegrationEvent $cause = null): array
+    public function export(OrderSnapshot $order, Connection $connection, string $trigger, ?\DateTimeImmutable $paidAt = null, ?IntegrationEvent $cause = null, string $actor = ''): array
     {
         if (!self::exportable($order)) {
             return ['skipped' => self::SKIPPED_STATUS, 'order' => $order->localId];
@@ -243,7 +253,16 @@ final class InvoiceExporter
         $reference = $this->reference($order, $connection);
 
         if ($reference === null) {
-            $reference = $this->create($order, $connection, $trigger, $paidAt);
+            $refused = null;
+
+            try {
+                $this->claims->claim($order, $connection, $actor);
+            } catch (NotOurOrder $e) {
+                $refused = $e;
+            }
+
+            // A create whose answer was lost is looked up whoever has the order now: its invoice may be in Zoho.
+            $reference = $refused === null ? $this->create($order, $connection, $trigger, $paidAt) : ($this->adoptLost($order, $connection) ?? throw $refused);
 
             if ($reference === null) {
                 return ['skipped' => self::SKIPPED_STATUS, 'order' => $order->localId];
@@ -251,6 +270,8 @@ final class InvoiceExporter
 
             // An order update handled while the invoice was being created found no reference to act on.
             $order = $this->orders->get($order->localId);
+        } else {
+            $this->claims->refuseForeign($order, $actor);
         }
 
         // Before it is finalized: a draft follows the order, anything else is flagged and stays as it is.
@@ -404,7 +425,7 @@ final class InvoiceExporter
     {
         $none = new PolicyException(self::SKIPPED_STATUS, 'The order is not exportable.');
         $refused = $adopt ? $none : null;
-        $key = $this->key($order, $connection, 'invoice.create');
+        $key = self::operation($connection, $order->source, $order->localId);
         $draft = null;
 
         try {

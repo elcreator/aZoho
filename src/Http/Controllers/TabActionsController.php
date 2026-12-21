@@ -142,7 +142,17 @@ final class TabActionsController
     /** Makes tasks of the refunds that were skipped while refund.export was off; needs `azoho_credit_notes`. */
     public function queueRefunds(Request $request, string $id, RefundBacklog $backlog): HttpResponse
     {
-        return $this->act($request, $this->urls->zohoRefund(null), fn () => $backlog->queue($this->connections->get($id)), Permissions::CREDIT_NOTES);
+        $back = $this->urls->zohoRefund(null);
+        $result = null;
+        $response = $this->act($request, $back, function () use ($backlog, $id, &$result): array {
+            return $result = $backlog->queue($this->connections->get($id));
+        }, Permissions::CREDIT_NOTES);
+
+        // The page has no place for the counts, but a reading that may have missed a refund is said, with the way back.
+        return $result !== null && !$result['complete'] && !$request->expectsJson()
+            ? new Response(ModulePage::refused(Lang::get('refunds_backlog_incomplete', ['queued' => $result['queued'], 'refunds' => $result['refunds']]), $back), 200,
+                ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private'])
+            : $response;
     }
 
     private static function reason(Request $request): string

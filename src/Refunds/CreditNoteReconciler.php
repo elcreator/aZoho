@@ -101,6 +101,12 @@ final class CreditNoteReconciler
         return $applied;
     }
 
+    /** A rate as `20%` or `7.5%`: zeros are trimmed from the fraction only, never from the integer part. */
+    private static function percent(string $rate): string
+    {
+        return (str_contains($rate, '.') ? rtrim(rtrim($rate, '0'), '.') : $rate) . '%';
+    }
+
     /**
      * Tax by rate, as `23%` => amount. A tax row whose rate the lines do not tell is keyed by its name.
      *
@@ -114,7 +120,7 @@ final class CreditNoteReconciler
         foreach ((array) ($document['line_items'] ?? []) as $line) {
             if (is_array($line) && is_numeric($line['tax_percentage'] ?? null)) {
                 $key = (string) ($line['tax_id'] ?? '') !== '' ? (string) $line['tax_id'] : (string) ($line['tax_name'] ?? '');
-                $percent[$key] = rtrim(rtrim(Decimal::of($line['tax_percentage']), '0'), '.') . '%';
+                $percent[$key] = self::percent(Decimal::of($line['tax_percentage']));
             }
         }
 

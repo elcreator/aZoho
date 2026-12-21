@@ -22,12 +22,12 @@ use Illuminate\Support\Facades\DB;
  */
 final class RefundBacklog
 {
-    /** The most refund deliveries looked through at once, the latest first. */
+    /** The refund deliveries read in one page, the latest first; all pages are looked through. */
     public const READ = 500;
 
     /**
      * @param \Closure(): InvoiceDelivery $delivery
-     * @param (\Closure(DeliveryFilter, int): list<DeliveryRecord>)|null $deliveries aFina's list of deliveries by default
+     * @param (\Closure(DeliveryFilter, int, int): list<DeliveryRecord>)|null $deliveries a page by limit and offset; aFina's list of deliveries by default
      */
     public function __construct(
         private readonly RefundExporter $refunds,
@@ -47,12 +47,37 @@ final class RefundBacklog
             throw new ValidationException(ValidationException::NOT_ACCOUNTANT, 'refund.export is not accountant for this connection.');
         }
 
-        $list = $this->deliveries ?? static fn (DeliveryFilter $filter, int $limit): array => (new DeliveryQueries())->list($filter, $limit);
-        $found = $list(new DeliveryFilter(PaymentsSubscriber::consumer($connection->id()), [DeliveryStatus::SUCCEEDED], 'PaymentRefunded', withPayload: true), self::READ);
+        $list = $this->deliveries ?? static fn (DeliveryFilter $filter, int $limit, int $offset): array => (new DeliveryQueries())->list($filter, $limit, $offset);
+        $filter = new DeliveryFilter(PaymentsSubscriber::consumer($connection->id()), [DeliveryStatus::SUCCEEDED], 'PaymentRefunded', withPayload: true);
         $result = ['queued' => 0, 'refunds' => 0, 'failed' => 0];
+        $seen = [];
+
+        // Deliveries that come meanwhile shift the pages: a delivery read again is skipped, and a page of nothing new ends the reading.
+        for ($offset = 0; ; $offset += self::READ) {
+            $page = $list($filter, self::READ, $offset);
+            $new = array_values(array_filter($page, static fn (DeliveryRecord $delivery): bool => !isset($seen[$delivery->id])));
+
+            foreach ($new as $delivery) {
+                $seen[$delivery->id] = true;
+            }
+
+            $this->queuePage($connection, $new, $result);
+
+            if ($new === [] || count($page) < self::READ) {
+                return $result;
+            }
+        }
+    }
+
+    /**
+     * @param list<DeliveryRecord> $deliveries
+     * @param array{queued: int, refunds: int, failed: int} $result
+     */
+    private function queuePage(Connection $connection, array $deliveries, array &$result): void
+    {
         $count = static fn (): int => DB::table(AccountantRefunds::TABLE)->where('connection_id', $connection->id())->count();
 
-        foreach ($found as $delivery) {
+        foreach ($deliveries as $delivery) {
             if (($delivery->receipt['skipped'] ?? null) !== 'refund_export_off' || $delivery->payload === null) {
                 continue;
             }
@@ -65,7 +90,5 @@ final class RefundBacklog
             $outcome = $this->accountant->from(AccountantRefunds::FROM_BACKLOG, fn () => ($this->delivery)()->refund($connection->id(), $event));
             $outcome->kind === DeliveryOutcome::SUCCEEDED ? $result['queued'] += $count() - $before : $result['failed']++;
         }
-
-        return $result;
     }
 }

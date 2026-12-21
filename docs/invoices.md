@@ -101,7 +101,7 @@ When aFina reports that an order was cancelled, aZoho reads its invoice from Zoh
 | none, deleted or void | nothing to void |
 | a draft | voids it (`cancel.draft` = `void`), or waits for you (`manual`) |
 | sent, viewed, overdue or unpaid, with nothing paid or credited | voids it (`cancel.unpaid` = `void`), or waits for you (`manual`) |
-| with any payment or credit | never voids it: waits for you, or for credit notes that cover the whole invoice. When refunds already returned all the money, it [credits the unpaid rest](refunds.md#a-partly-paid-invoice) itself (`refund.export` only) |
+| with any payment or credit | never voids it: waits for you, or for credit notes that cover the whole invoice. When refunds already returned all the money, it [credits the unpaid rest](refunds.md#a-partly-paid-invoice) itself (`refund.export` = `auto` only) |
 | with another status | waits for you |
 
 Apart from that credit note, void is the only change it makes; it never deletes an invoice. The document in aFina becomes cancelled too. After a lost answer aZoho
@@ -141,7 +141,7 @@ after a growing pause, and ends once the invoice is void in Zoho:
 | `AZOHO_ORDER_INVOICE_VOIDING` | the order is no longer cancelled, but its invoice was being voided; aZoho looks again by itself |
 | `AZOHO_POLICY_ORDER_REINSTATED` | the order is no longer cancelled, but its invoice is void or deleted |
 
-A paid order that is cancelled stays parked under `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` while `refund.export` is off, which is the
+A paid order that is cancelled stays parked under `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` while `refund.export` is `off`, which is the
 default. aZoho does not see a credit note you made and refunded by hand for a paid invoice. Once you have settled the case in Zoho,
 ignore the delivery in aFina; otherwise it expires after aFina's limit for parked deliveries (90 days by default).
 

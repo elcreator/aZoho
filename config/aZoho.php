@@ -168,8 +168,9 @@ return [
     ],
 
     'refund' => [
-        // Turns refunds into credit notes. Off: how Zoho answers on credit notes is not checked against a real organization yet.
-        'export' => false,
+        // off | accountant: each refund is a task for the accountant, who makes the credit note in Zoho; aZoho compares it |
+        // auto: aZoho makes it. Off: how Zoho answers on credit notes is not checked against a real organization yet.
+        'export' => 'off',
         // manual | single_line: a refund of a part of an invoice that names no order lines.
         'partial_mode' => 'manual',
     ],

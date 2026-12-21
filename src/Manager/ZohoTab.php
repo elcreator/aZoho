@@ -33,11 +33,12 @@ final class ZohoTab
 
     public const KEY = 'zoho';
     public const LABEL = 'aZoho::global.tab_zoho';
-    public const FILTERS = ['connection', 'view', 'q', 'status', 'page'];
+    public const FILTERS = ['connection', 'view', 'q', 'status', 'page', 'task'];
 
     public const ORDERS = 'orders';
     public const LOG = 'log';
     public const TASKS = 'tasks';
+    public const REFUNDS = 'refunds';
 
     private const DELETED_SHOWN = 10;
 
@@ -75,6 +76,7 @@ final class ZohoTab
         private readonly OrdersPanel $orders,
         private readonly LogPanel $log,
         private readonly TasksPanel $tasks,
+        private readonly ?RefundsPanel $refunds = null,
     ) {
     }
 
@@ -101,7 +103,8 @@ final class ZohoTab
         $shown = $wanted === '' ? $all : array_values(array_filter($all, static fn (Connection $c) => $c->id() === $wanted));
         $manage = $this->access->allows($this->access->currentUserId(), Permissions::MANAGE);
         $view = self::view($filters);
-        $html = self::nav($view, $ui);
+        $view = $view === self::REFUNDS && $this->refunds === null ? '' : $view;
+        $html = self::nav($view, $ui, $this->refunds !== null);
 
         if ($shown === []) {
             return $html . '<p class="af-muted">' . self::t('module_no_connections') . ' <a href="' . self::e($ui->url(['tab' => 'connections'])) . '">'
@@ -114,6 +117,7 @@ final class ZohoTab
                     self::ORDERS => $this->orders->render($all, $filters, $manage, $ui),
                     self::LOG => $this->log->render($all, $filters, $ui),
                     self::TASKS => $this->tasks->render($all, $filters, $manage, $ui),
+                    self::REFUNDS => $this->refunds?->render($all, $filters, $this->access->allows($this->access->currentUserId(), Permissions::CREDIT_NOTES), $ui) ?? '',
                 };
             } catch (\Throwable $e) {
                 return $html . '<p class="af-alert af-error">' . self::t('list_unreadable', ['error' => (new \ReflectionClass($e))->getShortName()]) . '</p>';
@@ -144,15 +148,16 @@ final class ZohoTab
     {
         $view = (string) ($filters['view'] ?? '');
 
-        return in_array($view, [self::ORDERS, self::LOG, self::TASKS], true) ? $view : (($filters['q'] ?? '') !== '' ? self::ORDERS : '');
+        return in_array($view, [self::ORDERS, self::LOG, self::TASKS, self::REFUNDS], true) ? $view : (($filters['q'] ?? '') !== '' ? self::ORDERS : '');
     }
 
-    private static function nav(string $view, Ui $ui): string
+    private static function nav(string $view, Ui $ui, bool $refunds = false): string
     {
         $links = [];
+        $views = ['' => 'view_connections', self::ORDERS => 'view_orders'] + ($refunds ? [self::REFUNDS => 'view_refunds'] : []) + [self::LOG => 'view_log', self::TASKS => 'view_tasks'];
 
-        foreach (['' => 'view_connections', self::ORDERS => 'view_orders', self::LOG => 'view_log', self::TASKS => 'view_tasks'] as $key => $label) {
-            $links[] = '<a class="af-tab" href="' . self::e($ui->url(['view' => $key === '' ? null : $key, 'q' => null, 'status' => null, 'page' => null])) . '"'
+        foreach ($views as $key => $label) {
+            $links[] = '<a class="af-tab" href="' . self::e($ui->url(['view' => $key === '' ? null : $key, 'q' => null, 'status' => null, 'page' => null, 'task' => null])) . '"'
                 . ($view === $key ? ' aria-current="page"' : '') . '>' . self::t($label) . '</a>';
         }
 

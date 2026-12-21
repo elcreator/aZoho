@@ -19,12 +19,16 @@ final class Permissions
     /** Everything else: connect, disconnect, mappings, exports, retries. */
     public const MANAGE = 'azoho_manage';
 
+    /** The accountant's: approve the reconciliation of a refund with its credit note, and queue refunds as tasks. No connection settings. */
+    public const CREDIT_NOTES = 'azoho_credit_notes';
+
     /** @var array<string, array{name: string, lang_key: string}> */
     public const ALL = [
         self::VIEW => ['name' => 'View aZoho', 'lang_key' => 'aZoho::global.permission_view'],
         self::MANAGE => ['name' => 'Manage aZoho', 'lang_key' => 'aZoho::global.permission_manage'],
+        self::CREDIT_NOTES => ['name' => 'Reconcile credit notes in aZoho', 'lang_key' => 'aZoho::global.permission_credit_notes'],
     ];
 
     /** Granted to the Administrator role (id 1) only. */
-    public const ADMINISTRATOR_DEFAULTS = [self::VIEW, self::MANAGE];
+    public const ADMINISTRATOR_DEFAULTS = [self::VIEW, self::MANAGE, self::CREDIT_NOTES];
 }

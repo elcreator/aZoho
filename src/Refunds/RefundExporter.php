@@ -33,6 +33,7 @@ use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Settings;
+use Illuminate\Support\Facades\DB;
 
 /**
  * One refund becomes one Zoho credit note per order (§17): created from the order's invoice and refunded by what the
@@ -48,8 +49,16 @@ final class RefundExporter
     /** What the last create sent, so a lost answer is looked up by that. */
     private const ATTEMPT = 'azoho.creditnote_attempt';
 
-    private const LOCAL_TYPE = 'refund_fact';
+    public const LOCAL_TYPE = 'refund_fact';
+
+    /** `refund.export`: nothing in Zoho | credit notes of aZoho | tasks for the accountant, who makes them in Zoho. */
+    public const OFF = 'off';
+    public const AUTO = 'auto';
+    public const ACCOUNTANT = 'accountant';
+
     private const PREFIX = 'REFUND-';
+    /** Pages of 200 of a customer's credit notes read before one is made; more holds the refund for a person. */
+    private const SIMILAR_PAGES = 3;
     private const MAX_REFERENCE = 50;
 
     /** Shop payment statuses. */
@@ -71,12 +80,26 @@ final class RefundExporter
         private readonly ZohoOperations $operations,
         private readonly array $package,
         private readonly ?\Closure $onSettled = null,
+        private readonly ?AccountantRefunds $accountant = null,
     ) {
     }
 
+    /** Whether aZoho makes the credit notes itself. */
     public function enabled(Connection $connection): bool
     {
-        return (bool) Settings::get($connection, $this->package, 'refund.export', false);
+        return $this->mode($connection) === self::AUTO;
+    }
+
+    public function mode(Connection $connection): string
+    {
+        $mode = Settings::get($connection, $this->package, 'refund.export', self::OFF);
+
+        // Earlier versions took a bool; a value aZoho does not know makes nothing.
+        return match (true) {
+            $mode === true, $mode === self::AUTO => self::AUTO,
+            $mode === self::ACCOUNTANT => self::ACCOUNTANT,
+            default => self::OFF,
+        };
     }
 
     /**
@@ -85,6 +108,10 @@ final class RefundExporter
      */
     public function record(Connection $connection, IntegrationEvent $event, OrderSnapshot $order): array
     {
+        if ($this->mode($connection) !== self::AUTO) {
+            return $this->accountant?->record($connection, $event, $order) ?? ['skipped' => 'refund_export_off', 'order' => $order->localId];
+        }
+
         $refunded = PaymentExporter::amount($event);
         $shares = PaymentExporter::shares($event, $refunded, PolicyException::SPLIT_REFUND);
         $share = new Money($shares[PaymentExporter::key($order->source, $order->localId)] ?? 0, $refunded->currency);
@@ -108,6 +135,14 @@ final class RefundExporter
             if ($invoice === null) {
                 throw new DeferredException(DeferredException::REFUND_INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId],
                     Consumers::invoiceSubject($order->source, $order->localId));
+            }
+
+            $customerId = (string) ($invoice->metadata['contact_id'] ?? '');
+
+            if (($held = $this->accountant?->blocking($connection, $refund, $invoice->externalId, $customerId, $share) ?? $this->handMade($connection, $order, $refund, $customerId, $share)) !== null) {
+                return isset($held['task']) ? ['skipped' => 'accountant_task', 'order' => $order->localId, 'task' => $held['task']]
+                    : throw new PolicyException(PolicyException::CREDIT_SIMILAR, "Zoho credit note {$held['number']} made by hand may be the one of this refund.",
+                        ['order' => $order->localId, 'invoice_id' => $invoice->externalId, 'creditnote_id' => $held['creditnote_id']]);
             }
 
             $reference = $this->create($connection, $event, $order, $refund, $share, $invoice->externalId, count($shares) === 1);
@@ -197,6 +232,9 @@ final class RefundExporter
             // What went to the invoice is in its `credits_applied` already.
             $credited = Decimal::add($credited, Decimal::sub($creditNote['total'], (string) ($metadata['applied'] ?? '0')));
         }
+
+        // The accountant's credit notes that were found to fit their refunds.
+        $credited = Decimal::add($credited, $this->accountant?->refundedCredits($connection, $invoiceId) ?? '0');
 
         return Decimal::cmp($total, '0') > 0 && Decimal::cmp($credited, $total) >= 0;
     }
@@ -820,7 +858,7 @@ final class RefundExporter
     }
 
     /** What tells this refund of this order from every other, at most 64 characters as the reference table takes. */
-    private static function identity(IntegrationEvent $event, OrderSnapshot $order, bool $single): string
+    public static function identity(IntegrationEvent $event, OrderSnapshot $order, bool $single): string
     {
         $fact = PaymentExporter::fact($event);
 
@@ -828,7 +866,7 @@ final class RefundExporter
     }
 
     /** The reference of the credit note, by which a lost one is found again. */
-    private static function reference(string $refund): string
+    public static function reference(string $refund): string
     {
         return strlen(self::PREFIX . $refund) <= self::MAX_REFERENCE ? self::PREFIX . $refund : self::PREFIX . substr(hash('sha256', $refund), 0, 40);
     }
@@ -839,6 +877,81 @@ final class RefundExporter
         $reference = trim((string) ($event->payload['provider_ref'] ?? ''));
 
         return $reference !== '' && strlen($reference) <= self::MAX_REFERENCE ? $reference : self::reference($refund);
+    }
+
+    /**
+     * A credit note made by hand in Zoho that may be the one of this refund, though the status check has not found it yet: the
+     * customer's credit notes as Zoho has them now, without aZoho's own and those found before. One with the reference of the refund
+     * counts whatever its amount, unless aZoho sent it itself.
+     *
+     * @return array{creditnote_id: string, number: string}|null
+     * @throws AZohoException when Zoho does not tell them all
+     */
+    private function handMade(Connection $connection, OrderSnapshot $order, string $refund, string $customerId, Money $share): ?array
+    {
+        $context = ['order' => $order->localId];
+
+        if ($customerId === '') {
+            throw new PolicyException(PolicyException::CREDIT_SIMILAR, 'The Zoho customer of the invoice is not known, so credit notes made by hand cannot be looked up.', $context);
+        }
+
+        $client = $this->clients->forConnection($connection);
+        $rows = [];
+
+        for ($page = 1; ; $page++) {
+            if ($page > self::SIMILAR_PAGES) {
+                throw new PolicyException(PolicyException::CREDIT_SIMILAR, 'Zoho has more credit notes for the customer than aZoho reads; one made by hand may be the one of this refund.', $context);
+            }
+
+            $response = $client->get('/creditnotes', ['customer_id' => $customerId, 'page' => $page, 'per_page' => 200]);
+            $listed = $response->json('creditnotes');
+
+            if (!is_array($listed)) {
+                throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the list of credit notes without a list.');
+            }
+
+            $rows = array_merge($rows, $listed);
+
+            if ($listed === [] || !(bool) $response->json('page_context.has_more_page', false)) {
+                break;
+            }
+        }
+
+        // Zoho may ignore a filter it does not take.
+        $rows = array_values(array_filter($rows, static fn ($row) => is_array($row) && (string) ($row['customer_id'] ?? '') === $customerId && (string) ($row['creditnote_id'] ?? '') !== ''));
+        $ids = array_map(static fn (array $row) => (string) $row['creditnote_id'], $rows);
+
+        if ($ids === []) {
+            return null;
+        }
+
+        $own = DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE])->whereIn('zoho_id', $ids)->pluck('zoho_id')->map('strval')->all();
+        $own = array_merge($own, array_map(static fn (ExternalReference $r) => $r->externalId,
+            $this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment())));
+        // Those the status check found were weighed by their amount already.
+        $found = $this->accountant?->notes($connection)->whereIn('creditnote_id', $ids)->pluck('creditnote_id')->map('strval')->all() ?? [];
+        $reference = self::reference($refund);
+        $sent = $this->attempt($refund, $connection) !== null;
+
+        foreach ($rows as $row) {
+            $id = (string) $row['creditnote_id'];
+            $status = (string) ($row['status'] ?? '');
+            $currency = strtoupper((string) ($row['currency_code'] ?? ''));
+            $ours = (string) ($row['reference_number'] ?? '') === $reference;
+
+            if (in_array($id, $own, true) || in_array($status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true) || ($ours && $sent)) {
+                continue;
+            }
+
+            $same = !in_array($id, $found, true) && ($currency === '' || $currency === strtoupper($share->currency)) && is_numeric($row['total'] ?? null)
+                && Decimal::cmp(Decimal::of($row['total']), $share->toDecimalString()) === 0;
+
+            if ($ours || $same) {
+                return ['creditnote_id' => $id, 'number' => (string) ($row['creditnote_number'] ?? $id)];
+            }
+        }
+
+        return null;
     }
 
     /** @return array<string, mixed>|null what the last create sent; null when nothing was sent yet */

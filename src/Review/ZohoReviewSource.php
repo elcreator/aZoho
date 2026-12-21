@@ -124,8 +124,8 @@ final class ZohoReviewSource implements ResolvesWithAction
             throw self::notOpen();
         }
 
-        if ($review->code === Reviews::PAYMENT_DECISION) {
-            throw new ReviewException(Lang::get('review_action_refused'));
+        if (in_array($review->code, Reviews::SELF_CLOSING, true)) {
+            throw new ReviewException(Lang::get($review->code === Reviews::PAYMENT_DECISION ? 'review_action_refused' : 'review_closes_itself'));
         }
 
         if (!($this->reviews)()->close((int) $review->id, $status, $actor, $reason)) {
@@ -150,7 +150,7 @@ final class ZohoReviewSource implements ResolvesWithAction
         return new ReviewItem((string) $review->id, (string) $review->code, (string) $review->subject_key, Carbon::parse((string) $review->created_at, 'UTC'),
             Lang::get('review_' . $code), Lang::get('review_' . $code . '_remedy'),
             ['connection_id' => (string) $review->connection_id] + array_filter($details, static fn ($value) => $value !== null && $value !== ''),
-            $actions, $actions === [] ? ReviewItem::CLOSABLE_ANY : ReviewItem::CLOSABLE_ACTIONS_ONLY);
+            $actions, $actions === [] && !in_array($review->code, Reviews::SELF_CLOSING, true) ? ReviewItem::CLOSABLE_ANY : ReviewItem::CLOSABLE_ACTIONS_ONLY);
     }
 
     /** @return list<ReviewAction> */

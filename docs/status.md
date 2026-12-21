@@ -43,7 +43,8 @@ check waits or runs, no second one is queued.
 3. It reads the [payments](payments.md#payments-entered-in-zoho) of up to 10 changed invoices: the invoice, the list of its payments and each
    payment aZoho did not send. An invoice whose paid amount is exactly what aZoho sent needs no request. One with a payment that waits
    for a person is read again once a day, one whose payments Zoho did not tell after 6 hours; the log names it.
-4. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
+4. While `refund.export` is `accountant` or `auto`, it looks for [credit notes made in Zoho](#credit-notes-made-in-zoho).
+5. It reads up to 10 invoices by id whose [difference to the order was accepted](manager.md#accepting-a-difference), but only those Zoho
    changed since they were last compared, as the list does not show their lines. One whose total changed is not read: the list says enough.
    An invoice Zoho gives no time of change for is read once a day.
    The others wait for the next run, where those not tried for the longest time come first. Without accepted differences this costs nothing.
@@ -55,6 +56,7 @@ check waits or runs, no second one is queued.
 | an invoice with payments aZoho did not send, each time it changes | 2, and 1 for each such payment |
 | an invoice closed or lowered by a credit or a write-off, each time it changes | 2 |
 | the most in one run, by default | 30, 10 more with many accepted differences, and 20 with 1 for each payment entered in Zoho |
+| credit notes made in Zoho, `refund.export` not `off` | 1 for each 200 changed, 2 pages a run at most; 3 for each one read, 5 a run at most |
 | the first list, once | 1 for each 200 invoices of the organization changed since aZoho last saw its oldest paid or void invoice |
 
 The first list counts every invoice of the organization, also those aZoho did not export. With 10,000 changed invoices it
@@ -72,6 +74,15 @@ With many open invoices, a deleted one is found later than after 7 days: 5 a run
 its payment is not noticed, so a recorded payment is not reported as removed then. If an invoice is deleted in Zoho while a list of several pages is being read, the list can pass over another one;
 an open one is then read by id, a paid or void one is seen at its next change.
 
+## Credit notes made in Zoho
+
+For the [accountant's credit notes](refunds.md#your-accountant-makes-the-credit-notes) the check lists the credit notes of the
+organization changed since the last list, 200 a request, at most 2 pages a run; the first list goes back to the first invoice aZoho
+exported. It keeps those made for a customer aZoho knows, or with a reference `REFUND-…`; credit notes aZoho made itself are left to
+the refunds. Each kept one that changed is read with its refunds, and compared with the invoice of the refund it fits: 3 requests,
+at most 5 credit notes a run, the others in the next runs. One that cannot be read whole is read again in a later run, and one kept
+before its refund came is read again when the refund comes. It only reads Zoho, and never gives money back in the shop.
+
 ## Switching it off
 
 - `poll.enabled` = `false`, in the package config or in the `azoho` object of one connection: no request is sent for it.
@@ -82,4 +93,5 @@ Without the check aZoho still updates an invoice whenever it exports, records a 
 
 ## Not covered yet
 
-The status of credit notes in Zoho is not read back, and neither is a refund entered in Zoho: the shop does not learn of it.
+The status of aZoho's own credit notes is read only when a refund or a cancellation of their invoice runs. A credit note or refund entered
+in Zoho never gives money back in the shop; with `refund.export` = `off` it is not looked for at all.

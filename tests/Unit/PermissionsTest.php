@@ -46,7 +46,7 @@ it('does nothing without the core permission tables', function () {
     expect(Schema::hasTable('permissions'))->toBeFalse();
 });
 
-it('registers azoho_view and azoho_manage once, granted to the administrator role only', function () {
+it('registers azoho_view, azoho_manage and azoho_credit_notes once, granted to the administrator role only', function () {
     azohoCorePermissionTables();
 
     ($this->migration)()->up();
@@ -57,10 +57,26 @@ it('registers azoho_view and azoho_manage once, granted to the administrator rol
     expect(DB::table('permissions_groups')->count())->toBe(1)
         ->and($group->lang_key)->toBe('aZoho::global.permissions_group')
         ->and(DB::table('permissions')->where('group_id', $group->id)->orderBy('key')->pluck('name', 'key')->all())
-        ->toBe(['azoho_manage' => 'Manage aZoho', 'azoho_view' => 'View aZoho'])
+        ->toBe(['azoho_credit_notes' => 'Reconcile credit notes in aZoho', 'azoho_manage' => 'Manage aZoho', 'azoho_view' => 'View aZoho'])
         ->and(DB::table('permissions')->where('key', 'azoho_view')->value('lang_key'))->toBe('aZoho::global.permission_view')
         ->and(DB::table('role_permissions')->orderBy('permission')->get(['role_id', 'permission'])->map(fn ($r) => [(int) $r->role_id, $r->permission])->all())
-        ->toBe([[1, Permissions::MANAGE], [1, Permissions::VIEW]]);
+        ->toBe([[1, Permissions::CREDIT_NOTES], [1, Permissions::MANAGE], [1, Permissions::VIEW]]);
+});
+
+it('adds the accountant\'s permission where the first migration ran before it existed, and takes only it away', function () {
+    azohoCorePermissionTables();
+    ($this->migration)()->up();
+    DB::table('permissions')->where('key', Permissions::CREDIT_NOTES)->delete();
+    DB::table('role_permissions')->where('permission', Permissions::CREDIT_NOTES)->delete();
+    $later = require azohoPath('database/migrations/2026_12_21_100012_add_azoho_credit_note_permission.php');
+    $later->up();
+
+    expect(DB::table('role_permissions')->where(['role_id' => 1, 'permission' => Permissions::CREDIT_NOTES])->exists())->toBeTrue();
+
+    $later->down();
+
+    expect(DB::table('permissions')->orderBy('key')->pluck('key')->all())->toBe(['azoho_manage', 'azoho_view'])
+        ->and(DB::table('role_permissions')->where('permission', Permissions::CREDIT_NOTES)->exists())->toBeFalse();
 });
 
 it('leaves other packages and other roles alone', function () {
@@ -113,8 +129,8 @@ it('counts a unique-key race on insert as done', function () {
 
     ($this->migration)()->up();
 
-    expect(DB::table('permissions')->orderBy('key')->pluck('name', 'key')->all())->toBe(['azoho_manage' => 'Manage aZoho', 'azoho_view' => 'View aZoho'])
-        ->and(DB::table('role_permissions')->count())->toBe(2);
+    expect(DB::table('permissions')->orderBy('key')->pluck('name', 'key')->all())->toBe(['azoho_credit_notes' => 'Reconcile credit notes in aZoho', 'azoho_manage' => 'Manage aZoho', 'azoho_view' => 'View aZoho'])
+        ->and(DB::table('role_permissions')->count())->toBe(3);
 });
 
 it('repairs a renamed permission row instead of duplicating it', function () {

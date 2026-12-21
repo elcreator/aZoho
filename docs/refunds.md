@@ -48,6 +48,8 @@ The [status check](status.md#credit-notes-made-in-zoho) finds it, also without t
 - **No refund in the shop fits it** (`ZOHO_CREDIT_NOTE_UNMATCHED`): a person is told, and nothing is given back in the shop. When several
   refunds fit equally well, aZoho does not guess: give the credit note the reference of the right one.
 - A credit note found for a task that is voided or deleted later opens the task again, also an approved one; who approved it stays recorded.
+- An approved credit note that is changed in Zoho so that its reconciliation is no longer the one approved is compared as a new one: it
+  closes the task when it fits, or asks for a new approval with its differences.
 - A credit note that cannot be read whole (Zoho does not answer the credit note, its refunds or its invoice) is read again at the next
   check, also when nothing changes in Zoho.
 

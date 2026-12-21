@@ -47,7 +47,7 @@ class RefundReportCommand extends Command
         }
 
         if ($task->approved_at !== null) {
-            $this->line(($task->status === AccountantRefunds::APPROVED ? 'Approved' : 'Approved for an earlier credit note') . " by {$task->approved_by_name} ({$task->approved_by}) at {$task->approved_at} UTC: {$task->approval_reason}");
+            $this->line(($task->status === AccountantRefunds::APPROVED ? 'Approved' : 'Approved for an earlier reconciliation') . " by {$task->approved_by_name} ({$task->approved_by}) at {$task->approved_at} UTC: {$task->approval_reason}");
         }
 
         if (!$this->option('approve')) {

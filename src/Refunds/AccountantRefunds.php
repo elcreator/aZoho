@@ -215,13 +215,17 @@ final class AccountantRefunds
 
     /**
      * Stores how the credit note compares with the task. One that fits closes the task, links the credit note to the refund and records it
-     * in aFina's documents; one that does not leaves the task open with the exact difference.
+     * in aFina's documents; one that does not leaves the task open with the exact difference. An approved task stays approved only while
+     * the reconciliation is the one approved.
      *
      * @param array<string, mixed> $report of {@see CreditNoteReconciler::compare()}
      */
     public function compared(Connection $connection, object $task, object $note, array $report): object
     {
-        $status = $task->status === self::APPROVED ? self::APPROVED : ($report['matched'] ? self::MATCHED : self::DIFFERS);
+        // An approval holds only for the reconciliation that was approved.
+        $approved = $task->status === self::APPROVED && $task->approved_report !== null
+            && json_decode((string) $task->approved_report, true) === json_decode(json_encode($report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), true);
+        $status = $approved ? self::APPROVED : ($report['matched'] ? self::MATCHED : self::DIFFERS);
         $now = $this->now();
 
         DB::table(self::TABLE)->where('id', $task->id)->update(['status' => $status, 'creditnote_id' => $note->creditnote_id, 'creditnote_number' => $note->number,

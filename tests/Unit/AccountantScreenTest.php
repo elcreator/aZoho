@@ -154,5 +154,5 @@ it('prints the reconciliation of one refund and records its approval from the co
     // Its credit note was voided in Zoho since.
     DB::table(AccountantRefunds::TABLE)->where('id', $id)->update(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null, 'report' => null]);
 
-    expect($run(['task' => $id])[1])->toContain('Approved for an earlier credit note by Accountant');
+    expect($run(['task' => $id])[1])->toContain('Approved for an earlier reconciliation by Accountant');
 });

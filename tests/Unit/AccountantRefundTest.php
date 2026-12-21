@@ -385,6 +385,69 @@ it('opens an approved task again when its credit note is voided, and keeps who a
         ->and(DB::table(Reviews::TABLE)->where(['code' => Reviews::CREDIT_NOTE_DIFFERS, 'action' => 'approved'])->value('reason'))->toBe('Refunded by bank transfer.');
 });
 
+it('asks again when an approved credit note is changed in Zoho, also with the same differences', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)([], null);
+    ($this->poll)();
+    $id = (int) ($this->task)()->id;
+    ($this->accountant)()->approve($id, 7, 'Accountant', 'Refunded by bank transfer.');
+    ($this->books)()->post("/creditnotes/{$creditNote}/refunds", ['date' => '2026-12-12', 'refund_mode' => 'creditcard', 'from_account_id' => '9000000000902', 'amount' => 50]);
+    $this->fake->advance(60);
+    ($this->poll)();
+    $task = ($this->task)();
+
+    expect($task)->toMatchObject(['status' => AccountantRefunds::DIFFERS, 'creditnote_id' => $creditNote, 'approved_by' => 7])
+        ->and(json_decode($task->report, true)['differences'])->toBe(json_decode($task->approved_report, true)['differences'])
+        ->and($task->report)->not->toBe($task->approved_report)
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_DIFFERS])
+        ->and(($this->accountant)()->approve($id, 8, 'Auditor', 'The rest was paid out in cash.'))->toMatchObject(['status' => AccountantRefunds::APPROVED, 'approved_by' => 8])
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('keeps the approval when an approved credit note is read again unchanged', function () {
+    ($this->refund)();
+    ($this->credit)([], 100.0);
+    ($this->poll)();
+    ($this->accountant)()->approve((int) ($this->task)()->id, 7, 'Accountant', 'The rest was paid out in cash.');
+    DB::table('azoho_credit_notes')->update(['state' => 'due']);
+    $result = ($this->poll)();
+
+    expect($result['credit_notes'])->toBe(1)->and(($this->task)()->status)->toBe(AccountantRefunds::APPROVED)->and(($this->reviews)())->toBe([]);
+});
+
+it('asks again when a credit note approved as fitting is changed in Zoho to differ', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)();
+    ($this->poll)();
+    ($this->accountant)()->approve((int) ($this->task)()->id, 7, 'Accountant', 'Checked.');
+    $org = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID];
+
+    foreach ($org['creditnote_refunds'] as &$refund) {
+        $refund['refund_mode'] = 'cash';
+    }
+
+    unset($refund);
+    $org['creditnotes'][$creditNote]['last_modified_time'] = $this->fake->now()->format('Y-m-d\TH:i:sO');
+    $this->fake->advance(60);
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::DIFFERS)
+        ->and(json_decode(($this->task)()->report, true)['differences'])->toBe(['method'])
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_DIFFERS]);
+});
+
+it('closes the task as fitting when an approved credit note is changed in Zoho to fit', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)([], 100.0);
+    ($this->poll)();
+    ($this->accountant)()->approve((int) ($this->task)()->id, 7, 'Accountant', 'The rest follows.');
+    ($this->books)()->post("/creditnotes/{$creditNote}/refunds", ['date' => '2026-12-12', 'refund_mode' => 'creditcard', 'from_account_id' => '9000000000902', 'amount' => 23]);
+    $this->fake->advance(60);
+    ($this->poll)();
+
+    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::MATCHED, 'approved_by' => 7])->and(($this->reviews)())->toBe([]);
+});
+
 it('counts what the accountant\'s fitting credit notes gave back towards crediting the whole invoice', function () {
     ($this->refund)();
     ($this->credit)();

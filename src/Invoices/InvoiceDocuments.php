@@ -34,6 +34,7 @@ use Elcreator\aZoho\Refunds\CreditNoteDocuments;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Clock;
 use Elcreator\aZoho\Support\Decimal;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
@@ -215,6 +216,29 @@ final class InvoiceDocuments
 
             return true;
         });
+    }
+
+    /**
+     * @return list<object> invoices Zoho changed since their content was compared with the order, the one waiting longest first.
+     *     One without a time of change is read by the search for deleted ones.
+     */
+    public function unread(string $connectionId, int $limit): array
+    {
+        return DB::table(self::TABLE)->where(['connection_id' => $connectionId, 'doc_type' => self::TYPE])->where('status', '<>', self::DELETED)->whereNotNull('zoho_last_modified_at')
+            ->where(static fn (Builder $q) => $q->whereNull('content_read_at')->orWhereColumn('content_read_at', '<', 'zoho_last_modified_at'))
+            ->orderBy('content_tried_at')->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    /** Puts an invoice behind the others in {@see unread()}; before Zoho is asked, so that one it cannot answer for does not hold them up. */
+    public function trying(object $row): void
+    {
+        DB::table(self::TABLE)->where('id', $row->id)->update(['content_tried_at' => $this->clock->now()->format('Y-m-d H:i:s')]);
+    }
+
+    /** @param \DateTimeImmutable|null $modified its `last_modified_time` */
+    public function contentRead(object $row, ?\DateTimeImmutable $modified, \DateTimeImmutable $readAt): void
+    {
+        DB::table(self::TABLE)->where('id', $row->id)->update(['content_read_at' => AcceptedDifferences::compared($modified, $readAt)]);
     }
 
     /** Times are kept in whole seconds, so the same second counts as later. */

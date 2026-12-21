@@ -85,12 +85,62 @@ when:
 ## When the order changes
 
 - A **draft** is rewritten from the order (`policy.update_draft`); its number and date stay. One whose total you
-  changed in Zoho is left as it is and flagged, until its total is the one of the order again.
+  changed in Zoho is left as it is and flagged, until its total is the one of the order again. One with any other
+  [change of its content](#changes-made-in-zoho) is left as it is, too.
 - An invoice that is **sent or paid** is never rewritten, only flagged as `order_changed`. Correct it in Zoho. The flag
   goes away if the order returns to what was invoiced.
-- A difference you [accepted](manager.md#accepting-a-difference) leaves the invoice as it is, also a draft, until the order or the invoice changes.
+- A difference you [accepted](manager.md#accepting-a-difference) leaves the invoice as it is, also a draft. When the order or the invoice changes
+  afterwards, aFina asks again; the draft does not follow its order by itself then.
 - A **cancelled** order voids its unpaid invoice, see below.
 - Payment and delivery changes do not touch the invoice; captured money is [recorded on it](payments.md).
+
+## Changes made in Zoho
+
+An equal total does not mean an equal invoice: 100.00 with 20.00 of VAT and 120.00 without VAT are both 120.00. So before aZoho rewrites a draft, marks
+it as sent, emails it or voids an invoice, it reads the invoice by id and compares its content with two things: the invoice aZoho would make of the order
+now, and the content both sides last agreed on, which is what Zoho answered to the create or the rewrite. The [status check](status.md) does the same for
+every invoice Zoho changed. It only reads.
+
+| Compared | Told by |
+| --- | --- |
+| customer, currency, reference, date, whether prices include tax, total | the order and Zoho |
+| due date, VAT and tax treatment, place of supply, exemption, discount, shipping charge and its tax, adjustment, exchange rate | Zoho, and the order as far as aZoho sends them |
+| each line: item, name, description, quantity, price, discount, tax, exemption | the same |
+| VAT number; for each line the tax rate, tax treatment and account | Zoho only: a change of them is found, what aZoho would have expected is not known |
+| whether the invoice is void | Zoho; a void is expected only for a cancelled order |
+
+Numbers are compared as amounts, so `120` and `120.00` are equal. Lines are compared without their order, but each one counts: two equal lines are not one.
+The tax rate, tax treatment, exemption, description and account of a line are compared together with the rest of that line, so a value
+that moves from one line to another is a change too.
+The number, status and amount due of an invoice are Zoho's and may change. A total within the rounding tolerance of the order is equal.
+
+**When Zoho changed something**, aZoho leaves the invoice alone: a draft stays a draft and is not emailed, and a cancellation waits with
+`AZOHO_POLICY_CANCEL_INVOICE_CHANGED`. aFina's **Reviews** tab lists the fields with the values of both sides and the ones agreed on, and the
+[Orders list](manager.md#orders) marks the order. There are three ways on:
+
+- Undo the change in Zoho, then **Read both sides again** in Reviews, or wait for the status check. Nothing is asked any more, and **Export again** on
+  the Orders list sends the draft. A waiting cancellation looks again by itself.
+- Change the order in the shop so that it matches the invoice.
+- Accept the difference, in Reviews or on the [Orders list](manager.md#accepting-a-difference). That never makes aZoho write: send or void such an invoice in Zoho yourself.
+
+**What cannot be read is unknown**, never zero, empty or deleted. When Zoho leaves out a field both sides must tell, such as the lines, the customer or a tax, nothing is
+written and Reviews names the field. When the order cannot be turned into an invoice, for example because a mapping is missing, its delivery waits with that reason as before.
+
+A change of the order alone is no difference anybody has to decide: a draft follows it, an issued invoice is flagged as `order_changed`.
+
+**Not covered:**
+
+- The billing and delivery address, notes, terms, template, custom fields and attachments of the invoice. Zoho may show the address of the contact as it is now.
+- An edit made in the moment between the reading and the write. A rewrite replaces it; after a sending or a void the next reading finds it.
+- What was in Zoho before. An invoice from before this version, or one whose create got no answer and which no longer is as it was sent, has nothing agreed on. If it is equal to the order, that becomes
+  the agreed content; otherwise Reviews asks once, without telling which side changed. A draft from before the update whose order changed meanwhile is such a case.
+  "As it was sent" covers everything aZoho sends: the customer, dates, reference, currency and exchange rate, taxes, discount, shipping, adjustment, and each line's item, name,
+  description, quantity, rate, discount and tax. What it does not send, such as the account of a line, or the description when no `line_description_template` is set, is taken as Zoho has it.
+- Credit notes, payments and contacts. They are not compared this way.
+- The time Zoho does not tell: the check finds a changed invoice by its `last_modified_time`. A change that leaves that as it was is found before the next write only.
+
+Listeners of `aZoho.InvoicePayload` run for each comparison, too, so they must only change the payload and give the same result each time. One that adds a
+time or a random value would make every invoice look different.
 
 ## When the order is cancelled
 
@@ -133,7 +183,7 @@ after a growing pause, and ends once the invoice is void in Zoho:
 | --- | --- |
 | `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` | the invoice has payments or credits, or the shop says money was received for the order although Zoho shows none. [Refunds](refunds.md) whose credit notes cover the whole invoice end it, once they are settled in Zoho. When the unpaid rest could not be credited, the details say why |
 | `AZOHO_POLICY_CANCEL_MANUAL` | `cancel.draft` or `cancel.unpaid` is `manual` |
-| `AZOHO_POLICY_CANCEL_INVOICE_CHANGED` | the total, currency, customer or reference was changed in Zoho, the total is not the one of the order, or the invoice was opened again after its void |
+| `AZOHO_POLICY_CANCEL_INVOICE_CHANGED` | the total, currency, customer or reference or any other [content](#changes-made-in-zoho) was changed in Zoho or cannot be told, the total is not the one of the order, a difference was accepted, or the invoice was opened again after its void |
 | `AZOHO_POLICY_CANCEL_INVOICE_STATUS` | Zoho shows a status aZoho does not know as unpaid |
 | `AZOHO_POLICY_CANCEL_UNCONFIRMED` | the order is cancelled, but aFina cannot tell when: it sees the order for the first time, or it comes from another source than sCommerce |
 | `AZOHO_POLICY_CANCEL_REFUSED` | Zoho refused the void, for example in a locked period |
@@ -144,8 +194,6 @@ after a growing pause, and ends once the invoice is void in Zoho:
 A paid order that is cancelled stays parked under `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` while `refund.export` is `off`, which is the
 default. aZoho does not see a credit note you made and refunded by hand for a paid invoice. Once you have settled the case in Zoho,
 ignore the delivery in aFina; otherwise it expires after aFina's limit for parked deliveries (90 days by default).
-
-A change in Zoho that keeps the total, currency, customer and reference, such as another line text, is not noticed.
 
 An order taken back from its cancellation gets no second invoice. Turn the void invoice back into a draft in Zoho and
 finish it there, or create an invoice by hand and ignore the delivery. aFina keeps the document of a voided invoice

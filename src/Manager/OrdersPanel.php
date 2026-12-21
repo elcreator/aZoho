@@ -11,6 +11,7 @@ use Elcreator\aFina\Manager\Ui;
 use Elcreator\aZoho\Delivery\OrdersSubscriber;
 use Elcreator\aZoho\Delivery\WaitingDeliveries;
 use Elcreator\aZoho\Differences\AcceptedDifferences;
+use Elcreator\aZoho\Differences\InvoiceLedger;
 use Elcreator\aZoho\Exceptions\NotOurOrder;
 use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
@@ -44,7 +45,8 @@ final class OrdersPanel
 
     private const DEFAULT_TYPE = 'scommerce.order';
 
-    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders, private readonly OrderClaims $claims, private readonly ?AccountantRefunds $refunds = null)
+    public function __construct(private readonly WaitingDeliveries $waiting, private readonly OrderSource $orders, private readonly OrderClaims $claims, private readonly InvoiceLedger $ledger,
+        private readonly ?AccountantRefunds $refunds = null)
     {
     }
 
@@ -109,11 +111,12 @@ final class OrdersPanel
             $waiting = $this->waiting->of($connection, $orders);
             $queued = array_map(static fn (array $order) => WaitingDeliveries::key(...$order), PushJob::unfinished($connection, $orders));
             $complete = $complete && $waiting['complete'];
+            $asked = $this->ledger->asked($connection, array_map(static fn (object $row) => (string) $row->zoho_id, $mine));
             $tasks = $this->refunds?->ofOrders($connection, array_column($orders, 1)) ?? [];
 
             foreach ($mine as $at => $row) {
                 $key = WaitingDeliveries::key(...self::order($row));
-                $cells[$at] = $this->row($connection, $row, $accepted[(int) $row->id] ?? [], $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1,
+                $cells[$at] = $this->row($connection, $row, $accepted[(int) $row->id] ?? [], $asked[(string) $row->zoho_id] ?? [], $waiting['orders'][$key] ?? [], in_array($key, $queued, true), count($shown) > 1,
                     $others ? $this->claims->otherService($connection->environment(), ...self::order($row)) : null, $manage, $ui,
                     array_values(array_filter($tasks[(string) $row->local_id] ?? [], static fn (object $task) => $task->invoice_id === (string) $row->zoho_id)));
             }
@@ -162,12 +165,13 @@ final class OrdersPanel
 
     /**
      * @param list<object> $accepted every acceptance of the difference of this invoice, the latest first
+     * @param list<string> $asked the fields aFina asks a person about
      * @param list<DeliveryRecord> $waiting
      * @param string|null $other the other service that has the order now
+     * @param list<object> $tasks the refunds of the invoice left to the accountant
      * @return array{0: list<string>, 1: bool} the cells, and whether the order needs somebody
      */
-    /** @param list<object> $tasks the refunds of the invoice left to the accountant */
-    private function row(Connection $connection, object $row, array $accepted, array $waiting, bool $queued, bool $named, ?string $other, bool $manage, Ui $ui, array $tasks = []): array
+    private function row(Connection $connection, object $row, array $accepted, array $asked, array $waiting, bool $queued, bool $named, ?string $other, bool $manage, Ui $ui, array $tasks = []): array
     {
         $url = ZohoLinks::invoice($connection, (string) $row->zoho_id);
         $money = static fn (mixed $amount): string => Decimal::round(Decimal::of((string) $amount), InvoiceBuilder::precision($connection, (string) $row->currency)) . ' ' . $row->currency;
@@ -192,6 +196,10 @@ final class OrdersPanel
         // Nothing is left to correct on a void or deleted invoice.
         $differs = $open && (bool) $row->drift_flag;
         $agreed = $open && $accepted !== [] && $accepted[0]->ended_at === null ? $accepted[0] : null;
+
+        if ($asked !== [] && $open) {
+            $attention[] = self::t('orders_content', ['fields' => implode(', ', $asked)]) . ' ' . self::link($ui->url(['tab' => 'reviews']), 'orders_reviews');
+        }
 
         if ($differs && $agreed === null) {
             $attention[] = self::t(match ($row->drift_note) {

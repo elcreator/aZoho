@@ -87,7 +87,7 @@ it('learns that an invoice was paid in Zoho and makes nothing of it but the stat
     $this->fake->clearJournal();
     $result = ($this->poll)();
 
-    expect($result)->toBe(['pages' => 1, 'changed' => 1, 'reread' => 0, 'deleted' => 0, 'payments' => 0, 'credit_notes' => 0, 'stopped' => null])
+    expect($result)->toBe(['pages' => 1, 'changed' => 1, 'reread' => 2, 'deleted' => 0, 'payments' => 0, 'credit_notes' => 0, 'stopped' => null])
         ->and(($this->row)($id))->toMatchObject(['status' => 'paid', 'zoho_number' => 'INV-9', 'finalized' => 1, 'drift_flag' => 0, 'drift_note' => null])
         ->and((float) ($this->row)($id)->balance)->toBe(0.0)
         ->and($count())->toBe($before)
@@ -227,7 +227,8 @@ it('corrects once what happened long before the first check to invoices stored a
         ->and(($this->document)($voided)->status())->toBe(DocumentStatus::CANCELLED)
         ->and([$first['changed'], $second['changed']])->toBe([3, 0])
         ->and(array_map(fn ($call) => $call->query['last_modified_time'], ($this->lists)()))->toBe(['2026-12-10T09:55:00+0000', '2027-01-19T08:55:00+0000'])
-        ->and(($this->reads)())->toBe([]);
+        // Each once, for its content.
+        ->and(($this->reads)())->toHaveCount(4);
 });
 
 it('starts no earlier for settled invoices once a check has passed', function () {
@@ -390,7 +391,8 @@ it('reads a few of the open invoices a run, never the settled ones', function ()
         $this->fake->advance(900);
     }
 
-    expect($runs)->toBe([5, 1, 0])
+    // The order exported right before the first check is read once more for its content.
+    expect($runs)->toBe([6, 1, 0])
         ->and(($this->poll)(['reconcile' => ['stale_days' => 0]])['reread'])->toBe(0);
 });
 
@@ -504,7 +506,7 @@ it('touches neither credit notes and their reservations nor the marker of a void
 
     expect($notes())->toEqual($before)
         ->and(($this->row)($id))->toMatchObject(['status' => 'viewed', 'voiding_until' => '2026-12-10 10:20:00', 'emitted' => 1])
-        ->and(($this->reads)())->toBe([]);
+        ->and(($this->reads)())->toHaveCount(1);
 });
 
 it('asks Zoho nothing without an exported invoice or while it is switched off', function (Closure $off) {

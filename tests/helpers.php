@@ -58,6 +58,7 @@ function azohoBoot(bool $migrate = true): Container
     AzohoTestCore::$config = [];
     $container->instance(Crypt::class, new Crypt(Crypt::generateKey()));
     $container->singleton(ConnectionRepository::class);
+    $container->singleton(\Elcreator\aFina\Reconciliation\Reconciliation::class, azohoReconciliation(...));
     Carbon::setTestNow();
     $GLOBALS['azohoConnectionId'] = null;
 
@@ -575,10 +576,15 @@ function azohoShop(array $orders): \Elcreator\aFina\Commerce\OrderProviderInterf
     return $shop;
 }
 
+function azohoReconciliation(): \Elcreator\aFina\Reconciliation\Reconciliation
+{
+    return new \Elcreator\aFina\Reconciliation\Reconciliation(new \Elcreator\aFina\Reconciliation\Values(static fn () => Container::getInstance()->make(Crypt::class)));
+}
+
 /**
  * The invoice export on the suite's database, wired as the provider wires it.
  *
- * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, orders: \Elcreator\aZoho\Orders\OrderSource}
+ * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, orders: \Elcreator\aZoho\Orders\OrderSource, ledger: \Elcreator\aZoho\Differences\InvoiceLedger}
  */
 function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onCreated = null): array
 {
@@ -586,10 +592,13 @@ function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
     $orders = new \Elcreator\aZoho\Orders\OrderSource($shop);
     $documents = new \Elcreator\aZoho\Invoices\InvoiceDocuments($publisher, new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $services['clients']->clock(), $services['logger']);
-    $exporter = new \Elcreator\aZoho\Invoices\InvoiceExporter(azohoInvoiceBuilder($services, $package, $events), $documents, $services['clients'],
-        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, azohoIssuers($services)->claims, $onCreated);
+    $builder = azohoInvoiceBuilder($services, $package, $events);
+    $ledger = new \Elcreator\aZoho\Differences\InvoiceLedger(azohoReconciliation(), new \Elcreator\aFina\Reconciliation\ReconciliationQueries(), $builder, $documents, $orders,
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), $services['logger']);
+    $exporter = new \Elcreator\aZoho\Invoices\InvoiceExporter($builder, $documents, $services['clients'],
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, azohoIssuers($services)->claims, $ledger, $onCreated);
 
-    return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders];
+    return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger];
 }
 
 /** A capture of these orders as the minimised view the consumer gets. */
@@ -655,25 +664,26 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds] = $wired ?? azohoRefunds($services, $shop, $package, $events, $onSettled);
+    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds, 'ledger' => $ledger]
+        = $wired ?? azohoRefunds($services, $shop, $package, $events, $onSettled);
     $operations = new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner());
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
-        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims);
+        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $ledger, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims);
 }
 
 /**
  * The refunds of a connection as the provider wires them: credit notes of aZoho, and the accountant's tasks.
  *
  * @param \Closure|null $onMatched runs with the source and id of the order when an accountant's credit note fits its refund
- * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, orders: \Elcreator\aZoho\Orders\OrderSource, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, payments: \Elcreator\aZoho\Payments\PaymentExporter, refunds: \Elcreator\aZoho\Refunds\RefundExporter, accountant: \Elcreator\aZoho\Refunds\AccountantRefunds, reviews: \Elcreator\aZoho\Review\Reviews}
+ * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, orders: \Elcreator\aZoho\Orders\OrderSource, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, payments: \Elcreator\aZoho\Payments\PaymentExporter, refunds: \Elcreator\aZoho\Refunds\RefundExporter, accountant: \Elcreator\aZoho\Refunds\AccountantRefunds, reviews: \Elcreator\aZoho\Review\Reviews, ledger: \Elcreator\aZoho\Differences\InvoiceLedger}
  */
 function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null, ?\Closure $onMatched = null): array
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
-    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents] = azohoInvoices($services, $shop, $package, $events);
+    ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package, $events);
     $clock = $services['clients']->clock();
 
     $references = new \Elcreator\aFina\References\ExternalReferenceRepository();
@@ -689,7 +699,8 @@ function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderIn
         new \Elcreator\aZoho\Refunds\CreditNoteDocuments(new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $clock, $services['logger']),
         $services['clients'], $references, $operations, $config, $onSettled, $accountant);
 
-    return ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds, 'accountant' => $accountant, 'reviews' => $reviews];
+    return ['exporter' => $exporter, 'orders' => $orders, 'documents' => $documents, 'payments' => $payments, 'refunds' => $refunds, 'accountant' => $accountant, 'reviews' => $reviews,
+        'ledger' => $ledger];
 }
 
 /** An item in the fake's books for the line of partial credit notes. */
@@ -701,7 +712,7 @@ function azohoRefundItem(array $services, Connection $connection): string
 /** The status check of exported invoices, wired as the provider wires it; it takes payments over only with `$finance`. */
 function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Elcreator\aFina\Finance\Internal\InternalPayments $finance = null): \Elcreator\aZoho\Sync\StatusPoller
 {
-    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders] = azohoInvoices($services, $shop, $package);
+    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package);
     $clock = $services['clients']->clock();
     $importer = new \Elcreator\aZoho\Payments\PaymentImporter(new \Elcreator\aZoho\Payments\PaymentRows($clock), new \Elcreator\aZoho\Review\Reviews($clock), $exporter, $orders,
         $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()),
@@ -713,15 +724,15 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aZoho\Review\Reviews($clock), $services['logger']);
 
     return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
-        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), azohoPackage($package), $services['logger'], $importer, $discovery);
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $ledger, azohoPackage($package), $services['logger'], $importer, $discovery);
 }
 
 /** The acceptance of differences, wired as the provider wires it. */
 function azohoAcceptor(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Differences\DifferenceAcceptor
 {
-    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders] = azohoInvoices($services, $shop, $package);
+    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package);
 
-    return new \Elcreator\aZoho\Differences\DifferenceAcceptor($exporter, $documents, $orders, $services['clients'], azohoPackage($package));
+    return new \Elcreator\aZoho\Differences\DifferenceAcceptor($exporter, $documents, $orders, $services['clients'], $ledger, azohoPackage($package));
 }
 
 /** A payment of order 813 in aFina's ledger. */

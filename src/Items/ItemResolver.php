@@ -55,17 +55,17 @@ final class ItemResolver
     }
 
     /**
-     * @param string|null $taxClass the line's tax class (§13), for `items.product_type_by_tax_class`
-     * @throws AZohoException MappingException ITEM or ITEM_AMBIGUOUS, ConflictException, transport failures
+     * The item of a line as far as aZoho knows it; it neither asks Zoho nor writes.
+     *
+     * @return ItemResolution|null null when the item has to be looked up or created in Zoho first
+     * @throws MappingException ITEM
      */
-    public function resolve(OrderLine $line, Connection $connection, ?string $taxClass = null): ItemResolution
+    public function known(OrderLine $line, Connection $connection): ?ItemResolution
     {
-        $mode = (string) $this->setting($connection, 'items.mode', 'match_or_create');
-        $mode = in_array($mode, self::MODES, true) ? $mode : 'match_or_create';
         $sku = self::sku($line);
         $service = !$line->requiresShipping;
 
-        if ($mode === 'adhoc') {
+        if ($this->mode($connection) === 'adhoc') {
             return $this->adhoc($connection, $sku, $service);
         }
 
@@ -83,8 +83,7 @@ final class ItemResolver
             return $this->adhoc($connection, null, $service);
         }
 
-        $query = new ReferenceQuery(ZohoConnections::PROVIDER, self::ENTITY, self::LOCAL_TYPE, $sku, $connection->id(), $connection->environment());
-        $reference = $this->references->find($query);
+        $reference = $this->references->find(self::query($sku, $connection));
 
         if ($reference !== null) {
             return new ItemResolution($reference->externalId, ItemResolution::REFERENCE, $sku, $service);
@@ -96,6 +95,37 @@ final class ItemResolver
             }
         }
 
+        return null;
+    }
+
+    private function mode(Connection $connection): string
+    {
+        $mode = (string) $this->setting($connection, 'items.mode', 'match_or_create');
+
+        return in_array($mode, self::MODES, true) ? $mode : 'match_or_create';
+    }
+
+    private static function query(string $sku, Connection $connection): ReferenceQuery
+    {
+        return new ReferenceQuery(ZohoConnections::PROVIDER, self::ENTITY, self::LOCAL_TYPE, $sku, $connection->id(), $connection->environment());
+    }
+
+    /**
+     * @param string|null $taxClass the line's tax class (§13), for `items.product_type_by_tax_class`
+     * @throws AZohoException MappingException ITEM or ITEM_AMBIGUOUS, ConflictException, transport failures
+     */
+    public function resolve(OrderLine $line, Connection $connection, ?string $taxClass = null): ItemResolution
+    {
+        $known = $this->known($line, $connection);
+
+        if ($known !== null) {
+            return $known;
+        }
+
+        $mode = $this->mode($connection);
+        $sku = (string) self::sku($line);
+        $service = !$line->requiresShipping;
+        $query = self::query($sku, $connection);
         $client = $this->clients->forConnection($connection);
         $found = $this->search($client, $sku);
 

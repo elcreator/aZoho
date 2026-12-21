@@ -372,6 +372,8 @@ return [
     'orders_drift' => 'The invoice is :invoice, the order :order. Check the invoice in Zoho.',
     'orders_drift_changed' => 'The order changed and its invoice did not follow: invoice :invoice, order :order. Check the invoice in Zoho.',
     'orders_drift_edited' => 'The total was changed in Zoho, and aZoho keeps it so: invoice :invoice, order :order. Check the invoice in Zoho.',
+    'orders_content' => 'The content of the invoice differs from what was agreed (:fields). aZoho does not rewrite, send or void it until that is settled.',
+    'orders_reviews' => 'See the differences in Reviews',
     'orders_count' => 'Deliveries that need you, also of orders without an invoice:',
     'orders_count_orders_parked' => 'order changes that wait: :n',
     'orders_count_orders_dead' => 'order changes that failed: :n',

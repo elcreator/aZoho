@@ -71,7 +71,7 @@ beforeEach(function () {
     };
     $this->html = fn (array $filters, int $user = 9): string => (new ZohoTab($this->services['connections'], $this->app->make(ReadinessChecker::class), new ManagerAccess(fn () => $user),
         new DatabaseTaskQueue(new JobHandlerRegistry()), azohoPoller($this->services, $this->shop, $this->package),
-        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop), azohoIssuers($this->services)->claims, $this->accountant), new LogPanel(), new TasksPanel(),
+        new OrdersPanel(new WaitingDeliveries(), new OrderSource($this->shop), azohoIssuers($this->services)->claims, $wired['ledger'], $this->accountant), new LogPanel(), new TasksPanel(),
         new RefundsPanel($this->accountant, $this->refunds)))->render($filters, new Ui(null, '/manager/modules/' . md5('aFina'), 'csrf-of-the-session', 'zoho', $filters));
     $this->backlog = fn (array $deliveries = []) => new RefundBacklog($this->refunds, $this->accountant, $this->delivery, fn () => $deliveries);
     $this->controller = fn (int $user) => new TabActionsController($this->services['connections'], new ManagerAccess(fn () => $user),

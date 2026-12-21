@@ -106,6 +106,7 @@ whose first export waits, for example for a mapping, has no invoice and so no ro
 | Shown | Solved in |
 | --- | --- |
 | The order changed after its invoice, the total was changed in Zoho, or the two differ | Zoho. A draft that differs is not sent by aZoho. The note goes once an export or the status check finds them equal, not always at once, or when you [accept the difference](#accepting-a-difference) |
+| The content of the invoice differs from what was agreed, with the names of the fields, also at equal totals | aFina's **Reviews** tab, which the link opens; it shows the values. See [Changes made in Zoho](invoices.md#changes-made-in-zoho) |
 | The invoice was deleted in Zoho | your accountant decides; aZoho creates no second one ([Status](status.md)) |
 | Another service issues the documents of the order | nothing to do without an open Zoho invoice. With one, void it in Zoho if it should not count; until then both exist |
 | **Waits for you** or **Failed**, with the code of an order change, payment or refund | the delivery in aFina, which the link opens |
@@ -142,8 +143,15 @@ that reads Zoho at once. It changes nothing there.
 
 **It stops nothing but the note.** The invoice still counts as different wherever aZoho decides something:
 
-- aZoho never sends or rewrites an accepted draft. Send it in Zoho by hand.
-- The cancellation of the order, its payments and its refunds go as they would without it.
+- aZoho never sends or rewrites an accepted draft, and it does not void an accepted invoice. Do that in Zoho by hand.
+- The payments and refunds of the order go as they would without it.
+
+**aFina gets the decision, too**, with the person and the reason, so its **Reviews** tab does not ask about the same pair again. That tab can also accept a difference itself, and it
+shows the fields. What is accepted there is not listed here: a difference of the totals stays marked on the Orders list until you accept it here as well. An acceptance here says nothing about the dates, the
+reference, or an account that changed on its own; aFina asks about those separately.
+
+Differences accepted before the update to this version stay accepted. The first status check after it reads those invoices and passes the decision on to aFina, if the order and the
+invoice are still exactly the accepted ones. If not, the acceptance ends as described below.
 
 **When it ends.** It holds while the content of both sides stays the same. Then the note is back with the new amounts, and you can
 accept the new difference. It is back also when the totals are equal and only the content is another one:
@@ -161,13 +169,15 @@ accept the new difference. It is back also when the totals are equal and only th
 | Another buyer: customer, name, company, VAT or company id, or email of the order | ends, also with the same total |
 | Another currency or billing address, or a delivery country that is not the billing one | ends, also with the same total |
 | The total is changed in Zoho to the one of the order, or within the rounding tolerance of it | ends; nothing is left to accept, unless the order changed and the invoice did not follow: that is asked about again |
-| The order gets the total of the invoice | ends. A draft follows the order; a sent invoice is marked as not following it, with equal amounts, and you can accept that |
+| The order gets the total of the invoice | ends. A sent invoice is marked as not following the order, with equal amounts, and you can accept that. A draft is not rewritten: aFina asks first |
 | The order is again as it was invoiced, with the total of the invoice | ends; there is nothing to accept any more |
 | The invoice is voided or deleted in Zoho | ends; nothing is asked about such an invoice. A void one opened again in Zoho asks again |
 
 An ended acceptance never comes back, also when the old amounts do. A change of the order counts once aFina delivered it; a change in Zoho
 once the [status check](status.md) saw it, so without the check only what an export, a payment or a cancellation finds ends it. The order
 of the lines does not matter. When you accept while aZoho is just rewriting the draft, it holds only if it was made for the rewritten one.
+
+When the order changes after an acceptance, a draft does not follow it by itself, as that would undo what was accepted. aFina asks in its Reviews tab; enter the change in Zoho, or accept again.
 
 **Earlier acceptances** on the order lists the ended ones with their amounts, reason, and when and why they ended. They are kept in
 `azoho_accepted_differences`. The content itself is kept as a hash only; do not write personal data into the reason.

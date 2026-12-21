@@ -629,11 +629,11 @@ it('sends no draft whose cancellation is about to void it', function () {
     $stale = $this->shop->orders['813'];
     $late = null;
     ($this->meanwhile)('before', 'POST', AZOHO_VOID, function () use (&$late, $stale) {
-        $late = azohoInvoices($this->services, $this->shop)['exporter']->export($stale, $this->connection, 'on_order');
+        $late = azohoCatch(fn () => azohoInvoices($this->services, $this->shop)['exporter']->export($stale, $this->connection, 'on_order'));
     });
 
     expect(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('void')
-        ->and($late['status'])->toBe('draft')
+        ->and($late)->toBeInstanceOf(Elcreator\aZoho\Exceptions\TransientException::class)
         ->and($this->fake->calls('POST', '/books/v3/invoices/*/status/sent'))->toBe([])
         ->and(DB::table('azoho_documents')->value('status'))->toBe('void');
 });

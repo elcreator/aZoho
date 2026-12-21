@@ -38,6 +38,9 @@ final class InvoiceBuilder
 {
     public const PAYLOAD_EVENT = 'aZoho.InvoicePayload';
 
+    /** In a {@see preview()}: the item of a line has to be looked up or created in Zoho first. */
+    public const UNKNOWN_ITEM = '?';
+
     private const PROTECTED = ['customer_id', 'currency_id', 'reference_number'];
 
     /** Longest line name Zoho accepts (to verify for invoice lines). */
@@ -74,6 +77,25 @@ final class InvoiceBuilder
      * @throws AZohoException
      */
     public function build(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $at, ?\DateTimeImmutable $paidAt = null, ?string $date = null, ?string $operationKey = null): InvoiceDraft
+    {
+        return $this->compose($order, $connection, $at, $paidAt, $date, $operationKey, null);
+    }
+
+    /**
+     * The invoice as {@see build()} would make it, to compare one that exists with the order. It neither asks Zoho nor creates anything
+     * there; the listeners of the payload run as they do for an export.
+     *
+     * @param string $customer the Zoho contact to name
+     * @param string $date the date of the invoice, '' when it is not known
+     * @throws AZohoException
+     */
+    public function preview(OrderSnapshot $order, Connection $connection, string $customer, string $date): InvoiceDraft
+    {
+        return $this->compose($order, $connection, new \DateTimeImmutable($order->createdAt), null, $date === '' ? null : $date, null, $customer);
+    }
+
+    /** @param string|null $customer the contact of a preview; null finds or creates the contact and the items */
+    private function compose(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $at, ?\DateTimeImmutable $paidAt, ?string $date, ?string $operationKey, ?string $customer): InvoiceDraft
     {
         $currencyId = $this->currency($order, $connection);
         $precision = self::precision($connection, $order->currency);
@@ -142,11 +164,12 @@ final class InvoiceBuilder
             $query['ignore_auto_number_generation'] = 'true';
         }
 
-        $payload = ['customer_id' => $this->contacts->resolve($order, $connection, $taxes->document->contactFields)] + $payload + $document;
+        $payload = ['customer_id' => $customer ?? $this->contacts->resolve($order, $connection, $taxes->document->contactFields)] + $payload + $document;
 
         foreach ($order->lines as $i => $line) {
-            $item = $this->items->resolve($line, $connection, $taxes->taxClass($line->lineKey));
-            $lines[$i] = ($item->itemId === null ? [] : ['item_id' => $item->itemId]) + $lines[$i];
+            $item = $customer === null ? $this->items->resolve($line, $connection, $taxes->taxClass($line->lineKey)) : $this->items->known($line, $connection);
+            $id = $item === null ? self::UNKNOWN_ITEM : $item->itemId;
+            $lines[$i] = ($id === null ? [] : ['item_id' => $id]) + $lines[$i];
         }
 
         foreach ($lines as $i => $line) {

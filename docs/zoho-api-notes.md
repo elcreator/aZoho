@@ -246,6 +246,19 @@ Only the fake confirms this.
 | An edit of the lines moves `last_modified_time`; whether a renamed contact does | to verify | Compares the content only after the time moved |
 | A deleted invoice is in no list, and `GET /invoices/{id}` answers 404 | to verify | Reads by id only after a list was answered in the same run |
 
+## Comparing the content (`src/Differences`)
+
+To verify on a real organization:
+
+- The answers to `POST /invoices` and `PUT /invoices/{id}` hold the whole invoice with its `line_items`, as `GET /invoices/{id}` does. The content both sides agreed on is taken from them. If one
+  leaves out the lines, nothing is agreed on and the next reading asks when it differs from the order.
+- Read fields: `customer_id`, `currency_code`, `reference_number`, `date`, `due_date`, `exchange_rate`, `is_inclusive_tax`, `vat_treatment`, `tax_treatment`, `place_of_supply`, `tax_exemption_id`,
+  `vat_reg_no`, `discount`, `shipping_charge`, `shipping_charge_tax_id`, `adjustment`, `total`, `status`, `invoice_number` and `balance`; of a line `item_id`, `name`, `description`, `quantity`, `rate`,
+  `discount`, `tax_id`, `tax_exemption_id`, `tax_percentage`, `tax_treatment_code` and `account_id`. Which edition gives which is unknown; a missing optional one is never a difference.
+- Zoho changes `last_modified_time` with every edit of the content. One it does not change is found only before the next write.
+- Zoho takes the name and price of a line as they were sent, also when the item has others. What it writes in another way right at the create is agreed on as it is, as long as the customer, date, amounts and taxes are the sent ones.
+- `GET /invoices/{id}` answers 404 for a deleted invoice. It counts as deleted only after the list of invoices answered too.
+
 ## Connecting (`src/OAuth`, `src/Organization`)
 
 - Callback rules (§7.2): one-time hashed state (10 minutes, bound to manager, connection and data centre), the

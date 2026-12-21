@@ -70,6 +70,8 @@ beforeEach(function () {
             $this->asked = $id;
         });
     $this->reads = fn (): array => array_values(array_filter(array_map(fn ($call) => $call->path, $this->fake->calls('GET')), fn (string $path) => !str_ends_with($path, '/invoices')));
+    // Without the invoices the status check reads for their content.
+    $this->money = fn (): array => array_values(array_filter(($this->reads)(), fn (string $path) => str_contains($path, 'payments')));
     // Runs once, right after Zoho answered the next such request.
     $this->after = function (string $path, Closure $step): void {
         $state = 'waiting';
@@ -169,7 +171,7 @@ it('does not record what aZoho sent itself, and asks Zoho nothing about it', fun
 
     expect(($this->captures)())->toBe([])
         ->and(($this->row)())->toMatchObject(['origin' => 'shop', 'status' => 'linked', 'amount_minor' => 12300, 'fact_id' => 'f0c1d2e3-0000-4000-8000-000000000001'])
-        ->and(($this->reads)())->toBe([]);
+        ->and(($this->money)())->toBe([]);
 });
 
 it('recognises a payment an older version of aZoho sent', function () {
@@ -406,7 +408,7 @@ it('reads nothing with the setting `off` and records nothing of that time when i
     ($this->enter)([$invoice => 23.0]);
     $this->fake->clearJournal();
     ($this->poll)(['payments' => ['import' => $off]]);
-    expect(($this->reads)())->toBe([])->and(DB::table('azoho_payments')->count())->toBe(0);
+    expect(($this->money)())->toBe([])->and(DB::table('azoho_payments')->count())->toBe(0);
 
     ($this->poll)(seconds: 3600);
     ($this->enter)([$invoice => 100.0]);
@@ -502,7 +504,7 @@ it('records nothing from an answer it cannot read, and goes on with the other in
     // Not again with every check, but after some hours.
     $this->fake->clearJournal();
     ($this->poll)();
-    expect(($this->reads)())->toBe([]);
+    expect(($this->money)())->toBe([]);
     ($this->poll)(seconds: 22000);
     expect(($this->reads)())->not->toBe([]);
 })->with([
@@ -545,7 +547,7 @@ it('reads a limited number of invoices in a run, and quiet ones not at all', fun
     $this->fake->clearJournal();
     expect(($this->poll)()['payments'])->toBe(PaymentImporter::READS)
         // The invoice, its payments and the payment itself.
-        ->and(($this->reads)())->toHaveCount(3 * PaymentImporter::READS)
+        ->and(($this->reads)())->toHaveCount(3 * PaymentImporter::READS + StatusPoller::COMPARES)
         ->and(($this->poll)()['payments'])->toBe(2);
 
     $this->fake->clearJournal();

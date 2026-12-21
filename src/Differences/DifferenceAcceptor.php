@@ -23,7 +23,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Stores that a person accepts the difference between an order and its invoice: the order as the shop has it and the invoice as Zoho has it
- * right now, and only when those are the amounts the person saw. It reads Zoho once and writes nothing there.
+ * right now, and only when those are the amounts the person saw. It reads Zoho once and writes nothing there. The same decision goes to
+ * aFina when that has a question about the invoice ({@see InvoiceLedger}).
  */
 final class DifferenceAcceptor
 {
@@ -33,6 +34,7 @@ final class DifferenceAcceptor
         private readonly InvoiceDocuments $documents,
         private readonly OrderSource $orders,
         private readonly ZohoClientFactory $clients,
+        private readonly InvoiceLedger $ledger,
         private readonly array $package,
     ) {
     }
@@ -55,6 +57,7 @@ final class DifferenceAcceptor
         }
 
         $readAt = $this->clients->clock()->now();
+        $token = $this->ledger->token();
         $invoice = $this->invoices->raw($connection, (string) $row->zoho_id);
 
         if ($invoice === null) {
@@ -135,7 +138,14 @@ final class DifferenceAcceptor
             // Two first acceptances at once can block each other in MySQL.
         }, 3);
 
-        return is_int($accepted) ? $accepted : throw $accepted;
+        if ($accepted instanceof \Exception) {
+            throw $accepted;
+        }
+
+        // aFina gets the decision with it; when another run holds the invoice, at the next status check.
+        $this->ledger->observe($order, $connection, $reference, $invoice, $token);
+
+        return $accepted;
     }
 
     private function orderNow(OrderSnapshot $order): ?string

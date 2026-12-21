@@ -36,6 +36,8 @@ final class CreditNoteDiscovery
     public const TABLE = 'azoho_credit_notes';
 
     public const DUE = 'due';
+    /** Being read: stays to read until the whole comparison is stored. */
+    public const READING = 'reading';
     public const READ = 'read';
 
     public const PAGES = 2;
@@ -192,13 +194,18 @@ final class CreditNoteDiscovery
      */
     private function read(Connection $connection, ZohoHttpClient $client, \Closure $stop, array $result): array
     {
-        foreach ($this->accountant->notes($connection)->where('state', self::DUE)->orderBy('updated_at')->orderBy('id')->limit(self::READS)->get() as $note) {
+        foreach ($this->accountant->notes($connection)->whereIn('state', [self::DUE, self::READING])->orderBy('updated_at')->orderBy('id')->limit(self::READS)->get() as $note) {
             if (($why = $stop()) !== null) {
                 return ['stopped' => $result['stopped'] ?? $why] + $result;
             }
 
+            // One that fails is read again, at the end of the queue.
+            $this->accountant->notes($connection)->where('id', $note->id)->update(['state' => self::READING, 'updated_at' => $this->now()]);
+
             try {
                 $result['credit_notes'] += $this->one($connection, $client, $note);
+                // Not over a new refund that asked meanwhile to read it again.
+                $this->accountant->notes($connection)->where(['id' => $note->id, 'state' => self::READING])->update(['state' => self::READ, 'read_at' => $this->now()]);
             } catch (TransientException $e) {
                 if ($e->errorCode !== TransientException::INVALID_RESPONSE) {
                     throw $e;
@@ -221,7 +228,7 @@ final class CreditNoteDiscovery
         $linked = $note->task_id === null ? null : $this->accountant->find((int) $note->task_id);
 
         if ($detail === null) {
-            $this->accountant->notes($connection)->where('id', $note->id)->update(['status' => InvoiceDocuments::DELETED, 'state' => self::READ, 'task_id' => null, 'read_at' => $this->now(), 'updated_at' => $this->now()]);
+            $this->accountant->notes($connection)->where('id', $note->id)->update(['status' => InvoiceDocuments::DELETED, 'task_id' => null, 'updated_at' => $this->now()]);
             $linked === null || $this->accountant->lost($connection, $linked, 'creditnote_gone');
             $this->reviews->settled($connection, self::subject($id), 'The credit note was deleted in Zoho.');
 
@@ -233,7 +240,7 @@ final class CreditNoteDiscovery
         $this->accountant->notes($connection)->where('id', $note->id)->update(self::state($detail) + [
             'applied' => $applied === [] ? null : json_encode($applied, JSON_THROW_ON_ERROR),
             'refunded' => array_reduce($refunds, static fn (string $sum, array $r) => Decimal::add($sum, is_numeric($r['amount'] ?? null) ? Decimal::of($r['amount']) : '0'), '0'),
-            'state' => self::READ, 'read_at' => $this->now(), 'updated_at' => $this->now()]);
+            'updated_at' => $this->now()]);
         $note = $this->accountant->notes($connection)->where('id', $note->id)->first();
 
         if (in_array($note->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
@@ -262,7 +269,13 @@ final class CreditNoteDiscovery
         }
 
         $this->reviews->settled($connection, self::subject($id), 'The credit note belongs to a refund of the shop.');
-        $this->accountant->compared($connection, $task, $note, CreditNoteReconciler::compare($task, $detail, $refunds, $this->invoices->raw($connection, (string) $task->invoice_id)));
+        $invoice = $this->invoices->raw($connection, (string) $task->invoice_id);
+
+        if ($invoice === []) {
+            throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the invoice of a credit note without the invoice.');
+        }
+
+        $this->accountant->compared($connection, $task, $note, CreditNoteReconciler::compare($task, $detail, $refunds, $invoice));
 
         return 1;
     }

@@ -11,13 +11,14 @@ use Elcreator\aZoho\Refunds\CreditNoteReconciler;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Testing\Fault;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
     azohoBoot();
     $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
-    $this->services = azohoServices($this->fake, azohoHttp($this->fake));
+    $this->services = azohoServices($this->fake, $this->http = azohoHttp($this->fake));
     $this->connection = azohoConnected($this->services, $this->fake);
     azohoInvoiceMappings($this->connection);
     azohoMapping(MappingDomains::PAYMENT_MODE, 'stripe', 'creditcard', $this->connection->id());
@@ -162,6 +163,80 @@ it('tells a person of a credit note for a customer of the shop without a refund,
         ->and(json_decode($review->details, true))->toMatchArray(['creditnote_id' => $creditNote, 'why' => ['none']])
         ->and(DB::table('afina_payments')->sum('refunded_minor'))->toEqual(0)
         ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(0);
+});
+
+it('reads a credit note again when a read after its detail fails', function (string $path) {
+    ($this->refund)();
+    $creditNote = ($this->credit)();
+    $this->fake->inject(Fault::serverError(), 'GET', str_replace(['{invoice}', '{creditnote}'], [$this->invoiceId, $creditNote], $path), 50);
+
+    expect(fn () => ($this->poll)())->toThrow(Elcreator\aZoho\Exceptions\AZohoException::class)
+        ->and($this->fake->calls('GET', "/books/v3/creditnotes/{$creditNote}"))->not->toBe([]);
+
+    $this->fake->clearFaults();
+    // Nothing changed in Zoho: only the note left unread brings the task.
+    $result = ($this->poll)();
+
+    expect($result['credit_notes'])->toBe(1)
+        ->and(($this->task)())->toMatchObject(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => $creditNote])
+        ->and(DB::table('azoho_credit_notes')->value('state'))->toBe('read');
+})->with([
+    'the invoice' => ['/books/v3/invoices/{invoice}'],
+    'the refunds of the credit note' => ['/books/v3/creditnotes/{creditnote}/refunds'],
+]);
+
+it('reads a credit note again when Zoho answers its invoice without the invoice', function (Closure $break) {
+    ($this->refund)();
+    ($this->credit)();
+    $mend = $break($this);
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::WAITING)->and(DB::table('azoho_credit_notes')->value('state'))->not->toBe('read');
+
+    $mend();
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED);
+})->with([
+    'not readable' => [function ($t) {
+        $t->fake->inject(Fault::invalidJson(), 'GET', "/books/v3/invoices/{$t->invoiceId}", 50);
+
+        return fn () => $t->fake->clearFaults();
+    }],
+    'readable, without the invoice' => [function ($t) {
+        $broken = true;
+        $stub = function ($request) use (&$broken, $t) {
+            return $broken && str_ends_with((string) parse_url($request->url(), PHP_URL_PATH), "/invoices/{$t->invoiceId}")
+                ? Illuminate\Http\Client\Factory::response(['code' => 0, 'message' => 'success']) : null;
+        };
+        // Ahead of the fake, which answers every request it knows.
+        (fn () => $this->stubCallbacks = $this->stubCallbacks->prepend($stub))->call($t->http);
+
+        return function () use (&$broken) {
+            $broken = false;
+        };
+    }],
+]);
+
+it('reads a credit note again when its refund comes to the shop while it is read', function () {
+    $creditNote = ($this->credit)(['reference_number' => 'by hand', 'invoice_id' => $this->invoiceId]);
+    $came = false;
+    $stub = function ($request) use (&$came, $creditNote) {
+        if (!$came && str_ends_with((string) parse_url($request->url(), PHP_URL_PATH), "/creditnotes/{$creditNote}/refunds")) {
+            $came = true;
+            ($this->refund)();
+        }
+
+        return null;
+    };
+    (fn () => $this->stubCallbacks = $this->stubCallbacks->prepend($stub))->call($this->http);
+    ($this->poll)();
+
+    expect($came)->toBeTrue()->and(DB::table('azoho_credit_notes')->value('state'))->toBe('due');
+
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED)->and(($this->reviews)())->toBe([]);
 });
 
 it('does not guess between two refunds of the same customer and amount', function () {

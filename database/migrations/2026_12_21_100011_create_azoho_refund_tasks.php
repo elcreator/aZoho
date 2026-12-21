@@ -82,7 +82,7 @@ return new class extends Migration {
                 $table->text('applied')->nullable();
                 $table->decimal('refunded', 18, 4)->nullable();
                 $table->unsignedBigInteger('task_id')->nullable();
-                // due: to read | read
+                // due: to read | reading: being read, read again when it fails | read
                 $table->string('state', 8);
                 $table->dateTime('read_at')->nullable();
                 $table->dateTime('created_at');

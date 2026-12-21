@@ -112,6 +112,24 @@ it('does not take the reference of the refund over another invoice the credit no
         ->toMatchArray(['actual' => 'I1, INV-2', 'result' => 'differs']);
 });
 
+it('asks about a credit note for a part of a taxed invoice that credits no tax', function () {
+    $task = (object) ['invoice_id' => 'I1', 'invoice_number' => 'INV-1', 'reference' => 'REFUND-x', 'customer_id' => 'C1', 'currency' => 'EUR', 'amount' => '50.0000', 'returned' => '50.0000',
+        'refunded_on' => '2026-12-12', 'payment_mode' => null, 'account_id' => null];
+    $taxed = ['total' => '123.00', 'line_items' => [['tax_id' => 'T23', 'tax_percentage' => 23]], 'taxes' => [['tax_id' => 'T23', 'tax_name' => 'VAT', 'tax_amount' => '23.00']]];
+    $mixed = ['total' => '123.00', 'line_items' => [['tax_id' => 'T23', 'tax_percentage' => 23], ['tax_id' => 'T0', 'tax_percentage' => 0]],
+        'taxes' => [['tax_id' => 'T23', 'tax_name' => 'VAT', 'tax_amount' => '13.00'], ['tax_id' => 'T0', 'tax_name' => 'Zero', 'tax_amount' => '0']]];
+    $note = ['creditnote_id' => 'N1', 'invoice_id' => 'I1', 'customer_id' => 'C1', 'currency_code' => 'EUR', 'total' => '50.00', 'balance' => '0', 'status' => 'closed'];
+    $refunds = [['amount' => '50.00', 'date' => '2026-12-12']];
+    $taxes = fn (array $creditNote, array $invoice) => array_column(CreditNoteReconciler::compare($task, $creditNote, $refunds, $invoice)['checks'], 'result', 'field')['taxes'];
+    $zero = ['line_items' => [['tax_id' => 'T23', 'tax_percentage' => 23]], 'taxes' => [['tax_id' => 'T23', 'tax_name' => 'VAT', 'tax_amount' => '0']]];
+
+    expect($taxes($note, $taxed))->toBe('differs')
+        ->and($taxes($zero + $note, $taxed))->toBe('differs')
+        ->and($taxes(['line_items' => [['tax_id' => 'T23', 'tax_percentage' => 23]], 'taxes' => [['tax_id' => 'T23', 'tax_name' => 'VAT', 'tax_amount' => '9.35']]] + $note, $taxed))->toBe('ok')
+        ->and($taxes(['line_items' => [['tax_id' => 'T0', 'tax_percentage' => 0]], 'taxes' => [['tax_id' => 'T0', 'tax_name' => 'Zero', 'tax_amount' => '0']]] + $note, $mixed))->toBe('ok')
+        ->and($taxes($note, ['total' => '123.00', 'line_items' => [], 'taxes' => []]))->toBe('ok');
+});
+
 it('closes the task when the accountant\'s credit note fits the refund, and records it in aFina\'s documents as correcting the invoice', function () {
     ($this->refund)();
     $creditNote = ($this->credit)();

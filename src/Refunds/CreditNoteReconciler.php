@@ -158,7 +158,17 @@ final class CreditNoteReconciler
         }
 
         $fits = array_filter($actual, static fn (string $tax, string $rate) => isset($expected[$rate]) && Decimal::cmp($tax, $expected[$rate]) <= 0, ARRAY_FILTER_USE_BOTH);
-        return self::check('taxes', '≤ ' . self::text($expected), self::text($actual), count($fits) === count($actual) ? self::OK : self::DIFFERS);
+        // No tax credited from a taxed invoice fits only a part at a rate the invoice has untaxed.
+        $zeroRated = array_filter($fits, static fn (string $tax, string $rate) => Decimal::cmp($expected[$rate], '0') === 0, ARRAY_FILTER_USE_BOTH);
+        $untaxed = Decimal::cmp(self::sum($actual), '0') === 0 && Decimal::cmp(self::sum($expected), '0') > 0 && $zeroRated === [];
+
+        return self::check('taxes', '≤ ' . self::text($expected), self::text($actual), count($fits) === count($actual) && !$untaxed ? self::OK : self::DIFFERS);
+    }
+
+    /** @param array<string, string> $rates */
+    private static function sum(array $rates): string
+    {
+        return array_reduce($rates, static fn (string $sum, string $tax) => Decimal::add($sum, $tax), '0');
     }
 
     /** @param array<string, string> $rates */

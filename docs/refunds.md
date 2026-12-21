@@ -35,7 +35,7 @@ The [status check](status.md#credit-notes-made-in-zoho) finds it, also without t
 | --- | --- |
 | invoice | the credit note was made from the invoice; or, made from no invoice, it is applied to it or has the reference of the refund; and it is applied to no other invoice |
 | customer, currency, amount | they are those of the invoice and the refund |
-| tax by rate | the whole invoice credited: the tax of each rate as on the invoice. A part: only rates of the invoice, none larger than there |
+| tax by rate | the whole invoice credited: the tax of each rate as on the invoice. A part: only rates of the invoice, none larger than there, and some tax when the invoice has tax, unless only at a rate it has untaxed |
 | applied, refunded, left | refunded from it what the shop gave back, the rest applied to the invoice, nothing left on it |
 | day, payment mode, account | each refund from it has the day of the refund in the organization's time zone and the mapped mode and account |
 | status | open or closed, not a draft or void |

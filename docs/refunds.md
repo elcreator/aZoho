@@ -43,10 +43,11 @@ The [status check](status.md#credit-notes-made-in-zoho) finds it, also without t
 - **Everything fits:** the task closes by itself. The credit note is linked to the refund, appears in aFina's documents as correcting the invoice
   (`corrects`), and a cancellation of the order that waits for credit notes to cover the invoice goes on.
 - **Something differs:** the task stays open with each difference (`ZOHO_CREDIT_NOTE_DIFFERS`); the next change of the credit note in Zoho is
-  compared again.
+  compared again. The task keeps this credit note: another one made for the same refund is reported as fitting no refund until the first is
+  voided or deleted, and is compared then.
 - **No refund in the shop fits it** (`ZOHO_CREDIT_NOTE_UNMATCHED`): a person is told, and nothing is given back in the shop. When several
   refunds fit equally well, aZoho does not guess: give the credit note the reference of the right one.
-- A credit note found for a task that is voided or deleted later opens the task again.
+- A credit note found for a task that is voided or deleted later opens the task again, also an approved one; who approved it stays recorded.
 
 ### Approving the first one
 
@@ -58,7 +59,8 @@ php artisan azoho:refund:report 12 --approve --user=5 --name="Accountant" --reas
 ```
 
 Approving records who, when and why, with the reconciliation as it was shown, also when it shows a difference the accountant accepts. The
-task closes. Nothing changes in Zoho or in the shop. Approving needs the permission `azoho_credit_notes`, which gives no access to the
+task closes; a credit note approved with a difference is then recorded in aFina's documents and lets a waiting cancellation go on, like one
+that fits. Nothing changes in Zoho or in the shop. Approving needs the permission `azoho_credit_notes`, which gives no access to the
 connection settings.
 
 ### Refunds skipped while refunds were off

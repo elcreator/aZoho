@@ -7,6 +7,8 @@ namespace Elcreator\aZoho\Refunds;
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Documents\DocumentChange;
 use Elcreator\aFina\Documents\DocumentConflictException;
 use Elcreator\aFina\Documents\DocumentDates;
@@ -75,6 +77,7 @@ final class AccountantRefunds
         private readonly ?DocumentRegistry $registry = null,
         private readonly ?\Closure $onMatched = null,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?ConnectionRepository $connections = null,
     ) {
     }
 
@@ -256,7 +259,8 @@ final class AccountantRefunds
     }
 
     /**
-     * Records that a person checked the report of the task and agrees with it, also with a difference it shows; the task is closed then.
+     * Records that a person checked the report of the task and agrees with it, also with a difference it shows; the task is closed then. A
+     * credit note approved with a difference is recorded in aFina's documents and its order told now, as one that fits was when compared.
      *
      * @throws ValidationException REASON_MISSING without a reason
      * @throws ValidationException TASK_NOT_APPROVABLE for a task without a credit note, or one approved before
@@ -269,7 +273,7 @@ final class AccountantRefunds
             throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required to approve the reconciliation.');
         }
 
-        return DB::connection()->transaction(function () use ($id, $userId, $name, $reason): object {
+        [$task, $connection] = DB::connection()->transaction(function () use ($id, $userId, $name, $reason): array {
             $task = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
 
             if ($task === null || $task->creditnote_id === null || $task->status === self::APPROVED) {
@@ -284,8 +288,35 @@ final class AccountantRefunds
                 ->update(['status' => Reviews::RESOLVED, 'open_marker' => null, 'action' => 'approved', 'closed_by' => mb_substr($name ?? (string) $userId, 0, 64),
                     'reason' => mb_substr(Redactor::text($reason, 500), 0, 500), 'updated_at' => $now]);
 
-            return $this->find($id);
+            // Inside the transaction: a failure leaves the task to be approved again.
+            $registered = $task->status === self::DIFFERS ? $this->registerApproved($task) : null;
+
+            return [$this->find($id), $registered];
         });
+
+        $connection === null || $this->onMatched === null || ($this->onMatched)(self::source($task), (string) $task->local_id);
+
+        return $task;
+    }
+
+    /** @return Connection|null the connection the credit note was recorded for; null when it is not there to be recorded */
+    private function registerApproved(object $task): ?Connection
+    {
+        try {
+            $connection = $this->connections?->get((string) $task->connection_id);
+        } catch (ConnectionException) {
+            $connection = null;
+        }
+
+        $note = $this->notes((string) $task->connection_id)->where('creditnote_id', $task->creditnote_id)->first();
+
+        if ($connection === null || $note === null || in_array($note->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
+            return null;
+        }
+
+        $this->register($connection, $task, $note);
+
+        return $connection;
     }
 
     public function find(int $id): ?object

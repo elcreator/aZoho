@@ -250,6 +250,52 @@ it('records who approved a reconciliation and why, also one with a difference', 
         ->and(fn () => $accountant->approve($id, 7, 'Accountant', 'again'))->toThrow(Elcreator\aZoho\Exceptions\ValidationException::class, 'only once');
 });
 
+it('records an approved credit note that differs in aFina\'s documents and tells the order, once', function () {
+    $matched = [];
+    $accountant = azohoRefunds($this->services, $this->shop, $this->package, onMatched: function (string $source, string $order) use (&$matched) {
+        $matched[] = [$source, $order];
+    })['accountant'];
+    ($this->refund)();
+    $creditNote = ($this->credit)([], 100.0);
+    ($this->poll)();
+    $documents = new DocumentQueries();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::DIFFERS)->and($documents->findByExternal('zoho', $this->connection->id(), 'live', $creditNote))->toBeNull();
+
+    $accountant->approve((int) ($this->task)()->id, 7, 'Accountant', 'The rest was paid out in cash.');
+    $document = $documents->findByExternal('zoho', $this->connection->id(), 'live', $creditNote);
+    $invoice = $documents->findByExternal('zoho', $this->connection->id(), 'live', $this->invoiceId);
+
+    expect($document?->kind)->toBe(LegalDocument::CREDIT_NOTE)
+        ->and(array_map(fn ($link) => [$link->type, $link->relation, $link->id], $document->links))
+        ->toContain(['document', 'corrects', $invoice->id], ['order', 'order', '813'], ['payment', 'refund', 'a3f0c1d2-0000-4000-8000-000000000001'])
+        ->and($matched)->toBe([['scommerce', '813']]);
+});
+
+it('still records the approval of a credit note that differs when its connection was removed meanwhile', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)([], 100.0);
+    ($this->poll)();
+    DB::table('afina_connections')->where('id', $this->connection->id())->delete();
+    $task = ($this->accountant)()->approve((int) ($this->task)()->id, 7, 'Accountant', 'Checked.');
+
+    expect($task->status)->toBe(AccountantRefunds::APPROVED)
+        ->and((new DocumentQueries())->findByExternal('zoho', $this->connection->id(), 'live', $creditNote))->toBeNull();
+});
+
+it('does not tell the order again when a person approves a credit note that fits', function () {
+    $matched = [];
+    $accountant = azohoRefunds($this->services, $this->shop, $this->package, onMatched: function (string $source, string $order) use (&$matched) {
+        $matched[] = [$source, $order];
+    })['accountant'];
+    ($this->refund)();
+    ($this->credit)();
+    ($this->poll)();
+    $accountant->approve((int) ($this->task)()->id, 7, 'Accountant', 'Checked.');
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::APPROVED)->and($matched)->toBe([]);
+});
+
 it('opens an approved task again when its credit note is voided, and keeps who approved it', function () {
     ($this->refund)();
     $creditNote = ($this->credit)([], null);

@@ -683,7 +683,7 @@ function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderIn
     $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
     $reviews = new \Elcreator\aZoho\Review\Reviews($clock);
     $accountant = new \Elcreator\aZoho\Refunds\AccountantRefunds($exporter, $payments, $documents, $references, $reviews, $clock,
-        new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $onMatched, $services['logger']);
+        new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $onMatched, $services['logger'], azohoConnections());
     $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
         new \Elcreator\aZoho\Refunds\CreditNoteBuilder(azohoOrderTaxes($services, $resolvers['mappings'], $config), $resolvers['mappings'], $config),
         new \Elcreator\aZoho\Refunds\CreditNoteDocuments(new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $clock, $services['logger']),

@@ -312,6 +312,7 @@ class aZohoServiceProvider extends ServiceProvider
             // The cancellation of the order waits until credit notes cover its invoice.
             static fn (string $source, string $order) => $app->make(Parking::class)->wake(['source' => $source, 'entity_type' => 'order', 'entity_id' => $order]),
             $app->bound('log') ? $app->make('log') : null,
+            $app->make(ConnectionRepository::class),
         ));
         $this->app->singleton(RefundBacklog::class, static fn ($app) => new RefundBacklog(
             $app->make(RefundExporter::class),

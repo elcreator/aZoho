@@ -122,9 +122,9 @@ it('makes tasks of refunds skipped while refunds were off only when asked, once'
         ['creditnote_id' => '1'], null, null, null, null, null, $event->payload);
 
     expect(DB::table(AccountantRefunds::TABLE)->count())->toBe(0)
-        ->and((($this->backlog)([$skipped, $other]))->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0])
+        ->and((($this->backlog)([$skipped, $other]))->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0, 'complete' => true])
         ->and(($this->task)())->toMatchObject(['origin' => AccountantRefunds::FROM_BACKLOG, 'local_id' => '813', 'refunded_on' => '2026-12-12'])
-        ->and((($this->backlog)([$skipped]))->queue($this->connection))->toBe(['queued' => 0, 'refunds' => 1, 'failed' => 0]);
+        ->and((($this->backlog)([$skipped]))->queue($this->connection))->toBe(['queued' => 0, 'refunds' => 1, 'failed' => 0, 'complete' => true]);
 
     $off = new RefundBacklog(azohoRefunds($this->services, $this->shop)['refunds'], $this->accountant, $this->delivery, fn () => [$skipped]);
 
@@ -142,17 +142,48 @@ it('reaches a skipped refund older than a page of refund deliveries, and stops w
     $all = [...$later, $skipped];
     $paged = new RefundBacklog($this->refunds, $this->accountant, $this->delivery, fn (DeliveryFilter $filter, int $limit, int $offset = 0) => array_slice($all, $offset, $limit));
 
-    expect($paged->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0])
+    expect($paged->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0, 'complete' => true])
         ->and(($this->task)())->toMatchObject(['origin' => AccountantRefunds::FROM_BACKLOG, 'local_id' => '813']);
 
-    // A list that gives the same page whatever the offset is read once.
+    // A list that gives the same page whatever the offset ends each reading, and the result says it is not complete.
     DB::table(AccountantRefunds::TABLE)->delete();
     $same = [...array_slice($later, 1), $skipped];
 
-    expect((($this->backlog)($same))->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0])
+    expect((($this->backlog)($same))->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0, 'complete' => false])
         // aFina's own list is read by page as well.
-        ->and((new RefundBacklog($this->refunds, $this->accountant, $this->delivery))->queue($this->connection))->toBe(['queued' => 0, 'refunds' => 0, 'failed' => 0]);
+        ->and((new RefundBacklog($this->refunds, $this->accountant, $this->delivery))->queue($this->connection))->toBe(['queued' => 0, 'refunds' => 0, 'failed' => 0, 'complete' => true]);
 });
+
+it('does not pass over a skipped refund when the list of deliveries moves while it is read', function (Closure $move) {
+    DB::table(AccountantRefunds::TABLE)->delete();
+    $event = azohoRefund();
+    $consumer = PaymentsSubscriber::consumer($this->connection->id());
+    $later = array_map(fn (int $i) => new DeliveryRecord("n{$i}", $consumer, "e{$i}", 'PaymentRefunded', 'afina', 'payment', "p{$i}", 'succeeded', 1, null, '', '',
+        ['creditnote_id' => (string) $i], null, null, null, null, null, $event->payload), range(1, RefundBacklog::READ + 200));
+    $skipped = new DeliveryRecord('d1', $consumer, $event->event_id, 'PaymentRefunded', 'afina', 'payment', $event->source_entity_id, 'succeeded', 1, null, '', '',
+        ['skipped' => 'refund_export_off'], null, new DateTimeImmutable('2026-12-11T23:31:00Z'), null, null, null, $event->payload);
+    // The skipped refund comes right after the first page.
+    $list = [...array_slice($later, 0, RefundBacklog::READ), $skipped, ...array_slice($later, RefundBacklog::READ)];
+    $calls = 0;
+    $paged = new RefundBacklog($this->refunds, $this->accountant, $this->delivery, function (DeliveryFilter $filter, int $limit, int $offset) use (&$list, &$calls, $move) {
+        $calls++ === 1 && $list = $move($list);
+
+        return array_slice($list, $offset, $limit);
+    });
+
+    expect($paged->queue($this->connection))->toBe(['queued' => 1, 'refunds' => 1, 'failed' => 0, 'complete' => true])
+        ->and(($this->task)())->toMatchObject(['origin' => AccountantRefunds::FROM_BACKLOG, 'local_id' => '813']);
+})->with([
+    // Offsets of 500 would then begin one after it.
+    'a delivery read already goes away' => [fn (array $list) => array_values(array_slice($list, 1))],
+    // It is read in the next reading of the whole list.
+    'the skipped refund changes and comes first' => [function (array $list) {
+        $at = array_search('d1', array_map(static fn ($d) => $d->id, $list), true);
+        $first = array_splice($list, $at, 1);
+
+        return [...$first, ...$list];
+    }],
+]);
 
 it('prints the reconciliation of one refund and records its approval from the console', function () {
     ($this->credit)();

@@ -35,7 +35,8 @@ class RefundQueueCommand extends Command
                 return self::FAILURE;
             }
 
-            $this->line("[azoho:refund:queue] {$connection->accountKey()}: {$result['queued']} tasks made of {$result['refunds']} skipped refunds; {$result['failed']} could not be made now.");
+            $this->line("[azoho:refund:queue] {$connection->accountKey()}: {$result['queued']} tasks made of {$result['refunds']} skipped refunds; {$result['failed']} could not be made now."
+                . ($result['complete'] ? '' : ' The deliveries kept changing while they were read: run it again.'));
 
             return self::SUCCESS;
         }

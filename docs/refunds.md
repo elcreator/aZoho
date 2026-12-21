@@ -71,7 +71,8 @@ connection settings.
 
 They become tasks only when somebody asks: the button on the Refunds view, or `php artisan azoho:refund:queue {connection}`. aZoho looks
 through all the refund deliveries aFina still has, page by page, and runs each skipped one again as the consumer saw it. A refund that is a task
-already, or that aZoho credited, is not taken twice.
+already, or that aZoho credited, is not taken twice. When deliveries change while they are read, the pages shift: aZoho then reads the list
+again from the start, up to three times, until it finds it unchanged. If it never does, the command says so; run it again.
 
 ### Never twice
 

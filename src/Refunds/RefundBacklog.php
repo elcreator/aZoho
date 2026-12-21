@@ -25,6 +25,9 @@ final class RefundBacklog
     /** The refund deliveries read in one page, the latest first; all pages are looked through. */
     public const READ = 500;
 
+    /** Readings of the whole list at most, while it keeps moving. */
+    public const PASSES = 3;
+
     /**
      * @param \Closure(): InvoiceDelivery $delivery
      * @param (\Closure(DeliveryFilter, int, int): list<DeliveryRecord>)|null $deliveries a page by limit and offset; aFina's list of deliveries by default
@@ -38,7 +41,8 @@ final class RefundBacklog
     }
 
     /**
-     * @return array{queued: int, refunds: int, failed: int} tasks made, skipped refunds found, and those that could not be made now
+     * @return array{queued: int, refunds: int, failed: int, complete: bool} tasks made, skipped refunds found, those that could not be
+     *     made now, and whether the list of deliveries held still for one whole reading (else run it again)
      * @throws ValidationException NOT_ACCOUNTANT while refunds are not left to the accountant
      */
     public function queue(Connection $connection): array
@@ -49,24 +53,44 @@ final class RefundBacklog
 
         $list = $this->deliveries ?? static fn (DeliveryFilter $filter, int $limit, int $offset): array => (new DeliveryQueries())->list($filter, $limit, $offset);
         $filter = new DeliveryFilter(PaymentsSubscriber::consumer($connection->id()), [DeliveryStatus::SUCCEEDED], 'PaymentRefunded', withPayload: true);
-        $result = ['queued' => 0, 'refunds' => 0, 'failed' => 0];
+        $result = ['queued' => 0, 'refunds' => 0, 'failed' => 0, 'complete' => false];
         $seen = [];
 
-        // Deliveries that come meanwhile shift the pages: a delivery read again is skipped, and a page of nothing new ends the reading.
-        for ($offset = 0; ; $offset += self::READ) {
-            $page = $list($filter, self::READ, $offset);
-            $new = array_values(array_filter($page, static fn (DeliveryRecord $delivery): bool => !isset($seen[$delivery->id])));
+        // The list has offsets only, latest change first: a delivery that changes or goes meanwhile shifts the pages, and one could be
+        // passed over. Each page starts at the last row of the one before; another row there means the list moved, and it is read again
+        // from the start, until a whole reading finds it unmoved. A delivery read again is not taken twice.
+        for ($pass = 0; $pass < self::PASSES && !$result['complete']; $pass++) {
+            $result['complete'] = true;
+            $last = null;
 
-            foreach ($new as $delivery) {
-                $seen[$delivery->id] = true;
-            }
+            for ($offset = 0; ; $offset += self::READ - 1) {
+                $page = $list($filter, self::READ, $offset);
 
-            $this->queuePage($connection, $new, $result);
+                $moved = $last !== null && ($page[0] ?? null)?->id !== $last;
+                $moved && $result['complete'] = false;
 
-            if ($new === [] || count($page) < self::READ) {
-                return $result;
+                $new = array_values(array_filter($page, static fn (DeliveryRecord $delivery): bool => !isset($seen[$delivery->id])));
+
+                foreach ($new as $delivery) {
+                    $seen[$delivery->id] = true;
+                }
+
+                $this->queuePage($connection, $new, $result);
+
+                if (count($page) < self::READ) {
+                    break;
+                }
+
+                // Moved and nothing new: the list moved back by a page or more, or does not page at all; the next reading starts over.
+                if ($moved && $new === []) {
+                    break;
+                }
+
+                $last = $page[self::READ - 1]->id;
             }
         }
+
+        return $result;
     }
 
     /**

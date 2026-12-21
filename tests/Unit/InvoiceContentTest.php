@@ -116,7 +116,7 @@ describe('an equal total with another tax', function () {
             // The totals agree, so this is nothing the order list would show by them.
             ->and((int) DB::table('azoho_documents')->value('drift_flag'))->toBe(0)
             ->and($first->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)
-            ->and(($this->fields)())->toBe(['lines', 'line_details'])
+            ->and(($this->fields)())->toBe(['lines', 'line_details', 'accounts'])
             ->and($shown['lines']['agreed_external'])->toContain(CONTENT_TAX)
             ->and($shown['lines']['external'])->not->toContain(CONTENT_TAX)
             ->and(DB::table(ReconciliationQueries::REVIEWS)->count())->toBe(1)
@@ -213,9 +213,10 @@ describe('what is a change', function () {
         'currency' => [['currency_code' => 'CZK'], [], ['currency']],
         'exchange rate' => [['exchange_rate' => 1.1], [], ['exchange_rate']],
         'tax inclusive' => [['is_inclusive_tax' => false], [], ['tax_inclusive']],
-        'item' => [[], ['item_id' => '4600000000001'], ['lines']],
-        'quantity and rate' => [[], ['quantity' => 2, 'rate' => 60.0], ['lines']],
-        'rate of the same tax' => [[], ['tax_percentage' => 20.0], ['line_details']],
+        // The other rows of a line tell the whole line.
+        'item' => [[], ['item_id' => '4600000000001'], ['lines', 'line_details', 'accounts']],
+        'quantity and rate' => [[], ['quantity' => 2, 'rate' => 60.0], ['lines', 'line_details', 'accounts']],
+        'rate of the same tax' => [[], ['tax_percentage' => 20.0], ['line_details', 'accounts']],
         'shipping against an adjustment' => [['shipping_charge' => 5.0, 'adjustment' => -5.0], [], ['shipping', 'adjustment']],
     ]);
 
@@ -238,6 +239,48 @@ describe('what is a change', function () {
         'VAT number' => [['vat_reg_no' => 'SK1'], ['vat_reg_no' => 'SK2'], 'vat_number'],
         'VAT treatment' => [['vat_treatment' => 'overseas'], ['vat_treatment' => 'eu_vat_registered'], 'vat_treatment'],
     ]);
+
+    it('finds a value that moved from one line to another', function (string $key, array $values, array $fields) {
+        $line = fn (string $key, string $name) => azohoLine(['lineKey' => $key, 'name' => $name, 'unitPrice' => new Money(6000, 'EUR'), 'lineTotal' => new Money(6000, 'EUR')]);
+        $this->shop->orders['813'] = ($this->order)(['lines' => [$line('l1', 'Water filter'), $line('l2', 'Spare cartridge')]]);
+        ($this->export)();
+        $lines = ($this->remote)()['line_items'];
+        $lines[0][$key] = $values[0];
+        $lines[1][$key] = $values[1];
+        ($this->edit)(['line_items' => $lines]);
+        ($this->poll)();
+        ($this->record)()->reviewCode === null || ($this->decide)();
+        ($this->clean)();
+        [$lines[0][$key], $lines[1][$key]] = [$values[1], $values[0]];
+        ($this->edit)(['line_items' => $lines]);
+        ($this->poll)();
+
+        expect(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)->and(($this->fields)())->toBe($fields)
+            ->and($this->fake->writes())->toBe([]);
+    })->with([
+        'account' => ['account_id', ['901', '902'], ['accounts']],
+        'rate of the same tax' => ['tax_percentage', [20.0, 10.0], ['line_details', 'accounts']],
+        'tax treatment' => ['tax_treatment_code', ['uk_reverse_charge', 'out_of_scope'], ['line_details', 'accounts']],
+        // Not in `lines` either, as aZoho sent neither.
+        'exemption' => ['tax_exemption_id', ['1', '2'], ['line_details', 'accounts']],
+        'description' => ['description', ['Blue', 'Red'], ['line_details', 'accounts']],
+    ]);
+
+    it('finds nothing in lines that moved along with their accounts and details', function () {
+        $line = fn (string $key, string $name) => azohoLine(['lineKey' => $key, 'name' => $name, 'unitPrice' => new Money(6000, 'EUR'), 'lineTotal' => new Money(6000, 'EUR')]);
+        $this->shop->orders['813'] = ($this->order)(['lines' => [$line('l1', 'Water filter'), $line('l2', 'Spare cartridge')]]);
+        ($this->export)();
+        $lines = ($this->remote)()['line_items'];
+        $lines[0] = ['account_id' => '901', 'tax_treatment_code' => 'uk_reverse_charge'] + $lines[0];
+        $lines[1] = ['account_id' => '902', 'tax_treatment_code' => 'out_of_scope'] + $lines[1];
+        ($this->edit)(['line_items' => $lines]);
+        ($this->poll)();
+        ($this->record)()->reviewCode === null || ($this->decide)();
+        ($this->edit)(['line_items' => array_reverse($lines)]);
+        ($this->poll)();
+
+        expect(($this->record)()->reviewCode)->toBeNull()->and(($this->fields)())->toBe([]);
+    });
 
     it('finds nothing in another order of the lines, other ways to write a number or a new status', function () {
         $this->shop->orders['813'] = azohoSimpleOrder();
@@ -366,7 +409,7 @@ describe('a decision', function () {
         ($this->poll)();
 
         expect($held)->toBeNull()->and($writes)->toBe([])
-            ->and(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)->and(($this->fields)())->toBe(['lines']);
+            ->and(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)->and(($this->fields)())->toBe(['lines', 'line_details', 'accounts']);
     });
 
     it('is asked for again when the order changes, and the draft does not follow it over an accepted one', function () {
@@ -407,21 +450,34 @@ describe('a decision', function () {
             ->and(DB::table('azoho_accepted_differences')->whereNull('ended_at')->count())->toBe(1);
     })->with(['now' => false, 'before the update' => true]);
 
-    it('is not taken over for another content than was accepted', function (array $change, string $field, int $open) {
+    it('takes over an acceptance of another tax rate of a line, which its account comes along with', function () {
         ($this->export)();
         ($this->poll)();
-        ($this->edit)(['total' => 130.0, 'balance' => 130.0], ['rate' => 130.0]);
+        ($this->edit)(['total' => 130.0, 'balance' => 130.0], ['tax_percentage' => 30.0]);
+        ($this->poll)();
+        $asked = ($this->fields)();
+        azohoAcceptor($this->services, $this->shop)->accept($this->shop->orders['813'], $this->connection, '120', '130', 7, 'Eva', 'Agreed by phone');
+
+        expect($asked)->toBe(['total', 'line_details', 'accounts'])->and(($this->record)()->reviewCode)->toBeNull();
+    });
+
+    it('is not taken over for another content than was accepted', function (array $change, array $fields, int $open) {
+        ($this->export)();
+        ($this->poll)();
+        ($this->edit)(['total' => 130.0, 'balance' => 130.0], ['rate' => 130.0, 'account_id' => '901']);
         ($this->poll)();
         azohoAcceptor($this->services, $this->shop)->accept($this->shop->orders['813'], $this->connection, '120', '130', 7, 'Eva', 'Agreed by phone');
         ($this->edit)(...$change);
         ($this->poll)();
 
-        expect(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)->and(($this->fields)())->toBe([$field])
+        expect(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)->and(($this->fields)())->toBe($fields)
             ->and(DB::table('azoho_accepted_differences')->whereNull('ended_at')->count())->toBe($open);
     })->with([
-        'another rate' => [[['total' => 130.0], ['rate' => 65.0, 'quantity' => 2]], 'lines', 0],
+        'another rate' => [[['total' => 130.0], ['rate' => 65.0, 'quantity' => 2]], ['lines', 'line_details', 'accounts'], 0],
+        // Neither is shown on the Orders tab.
+        'another account' => [[[], ['account_id' => '902']], ['accounts'], 1],
         // The acceptance says nothing about the date, so it stays and aFina asks.
-        'another date' => [[['date' => '2026-11-30']], 'date', 1],
+        'another date' => [[['date' => '2026-11-30']], ['date'], 1],
     ]);
 });
 

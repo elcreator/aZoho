@@ -345,8 +345,8 @@ final class InvoiceLedger
         $record = $result->record;
         $comparison = $result->comparison;
         $asked = $comparison === null || $record->reviewCode === null ? [] : [...$comparison->undecided(), ...$comparison->overwrites];
-        // Other lines bring their accounts along; on its own another account is nothing the Orders tab shows.
-        $covered = in_array('lines', $asked, true) ? [...self::ACCEPTED_CONTENT, 'accounts'] : self::ACCEPTED_CONTENT;
+        // Other lines bring their accounts along, as these rows tell the whole line; on its own another account is nothing the Orders tab shows.
+        $covered = array_intersect(['lines', 'line_details'], $asked) !== [] ? [...self::ACCEPTED_CONTENT, 'accounts'] : self::ACCEPTED_CONTENT;
         $row = $asked === [] ? null : $this->documents->find($connection, $record->identity->stableId);
         $accepted = $row === null ? null : $this->documents->accepted->open((int) $row->id);
 

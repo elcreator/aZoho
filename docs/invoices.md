@@ -110,6 +110,8 @@ every invoice Zoho changed. It only reads.
 | whether the invoice is void | Zoho; a void is expected only for a cancelled order |
 
 Numbers are compared as amounts, so `120` and `120.00` are equal. Lines are compared without their order, but each one counts: two equal lines are not one.
+The tax rate, tax treatment, exemption, description and account of a line are compared together with the rest of that line, so a value
+that moves from one line to another is a change too.
 The number, status and amount due of an invoice are Zoho's and may change. A total within the rounding tolerance of the order is equal.
 
 **When Zoho changed something**, aZoho leaves the invoice alone: a draft stays a draft and is not emailed, and a cancellation waits with

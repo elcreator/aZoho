@@ -17,7 +17,8 @@ use Elcreator\aZoho\Support\Decimal;
  * Zoho, so both sides use the same words. A field Zoho leaves out is unavailable and never becomes empty or zero.
  *
  * What aZoho does not send, such as an account, is unavailable on the shop's side: only a change against what was agreed shows there.
- * Such columns are in `line_details` and `accounts`, as equal `lines` would hide a change in a column only one side knows.
+ * Such columns are in `line_details` and `accounts`, as equal `lines` would hide a change in a column only one side knows. Their rows
+ * tell the whole line too, so a value moved to another line is a change.
  */
 final class InvoiceFields
 {
@@ -45,6 +46,17 @@ final class InvoiceFields
     public static function schema(): EntitySchema
     {
         $code = static fn (string $key, bool $required = false): FieldSpec => FieldSpec::text($key, required: $required, clear: true);
+        // In the other rows of a line it only tells which line they are of, and something unknown there leaves the rest to compare.
+        $line = static fn (bool $required): array => [
+            $code('item'),
+            FieldSpec::text('name', required: false),
+            FieldSpec::text('description', required: false),
+            FieldSpec::decimal('quantity', required: $required),
+            FieldSpec::decimal('rate', required: $required),
+            $code('discount'),
+            $code('tax', $required),
+            $code('exemption'),
+        ];
 
         return new EntitySchema([
             $code('customer', true),
@@ -64,24 +76,10 @@ final class InvoiceFields
             $code('shipping_tax'),
             FieldSpec::decimal('adjustment', required: false),
             FieldSpec::decimal('total'),
-            FieldSpec::rows('lines', [
-                $code('item'),
-                FieldSpec::text('name', required: false),
-                FieldSpec::text('description', required: false),
-                FieldSpec::decimal('quantity'),
-                FieldSpec::decimal('rate'),
-                $code('discount'),
-                $code('tax', true),
-                $code('exemption'),
-            ]),
-            FieldSpec::rows('line_details', [
-                FieldSpec::decimal('tax_rate', required: false),
-                $code('exemption'),
-                $code('treatment'),
-                FieldSpec::text('description', required: false),
-            ], required: false),
+            FieldSpec::rows('lines', $line(true)),
+            FieldSpec::rows('line_details', $details = [...$line(false), FieldSpec::decimal('tax_rate', required: false), $code('treatment')], required: false),
             // Apart from the others, as an acceptance on the Orders tab says nothing about them.
-            FieldSpec::rows('accounts', [$code('account')], required: false),
+            FieldSpec::rows('accounts', [...$details, $code('account')], required: false),
             FieldSpec::text('status', FieldSpec::STATUS, FieldSpec::EXTERNAL, false, true),
             FieldSpec::text('number', FieldSpec::STATUS, FieldSpec::EXTERNAL, false, true),
             // A void asks unless the order is cancelled.
@@ -165,23 +163,9 @@ final class InvoiceFields
             'shipping_tax' => self::text($invoice, 'shipping_charge_tax_id'),
             'adjustment' => self::number($invoice, 'adjustment'),
             'total' => self::number($invoice, 'total'),
-            'lines' => $rows(static fn (array $line): array => [
-                'item' => self::text($line, 'item_id'),
-                'name' => self::text($line, 'name'),
-                'description' => self::text($line, 'description'),
-                'quantity' => self::number($line, 'quantity'),
-                'rate' => self::number($line, 'rate'),
-                'discount' => self::discount($line),
-                'tax' => self::text($line, 'tax_id'),
-                'exemption' => self::text($line, 'tax_exemption_id'),
-            ]),
-            'line_details' => $rows(static fn (array $line): array => [
-                'tax_rate' => self::number($line, 'tax_percentage'),
-                'exemption' => self::text($line, 'tax_exemption_id'),
-                'treatment' => self::text($line, 'tax_treatment_code'),
-                'description' => self::text($line, 'description'),
-            ]),
-            'accounts' => $rows(static fn (array $line): array => ['account' => self::text($line, 'account_id')]),
+            'lines' => $rows(self::line(...)),
+            'line_details' => $rows(self::details(...)),
+            'accounts' => $rows(static fn (array $line): array => self::details($line) + ['account' => self::text($line, 'account_id')]),
             'status' => $status ?? new Unavailable(),
             'number' => self::text($invoice, 'invoice_number'),
             'voided' => is_string($status) ? $status === InvoiceDocuments::VOID : new Unavailable(),
@@ -299,6 +283,33 @@ final class InvoiceFields
         }
 
         return true;
+    }
+
+    /**
+     * @param array<string, mixed> $line of Zoho
+     * @return array<string, mixed>
+     */
+    private static function line(array $line): array
+    {
+        return [
+            'item' => self::text($line, 'item_id'),
+            'name' => self::text($line, 'name'),
+            'description' => self::text($line, 'description'),
+            'quantity' => self::number($line, 'quantity'),
+            'rate' => self::number($line, 'rate'),
+            'discount' => self::discount($line),
+            'tax' => self::text($line, 'tax_id'),
+            'exemption' => self::text($line, 'tax_exemption_id'),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $line of Zoho
+     * @return array<string, mixed>
+     */
+    private static function details(array $line): array
+    {
+        return self::line($line) + ['tax_rate' => self::number($line, 'tax_percentage'), 'treatment' => self::text($line, 'tax_treatment_code')];
     }
 
     /**

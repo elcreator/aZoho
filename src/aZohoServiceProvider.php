@@ -66,6 +66,7 @@ use Elcreator\aZoho\Issuer\ZohoIssuer;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Jobs\StatusJob;
+use Elcreator\aZoho\Manager\RefundsPanel;
 use Elcreator\aZoho\Manager\ZohoTab;
 use Elcreator\aZoho\Mappings\MappingExporter;
 use Elcreator\aZoho\Mappings\MappingImporter;
@@ -330,6 +331,9 @@ class aZohoServiceProvider extends ServiceProvider
             $app->bound('log') ? $app->make('log') : null,
             $app->make(ConnectionRepository::class),
         ));
+        // Bound, not left to the container: it gives an optional class that is not bound its default, null, and the
+        // Zoho tab would then have no Refunds view.
+        $this->app->singleton(RefundsPanel::class, static fn ($app) => new RefundsPanel($app->make(AccountantRefunds::class), $app->make(RefundExporter::class)));
         $this->app->singleton(RefundBacklog::class, static fn ($app) => new RefundBacklog(
             $app->make(RefundExporter::class),
             $app->make(AccountantRefunds::class),

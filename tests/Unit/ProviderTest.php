@@ -57,6 +57,15 @@ it('replaces lists from the site whole instead of merging them by index', functi
         ->and($this->app['config']->get('cms.settings.aZoho.tax.eu_countries'))->toBe(['SK']);
 });
 
+it('binds every optional part of the Zoho tab, as the container gives an unbound optional class its default, null', function () {
+    (new aZohoServiceProvider($this->app))->register();
+    $optional = array_filter((new ReflectionMethod(\Elcreator\aZoho\Manager\ZohoTab::class, '__construct'))->getParameters(),
+        static fn (ReflectionParameter $p) => $p->isDefaultValueAvailable() && $p->getType() instanceof ReflectionNamedType && !$p->getType()->isBuiltin());
+    $bound = array_map(fn (ReflectionParameter $p) => $p->getType()->getName() . ' ' . var_export($this->app->bound($p->getType()->getName()), true), $optional);
+
+    expect(array_values($bound))->toBe([\Elcreator\aZoho\Manager\RefundsPanel::class . ' true']);
+});
+
 it('registers its translations and migrations on boot', function () {
     $paths = [];
     $this->app->instance('translator', new Translator(new FileLoader(new Filesystem(), azohoPath('lang')), 'en'));

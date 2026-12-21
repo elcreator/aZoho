@@ -97,6 +97,21 @@ it('leaves unchecked what neither the refund nor Zoho tells, and compares the ta
         ->and(CreditNoteReconciler::compare($task, ['invoices_credited' => [['invoice_id' => 'I2', 'amount_applied' => '10']]] + $note, $refunds, $invoice)['differences'])->toContain('invoice');
 });
 
+it('does not take the reference of the refund over another invoice the credit note was made from', function () {
+    $task = (object) ['invoice_id' => 'I1', 'invoice_number' => 'INV-1', 'reference' => 'REFUND-x', 'customer_id' => 'C1', 'currency' => 'EUR', 'amount' => '123.0000', 'returned' => '123.0000',
+        'refunded_on' => '2026-12-12', 'payment_mode' => 'cash', 'account_id' => '9000000000902'];
+    $note = ['creditnote_id' => 'N1', 'reference_number' => 'REFUND-x', 'customer_id' => 'C1', 'currency_code' => 'EUR', 'total' => '123.00', 'balance' => '0', 'status' => 'closed'];
+    $refunds = [['amount' => '123.00', 'date' => '2026-12-12', 'refund_mode' => 'cash', 'from_account_id' => '9000000000902']];
+    $invoice = fn (array $report) => array_column($report['checks'], null, 'field')['invoice'];
+
+    expect(CreditNoteReconciler::compare($task, $note, $refunds, null)['matched'])->toBeTrue()
+        ->and(CreditNoteReconciler::compare($task, ['invoice_id' => 'I1'] + $note, $refunds, null)['matched'])->toBeTrue()
+        ->and(CreditNoteReconciler::compare($task, ['invoice_id' => 'I1', 'reference_number' => 'by hand'] + $note, $refunds, null)['matched'])->toBeTrue()
+        ->and(CreditNoteReconciler::compare($task, ['invoice_id' => 'I2', 'invoice_number' => 'INV-2'] + $note, $refunds, null)['differences'])->toBe(['invoice'])
+        ->and($invoice(CreditNoteReconciler::compare($task, ['invoice_id' => 'I2', 'invoice_number' => 'INV-2', 'invoices_credited' => [['invoice_id' => 'I1', 'amount_applied' => '0']]] + $note, $refunds, null)))
+        ->toMatchArray(['actual' => 'I1, INV-2', 'result' => 'differs']);
+});
+
 it('closes the task when the accountant\'s credit note fits the refund, and records it in aFina\'s documents as correcting the invoice', function () {
     ($this->refund)();
     $creditNote = ($this->credit)();
@@ -140,6 +155,21 @@ it('finds a credit note made from the invoice without the reference of the refun
     ($this->poll)();
 
     expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED);
+});
+
+it('leaves the task open and records nothing when the credit note with the reference of the refund was made from another invoice', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814']);
+    ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));
+    $other = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->where('zoho_id', '!=', $this->invoiceId)->value('zoho_id');
+    ($this->refund)();
+    $creditNote = ($this->credit)(['invoice_id' => $other]);
+    ($this->poll)();
+    $task = ($this->task)();
+
+    expect($task)->toMatchObject(['status' => AccountantRefunds::DIFFERS, 'creditnote_id' => $creditNote])
+        ->and(json_decode($task->report, true)['differences'])->toBe(['invoice'])
+        ->and((new DocumentQueries())->findByExternal('zoho', $this->connection->id(), 'live', $creditNote))->toBeNull()
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_DIFFERS]);
 });
 
 it('compares the task with a credit note made before the refund came to the shop', function () {

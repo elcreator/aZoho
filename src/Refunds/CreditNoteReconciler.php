@@ -48,14 +48,20 @@ final class CreditNoteReconciler
 
         $amount = Decimal::of($task->amount);
         $returned = Decimal::of($task->returned);
-        $linked = (string) ($creditNote['invoice_id'] ?? '') === (string) $task->invoice_id || isset($applied[(string) $task->invoice_id])
-            || (string) ($creditNote['reference_number'] ?? '') === (string) $task->reference;
+        $from = (string) ($creditNote['invoice_id'] ?? '');
+        // Made from another invoice: no reference makes it the credit note of this one.
+        $linked = $from === '' ? isset($applied[(string) $task->invoice_id]) || (string) ($creditNote['reference_number'] ?? '') === (string) $task->reference
+            : $from === (string) $task->invoice_id;
         $elsewhere = array_diff_key($applied, [(string) $task->invoice_id => true]);
         $status = (string) ($creditNote['status'] ?? '');
+        $shown = implode(', ', array_keys($applied)) ?: (string) ($creditNote['invoice_number'] ?? $from);
+
+        if ($applied !== [] && $from !== '' && !isset($applied[$from])) {
+            $shown .= ', ' . (string) ($creditNote['invoice_number'] ?? $from);
+        }
 
         $checks = [
-            self::check('invoice', (string) ($task->invoice_number ?: $task->invoice_id), implode(', ', array_keys($applied)) ?: (string) ($creditNote['invoice_number'] ?? $creditNote['invoice_id'] ?? ''),
-                $linked && $elsewhere === [] ? self::OK : self::DIFFERS),
+            self::check('invoice', (string) ($task->invoice_number ?: $task->invoice_id), $shown, $linked && $elsewhere === [] ? self::OK : self::DIFFERS),
             self::equal('customer', (string) ($task->customer_id ?? ''), (string) ($creditNote['customer_id'] ?? '')),
             self::equal('currency', (string) $task->currency, $currency),
             self::money('amount', $amount, $total),
@@ -152,7 +158,6 @@ final class CreditNoteReconciler
         }
 
         $fits = array_filter($actual, static fn (string $tax, string $rate) => isset($expected[$rate]) && Decimal::cmp($tax, $expected[$rate]) <= 0, ARRAY_FILTER_USE_BOTH);
-
         return self::check('taxes', '≤ ' . self::text($expected), self::text($actual), count($fits) === count($actual) ? self::OK : self::DIFFERS);
     }
 

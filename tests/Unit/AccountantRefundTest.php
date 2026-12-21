@@ -272,7 +272,12 @@ it('reads a credit note again when Zoho answers its invoice without the invoice'
     ($this->refund)();
     ($this->credit)();
     $mend = $break($this);
-    ($this->poll)();
+
+    try {
+        ($this->poll)();
+    } catch (\Elcreator\aZoho\Exceptions\TransientException) {
+        // The credit notes are looked for first; the later re-read of the changed invoice meets the same answer.
+    }
 
     expect(($this->task)()->status)->toBe(AccountantRefunds::WAITING)->and(DB::table('azoho_credit_notes')->value('state'))->not->toBe('read');
 

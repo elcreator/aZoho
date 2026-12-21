@@ -264,7 +264,27 @@ describe('what is a change', function () {
         // Not in `lines` either, as aZoho sent neither.
         'exemption' => ['tax_exemption_id', ['1', '2'], ['line_details', 'accounts']],
         'description' => ['description', ['Blue', 'Red'], ['line_details', 'accounts']],
+        // A value only one line has.
+        'account of one line' => ['account_id', ['901', ''], ['accounts']],
+        'tax treatment of one line' => ['tax_treatment_code', ['out_of_scope', ''], ['line_details', 'accounts']],
     ]);
+
+    it('finds accounts swapped between equal lines of other tax treatments', function () {
+        $line = fn (string $key) => azohoLine(['lineKey' => $key, 'unitPrice' => new Money(6000, 'EUR'), 'lineTotal' => new Money(6000, 'EUR')]);
+        $this->shop->orders['813'] = ($this->order)(['lines' => [$line('l1'), $line('l2')]]);
+        ($this->export)();
+        $lines = ($this->remote)()['line_items'];
+        $lines[0] = ['account_id' => '901', 'tax_treatment_code' => 'uk_reverse_charge'] + $lines[0];
+        $lines[1] = ['account_id' => '902', 'tax_treatment_code' => 'out_of_scope'] + $lines[1];
+        ($this->edit)(['line_items' => $lines]);
+        ($this->poll)();
+        ($this->record)()->reviewCode === null || ($this->decide)();
+        [$lines[0]['account_id'], $lines[1]['account_id']] = ['902', '901'];
+        ($this->edit)(['line_items' => $lines]);
+        ($this->poll)();
+
+        expect(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)->and(($this->fields)())->toBe(['accounts']);
+    });
 
     it('finds nothing in lines that moved along with their accounts and details', function () {
         $line = fn (string $key, string $name) => azohoLine(['lineKey' => $key, 'name' => $name, 'unitPrice' => new Money(6000, 'EUR'), 'lineTotal' => new Money(6000, 'EUR')]);

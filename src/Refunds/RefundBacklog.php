@@ -72,10 +72,12 @@ final class RefundBacklog
                 $new = [];
 
                 foreach ($page as $delivery) {
-                    $order[$delivery->id] = true;
+                    // A delivery run again between readings keeps its id, not its receipt: what it holds counts, so a changed one is taken again.
+                    $key = self::version($delivery);
+                    $order[$key] = true;
 
-                    if (!isset($seen[$delivery->id])) {
-                        $seen[$delivery->id] = true;
+                    if (!isset($seen[$key])) {
+                        $seen[$key] = true;
                         $new[] = $delivery;
                     }
                 }
@@ -95,6 +97,12 @@ final class RefundBacklog
         }
 
         return $result;
+    }
+
+    /** The delivery as it stood when read: its id with what may change when it is run again. */
+    private static function version(DeliveryRecord $delivery): string
+    {
+        return $delivery->id . "\n" . hash('sha256', json_encode([$delivery->status, $delivery->attempts, $delivery->receipt, $delivery->updatedAt?->format('U.u')], JSON_THROW_ON_ERROR));
     }
 
     /**

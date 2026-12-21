@@ -192,6 +192,22 @@ it('does not pass over a skipped refund when the list of deliveries moves while 
     }],
 ]);
 
+it('takes a delivery again when it was run again between two readings and now says the refund was skipped', function () {
+    DB::table(AccountantRefunds::TABLE)->delete();
+    $event = azohoRefund();
+    $consumer = PaymentsSubscriber::consumer($this->connection->id());
+    $as = fn (array $receipt, string $at) => new DeliveryRecord('d1', $consumer, $event->event_id, 'PaymentRefunded', 'afina', 'payment', $event->source_entity_id, 'succeeded', 1, null, '', '',
+        $receipt, null, new DateTimeImmutable('2026-12-11T23:31:00Z'), new DateTimeImmutable($at), null, null, $event->payload);
+    $calls = 0;
+    // Same id and place: first read as handled, then, run again, as skipped while refunds were off.
+    $rerun = new RefundBacklog($this->refunds, $this->accountant, $this->delivery, function () use (&$calls, $as): array {
+        return ++$calls === 1 ? [$as(['creditnote_id' => '1'], '2026-12-11T23:31:00Z')] : [$as(['skipped' => 'refund_export_off'], '2026-12-12T08:00:00Z')];
+    });
+
+    expect($rerun->queue($this->connection))->toMatchArray(['queued' => 1, 'complete' => true])
+        ->and(($this->task)())->toMatchObject(['origin' => AccountantRefunds::FROM_BACKLOG, 'local_id' => '813']);
+});
+
 it('says on the page that the skipped refunds may be incomplete when the deliveries never held still', function () {
     DB::table(AccountantRefunds::TABLE)->delete();
     $event = azohoRefund();

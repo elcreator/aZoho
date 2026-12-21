@@ -7,15 +7,78 @@ A refund aFina records becomes a credit note in Zoho Books that corrects the inv
 money back itself: it only records a refund that happened. aFina reports the refunds of payments it took. A refund
 entered in sCommerce for money aFina did not take makes no event, so make its credit note in Zoho by hand.
 
-> **Off by default.** `refund.export` is `false`. Credit notes were checked against aZoho's own fake of Zoho Books only, never
-> against a real organization. Turn it on with your accountant, for one refund first, and compare the result in Zoho.
+> **Off by default.** `refund.export` is `off`. Credit notes were checked against aZoho's own fake of Zoho Books only, never
+> against a real organization. Start with `accountant` ([below](#your-accountant-makes-the-credit-notes)): your accountant makes the
+> first credit notes in Zoho and approves aZoho's reconciliation of one before you consider `auto`.
 > While it is off, refunds are skipped, and aFina does not repeat them later by itself.
+
+| `refund.export` | A refund of the shop |
+| --- | --- |
+| `off` (default; `false` means the same) | is skipped |
+| `accountant` | becomes a task for your accountant, who makes the credit note in Zoho; aZoho compares it with the refund |
+| `auto` (`true` means the same) | becomes a credit note aZoho makes, as described from [Set it up first](#set-it-up-first) on |
+
+Any other value counts as `off`.
+
+## Your accountant makes the credit notes
+
+With `refund.export` = `accountant` aZoho creates **nothing** in Zoho for a refund, and it never gives money back in the shop because of a credit
+note. For each refund of an order it keeps a task: *credit note to invoice N for X, of which Y was given back on day D with payment method M,
+reference `REFUND-…`*. The task is on the **Refunds** view of the [Zoho tab](manager.md#refunds), on the invoice in the Orders view, and in aFina's
+Reviews (`ZOHO_CREDIT_NOTE_TASK`), with a link to the invoice in Zoho. Payment mode and account are those of your mappings, as far as they are
+mapped; otherwise they are not compared.
+
+The accountant makes the credit note in Zoho, best from the invoice and with the reference in **Reference#**, and records the refund from it.
+The [status check](status.md#credit-notes-made-in-zoho) finds it, also without the reference, and compares:
+
+| Field | Fits when |
+| --- | --- |
+| invoice | the credit note was made from the invoice, is applied to it, or has the reference of the refund; and it is applied to no other invoice |
+| customer, currency, amount | they are those of the invoice and the refund |
+| tax by rate | the whole invoice credited: the tax of each rate as on the invoice. A part: only rates of the invoice, none larger than there |
+| applied, refunded, left | refunded from it what the shop gave back, the rest applied to the invoice, nothing left on it |
+| day, payment mode, account | each refund from it has the day of the refund in the organization's time zone and the mapped mode and account |
+| status | open or closed, not a draft or void |
+
+- **Everything fits:** the task closes by itself. The credit note is linked to the refund, appears in aFina's documents as correcting the invoice
+  (`corrects`), and a cancellation of the order that waits for credit notes to cover the invoice goes on.
+- **Something differs:** the task stays open with each difference (`ZOHO_CREDIT_NOTE_DIFFERS`); the next change of the credit note in Zoho is
+  compared again.
+- **No refund in the shop fits it** (`ZOHO_CREDIT_NOTE_UNMATCHED`): a person is told, and nothing is given back in the shop. When several
+  refunds fit equally well, aZoho does not guess: give the credit note the reference of the right one.
+- A credit note found for a task that is voided or deleted later opens the task again.
+
+### Approving the first one
+
+The reconciliation of one refund is on the Zoho tab (Refunds, *Reconciliation*) and on the console:
+
+```bash
+php artisan azoho:refund:report 12
+php artisan azoho:refund:report 12 --approve --user=5 --name="Accountant" --reason="First one checked against the bank statement"
+```
+
+Approving records who, when and why, with the reconciliation as it was shown, also when it shows a difference the accountant accepts. The
+task closes. Nothing changes in Zoho or in the shop. Approving needs the permission `azoho_credit_notes`, which gives no access to the
+connection settings.
+
+### Refunds skipped while refunds were off
+
+They become tasks only when somebody asks: the button on the Refunds view, or `php artisan azoho:refund:queue {connection}`. aZoho looks
+through the latest 500 refund deliveries aFina still has and runs each skipped one again as the consumer saw it. A refund that is a task
+already, or that aZoho credited, is not taken twice.
+
+### Never twice
+
+Switching from `accountant` to `auto` makes no credit note for a refund that has a task, whatever its state: the delivery ends with
+`accountant_task`. Neither does a refund that a credit note made by hand may already cover, one of the same customer or invoice with the same
+amount and currency that belongs to no task; that refund waits under `AZOHO_CREDITNOTE_SIMILAR` until you decide. Switching from `auto` to
+`accountant` makes no task for a refund aZoho made a credit note of already; one it had not finished stays as it is, finish it in Zoho.
 
 ## Set it up first
 
 1. Map `payment_mode` and `azoho.deposit_account` as for [payments](payments.md#set-it-up-first). The account is the one the
    money goes back from. Without them no credit note is made that would need a refund.
-2. Set `refund.export` to `true`, for the package or for one connection.
+2. Set `refund.export` to `auto`, for the package or for one connection.
 3. Keep the payments of your orders in Zoho (`payments.export`, on by default, or entered by hand). aZoho pays out no more
    than Zoho shows as paid on the invoice.
 4. Decide about partial refunds (below).
@@ -118,6 +181,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone; or the rest of a cancelled order's invoice is not certain: a part was written off, or another credit note is not settled yet |
 | `AZOHO_CREDITNOTE_MISMATCH`, `AZOHO_CREDITNOTE_DRAFT`, `AZOHO_CREDITNOTE_CHANGED` | Zoho has the credit note, but with other amounts, as a draft, or already used, voided or deleted |
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
+| `AZOHO_CREDITNOTE_SIMILAR` | `auto`: a credit note made by hand for the same customer or invoice has the amount of this refund and may be its own |
 | `AZOHO_OPERATION_IN_DOUBT_AMBIGUOUS` | an answer was lost and Zoho does not tell what became of the request |
 
 A refund of an order that [another service invoices](routing.md#zoho-or-another-invoicing-service) is skipped, and runs again if you give

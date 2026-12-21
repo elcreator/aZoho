@@ -161,7 +161,7 @@ Where an answer does not fit this, nothing is recorded: a person is asked, or th
 
 ## Refunds (`src/Refunds`)
 
-Nothing here was sent to a real organization; only the fake confirms it. That is why `refund.export` is off by default.
+Nothing here was sent to a real organization; only the fake confirms it. That is why `refund.export` is `off` by default.
 
 | Assumption | State | What aZoho does |
 | --- | --- | --- |
@@ -179,6 +179,18 @@ Nothing here was sent to a real organization; only the fake confirms it. That is
 | `payment_made` of an invoice is what customer payments put on it; a refund of a credit note does not lower it | to verify | Gives back no more than that less its own earlier refunds; parks when it is missing |
 | `GET /creditnotes/{id}` returns `line_items` with `item_id, name, quantity, rate, discount, tax_id` as they were sent | to verify | Takes them off the invoice lines for the rest of a cancelled order; parks or makes one line when they do not match |
 | `#/creditnotes/{id}` in the web app | to verify | Link in aFina |
+
+### Credit notes made in Zoho
+
+Read for the accountant's credit notes (`refund.export` = `accountant`); nothing is written.
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| `GET /creditnotes?last_modified_time=…` lists the credit notes changed since then, with `customer_id`, `reference_number`, `status`, `total`, `balance`, `last_modified_time` | to verify | Keeps only those of known customers or with a reference `REFUND-…`; a filter Zoho ignores costs requests, not correctness |
+| `GET /creditnotes/{id}` has `invoices_credited[].invoice_id` and `amount_applied`, and `invoice_id` of the invoice it was made from | to verify | Without them the credit note fits a refund by its reference, or by customer and amount when only one refund fits |
+| `GET /creditnotes/{id}/refunds` lists `amount`, `date`, `refund_mode` and `from_account_id` | to verify | A missing mode or account is not compared, never taken as equal |
+| `taxes[]` of a credit note and an invoice have `tax_id` or `tax_name` and `tax_amount`, and `line_items[].tax_percentage` tells the rate | to verify | A rate it cannot tell is keyed by the tax name |
+| A change of a credit note, its refunds or applications moves its `last_modified_time` | to verify | What it misses is compared at the next change |
 
 ## Invoices (`src/Invoices`)
 

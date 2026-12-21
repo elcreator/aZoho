@@ -87,7 +87,7 @@ it('learns that an invoice was paid in Zoho and makes nothing of it but the stat
     $this->fake->clearJournal();
     $result = ($this->poll)();
 
-    expect($result)->toBe(['pages' => 1, 'changed' => 1, 'reread' => 0, 'deleted' => 0, 'payments' => 0, 'stopped' => null])
+    expect($result)->toBe(['pages' => 1, 'changed' => 1, 'reread' => 0, 'deleted' => 0, 'payments' => 0, 'credit_notes' => 0, 'stopped' => null])
         ->and(($this->row)($id))->toMatchObject(['status' => 'paid', 'zoho_number' => 'INV-9', 'finalized' => 1, 'drift_flag' => 0, 'drift_note' => null])
         ->and((float) ($this->row)($id)->balance)->toBe(0.0)
         ->and($count())->toBe($before)

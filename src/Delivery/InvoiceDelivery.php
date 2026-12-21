@@ -147,14 +147,17 @@ final class InvoiceDelivery
             ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER || PaymentRows::imported($event->source_entity_id) ? null : $event);
     }
 
-    /** `PaymentRefunded` corrects the invoice of every order it returns money of with a credit note. It never invoices an order. */
+    /**
+     * `PaymentRefunded` corrects the invoice of every order it returns money of with a credit note, or leaves that to the accountant.
+     * It never invoices an order.
+     */
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         $orders = self::orders($event);
         $skipped = match (true) {
             $event->source === InvoiceDocuments::SOURCE => 'own_event',
             ($event->payload['backfill'] ?? false) === true => 'backfill',
-            !$this->refunds->enabled($this->connections->get($connectionId)) => 'refund_export_off',
+            $this->refunds->mode($this->connections->get($connectionId)) === RefundExporter::OFF => 'refund_export_off',
             // Zoho does not know of a refund the shop made of a payment entered there.
             ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !PaymentRows::imported($event->source_entity_id) => 'collected_by_zoho',
             $orders === [] => 'no_order',

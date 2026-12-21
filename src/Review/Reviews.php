@@ -29,6 +29,16 @@ final class Reviews
     public const PAYMENT_CHANGED = 'ZOHO_PAYMENT_CHANGED';
     public const PAYMENT_REMOVED = 'ZOHO_PAYMENT_REMOVED';
 
+    /** A refund waits for the accountant's credit note in Zoho, or the one found differs from it. Both close themselves. */
+    public const CREDIT_NOTE_TASK = 'ZOHO_CREDIT_NOTE_TASK';
+    public const CREDIT_NOTE_DIFFERS = 'ZOHO_CREDIT_NOTE_DIFFERS';
+
+    /** A credit note made in Zoho for a customer of the shop that belongs to no refund of the shop. Nothing is refunded in the shop. */
+    public const CREDIT_NOTE_UNMATCHED = 'ZOHO_CREDIT_NOTE_UNMATCHED';
+
+    /** Closed only by what they ask for, never by a general button. */
+    public const SELF_CLOSING = [self::PAYMENT_DECISION, self::CREDIT_NOTE_TASK, self::CREDIT_NOTE_DIFFERS];
+
     /** Who closed a review whose cause is gone. */
     public const ITSELF = 'azoho';
 
@@ -71,10 +81,11 @@ final class Reviews
         return $this->end(DB::table(self::TABLE)->where('id', $id), $status, $actor, $reason, $action) > 0;
     }
 
-    /** Closes what was asked about a subject, as its cause is gone. */
-    public function settled(Connection $connection, string $subject, string $reason): void
+    /** Closes what was asked about a subject, as its cause is gone; with a code, only that question. */
+    public function settled(Connection $connection, string $subject, string $reason, ?string $code = null): void
     {
-        $this->end(DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'subject_key' => $subject]), self::RESOLVED, self::ITSELF, $reason);
+        $this->end(DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'subject_key' => $subject])->when($code !== null, static fn (Builder $q) => $q->where('code', $code)),
+            self::RESOLVED, self::ITSELF, $reason);
     }
 
     private function end(Builder $reviews, string $status, string $actor, string $reason, ?string $action = null): int

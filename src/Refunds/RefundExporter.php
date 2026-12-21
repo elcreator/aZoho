@@ -48,7 +48,13 @@ final class RefundExporter
     /** What the last create sent, so a lost answer is looked up by that. */
     private const ATTEMPT = 'azoho.creditnote_attempt';
 
-    private const LOCAL_TYPE = 'refund_fact';
+    public const LOCAL_TYPE = 'refund_fact';
+
+    /** `refund.export`: nothing in Zoho | credit notes of aZoho | tasks for the accountant, who makes them in Zoho. */
+    public const OFF = 'off';
+    public const AUTO = 'auto';
+    public const ACCOUNTANT = 'accountant';
+
     private const PREFIX = 'REFUND-';
     private const MAX_REFERENCE = 50;
 
@@ -71,12 +77,26 @@ final class RefundExporter
         private readonly ZohoOperations $operations,
         private readonly array $package,
         private readonly ?\Closure $onSettled = null,
+        private readonly ?AccountantRefunds $accountant = null,
     ) {
     }
 
+    /** Whether aZoho makes the credit notes itself. */
     public function enabled(Connection $connection): bool
     {
-        return (bool) Settings::get($connection, $this->package, 'refund.export', false);
+        return $this->mode($connection) === self::AUTO;
+    }
+
+    public function mode(Connection $connection): string
+    {
+        $mode = Settings::get($connection, $this->package, 'refund.export', self::OFF);
+
+        // Earlier versions took a bool; a value aZoho does not know makes nothing.
+        return match (true) {
+            $mode === true, $mode === self::AUTO => self::AUTO,
+            $mode === self::ACCOUNTANT => self::ACCOUNTANT,
+            default => self::OFF,
+        };
     }
 
     /**
@@ -85,6 +105,10 @@ final class RefundExporter
      */
     public function record(Connection $connection, IntegrationEvent $event, OrderSnapshot $order): array
     {
+        if ($this->mode($connection) !== self::AUTO) {
+            return $this->accountant?->record($connection, $event, $order) ?? ['skipped' => 'refund_export_off', 'order' => $order->localId];
+        }
+
         $refunded = PaymentExporter::amount($event);
         $shares = PaymentExporter::shares($event, $refunded, PolicyException::SPLIT_REFUND);
         $share = new Money($shares[PaymentExporter::key($order->source, $order->localId)] ?? 0, $refunded->currency);
@@ -108,6 +132,12 @@ final class RefundExporter
             if ($invoice === null) {
                 throw new DeferredException(DeferredException::REFUND_INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId],
                     Consumers::invoiceSubject($order->source, $order->localId));
+            }
+
+            if (($held = $this->accountant?->blocking($connection, $refund, $invoice->externalId, (string) ($invoice->metadata['contact_id'] ?? ''), $share)) !== null) {
+                return isset($held['task']) ? ['skipped' => 'accountant_task', 'order' => $order->localId, 'task' => $held['task']]
+                    : throw new PolicyException(PolicyException::CREDIT_SIMILAR, "Zoho credit note {$held['number']} made by hand may be the one of this refund.",
+                        ['order' => $order->localId, 'invoice_id' => $invoice->externalId, 'creditnote_id' => $held['creditnote_id']]);
             }
 
             $reference = $this->create($connection, $event, $order, $refund, $share, $invoice->externalId, count($shares) === 1);
@@ -197,6 +227,9 @@ final class RefundExporter
             // What went to the invoice is in its `credits_applied` already.
             $credited = Decimal::add($credited, Decimal::sub($creditNote['total'], (string) ($metadata['applied'] ?? '0')));
         }
+
+        // The accountant's credit notes that were found to fit their refunds.
+        $credited = Decimal::add($credited, $this->accountant?->refundedCredits($connection, $invoiceId) ?? '0');
 
         return Decimal::cmp($total, '0') > 0 && Decimal::cmp($credited, $total) >= 0;
     }
@@ -820,7 +853,7 @@ final class RefundExporter
     }
 
     /** What tells this refund of this order from every other, at most 64 characters as the reference table takes. */
-    private static function identity(IntegrationEvent $event, OrderSnapshot $order, bool $single): string
+    public static function identity(IntegrationEvent $event, OrderSnapshot $order, bool $single): string
     {
         $fact = PaymentExporter::fact($event);
 
@@ -828,7 +861,7 @@ final class RefundExporter
     }
 
     /** The reference of the credit note, by which a lost one is found again. */
-    private static function reference(string $refund): string
+    public static function reference(string $refund): string
     {
         return strlen(self::PREFIX . $refund) <= self::MAX_REFERENCE ? self::PREFIX . $refund : self::PREFIX . substr(hash('sha256', $refund), 0, 40);
     }

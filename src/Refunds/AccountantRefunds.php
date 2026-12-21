@@ -1,0 +1,416 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Refunds;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\DocumentChange;
+use Elcreator\aFina\Documents\DocumentConflictException;
+use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Delivery\Consumers;
+use Elcreator\aZoho\Exceptions\AZohoException;
+use Elcreator\aZoho\Exceptions\DeferredException;
+use Elcreator\aZoho\Exceptions\PolicyException;
+use Elcreator\aZoho\Exceptions\ValidationException;
+use Elcreator\aZoho\Invoices\InvoiceBuilder;
+use Elcreator\aZoho\Invoices\InvoiceDocuments;
+use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Payments\PaymentExporter;
+use Elcreator\aZoho\Review\Reviews;
+use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Support\Clock;
+use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\Redactor;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+
+/**
+ * `refund.export=accountant`: a refund of the shop becomes a task for the accountant, who makes its credit note in Zoho. The status check
+ * finds that credit note ({@see CreditNoteDiscovery}) and compares it with the refund ({@see CreditNoteReconciler}). Nothing is created
+ * in Zoho from here, and no money is given back in the shop from a credit note.
+ */
+final class AccountantRefunds
+{
+    public const TABLE = 'azoho_refund_tasks';
+
+    public const WAITING = 'waiting';
+    public const DIFFERS = 'differs';
+    public const MATCHED = 'matched';
+    public const APPROVED = 'approved';
+
+    /** Still waiting for the accountant, or for a credit note that fits. */
+    public const OPEN = [self::WAITING, self::DIFFERS];
+
+    public const FROM_REFUND = 'refund';
+    public const FROM_BACKLOG = 'backlog';
+
+    /**
+     * @param (\Closure(string, string): void)|null $onMatched source and local id of an order whose refund found its credit note
+     */
+    public function __construct(
+        private readonly InvoiceExporter $invoices,
+        private readonly PaymentExporter $payments,
+        private readonly InvoiceDocuments $documents,
+        private readonly ExternalReferenceRepository $references,
+        private readonly Reviews $reviews,
+        private readonly Clock $clock,
+        private readonly ?DocumentRegistry $registry = null,
+        private readonly ?\Closure $onMatched = null,
+        private readonly ?LoggerInterface $logger = null,
+    ) {
+    }
+
+    /**
+     * Leaves the refund of the order to the accountant: once, whatever the event is delivered again.
+     *
+     * @return array<string, mixed> the receipt; no personal data
+     * @throws AZohoException
+     */
+    public function record(Connection $connection, IntegrationEvent $event, OrderSnapshot $order, string $origin = self::FROM_REFUND): array
+    {
+        $refunded = PaymentExporter::amount($event);
+        $shares = PaymentExporter::shares($event, $refunded, PolicyException::SPLIT_REFUND);
+        $share = new Money($shares[PaymentExporter::key($order->source, $order->localId)] ?? 0, $refunded->currency);
+
+        if ($share->amount_minor <= 0) {
+            return ['skipped' => 'no_share', 'order' => $order->localId];
+        }
+
+        $refund = RefundExporter::identity($event, $order, count($shares) === 1);
+
+        if (($task = $this->forRefund($connection, $refund)) !== null) {
+            return self::receipt($task);
+        }
+
+        // aZoho made its credit note while refunds were exported.
+        if ($this->references->find(new ReferenceQuery(ZohoConnections::PROVIDER, RefundExporter::ENTITY, RefundExporter::LOCAL_TYPE, $refund, $connection->id(), $connection->environment())) !== null) {
+            return ['skipped' => 'credit_note_of_azoho', 'order' => $order->localId];
+        }
+
+        $exportable = InvoiceExporter::exportable($order);
+        $invoice = $exportable ? $this->invoices->reference($order, $connection) : $this->invoices->adoptLost($order, $connection);
+
+        if ($invoice === null && !$exportable) {
+            return ['skipped' => InvoiceExporter::SKIPPED_STATUS, 'order' => $order->localId];
+        }
+
+        if ($invoice === null) {
+            throw new DeferredException(DeferredException::REFUND_INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId],
+                Consumers::invoiceSubject($order->source, $order->localId));
+        }
+
+        $method = trim((string) ($event->payload['method_code'] ?? ''));
+        $amount = $share->toDecimalString();
+        $now = $this->now();
+        $values = [
+            'environment' => $connection->environment(),
+            'reference' => RefundExporter::reference($refund),
+            'payment_id' => mb_substr($event->source_entity_id, 0, 64),
+            'local_type' => ConnectionRouter::orderType($order),
+            'local_id' => $order->localId,
+            'invoice_id' => $invoice->externalId,
+            'invoice_number' => $this->documents->find($connection, $invoice->externalId)?->zoho_number,
+            'customer_id' => self::text($invoice->metadata['contact_id'] ?? null),
+            'currency' => strtoupper($share->currency),
+            'amount' => $amount,
+            'returned' => $amount,
+            'refunded_on' => $this->payments->date($event, $connection, 'refunded_at'),
+            'method_code' => $method === '' ? null : mb_substr($method, 0, 64),
+            'payment_mode' => self::optional(fn () => $this->payments->mode($method, $connection)),
+            'account_id' => self::optional(fn () => $this->payments->account($method, $connection)),
+            'provider_ref' => self::text($event->payload['provider_ref'] ?? null),
+            'origin' => $origin,
+            'status' => self::WAITING,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'refund_key' => $refund] + $values);
+        $task = $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.');
+        $this->ask($connection, $task);
+
+        // A credit note made before the refund came is compared at the next check.
+        $this->notes($connection)->whereNull('task_id')->where('customer_id', $task->customer_id)->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
+
+        return self::receipt($task);
+    }
+
+    /**
+     * Why aZoho must not make the credit note of this refund itself: the accountant has it, or one made by hand may be it.
+     *
+     * @return array{task: int}|array{creditnote_id: string, number: string}|null
+     */
+    public function blocking(Connection $connection, string $refund, string $invoiceId, string $customerId, Money $amount): ?array
+    {
+        if (($task = $this->forRefund($connection, $refund)) !== null) {
+            return ['task' => (int) $task->id];
+        }
+
+        $similar = $this->notes($connection)->whereNull('task_id')->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            ->where('currency', strtoupper($amount->currency))->where('total', $amount->toDecimalString())
+            ->where(static fn (Builder $q) => $q->where('customer_id', $customerId)->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%'))
+            ->orderBy('id')->first();
+
+        return $similar === null ? null : ['creditnote_id' => (string) $similar->creditnote_id, 'number' => (string) ($similar->number ?? $similar->creditnote_id)];
+    }
+
+    /**
+     * What the accountant's credit notes that fit their refunds gave back as money from the invoice; what they applied to it is in its
+     * `credits_applied` already. Only those used up count.
+     */
+    public function refundedCredits(Connection $connection, string $invoiceId): string
+    {
+        $sum = '0';
+
+        foreach (DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->whereIn('status', [self::MATCHED, self::APPROVED])
+            ->whereNotNull('creditnote_id')->pluck('creditnote_id') as $id) {
+            $note = $this->notes($connection)->where('creditnote_id', $id)->first();
+
+            if ($note !== null && !in_array($note->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true) && Decimal::cmp(Decimal::of($note->balance ?? '1'), '0') === 0) {
+                $sum = Decimal::add($sum, Decimal::of($note->refunded ?? '0'));
+            }
+        }
+
+        return $sum;
+    }
+
+    /**
+     * Stores how the credit note compares with the task. One that fits closes the task, links the credit note to the refund and records it
+     * in aFina's documents; one that does not leaves the task open with the exact difference.
+     *
+     * @param array<string, mixed> $report of {@see CreditNoteReconciler::compare()}
+     */
+    public function compared(Connection $connection, object $task, object $note, array $report): object
+    {
+        $status = $task->status === self::APPROVED ? self::APPROVED : ($report['matched'] ? self::MATCHED : self::DIFFERS);
+        $now = $this->now();
+
+        DB::table(self::TABLE)->where('id', $task->id)->update(['status' => $status, 'creditnote_id' => $note->creditnote_id, 'creditnote_number' => $note->number,
+            'report' => json_encode($report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'checked_at' => $now, 'updated_at' => $now]);
+        $this->notes($connection)->where('id', $note->id)->update(['task_id' => $task->id, 'updated_at' => $now]);
+        $task = $this->find((int) $task->id);
+
+        if ($status === self::DIFFERS) {
+            $this->reviews->settled($connection, self::subject($task), 'The credit note was made in Zoho.', Reviews::CREDIT_NOTE_TASK);
+            $this->reviews->raise($connection, Reviews::CREDIT_NOTE_DIFFERS, self::subject($task), self::details($task) + ['creditnote_number' => (string) $note->number,
+                'differences' => implode(', ', $report['differences'])]);
+
+            return $task;
+        }
+
+        $this->reviews->settled($connection, self::subject($task), 'The credit note made in Zoho fits the refund.');
+        $this->register($connection, $task, $note);
+        $this->onMatched !== null && ($this->onMatched)(self::source($task), (string) $task->local_id);
+
+        return $task;
+    }
+
+    /** The credit note no longer fits a task it closed, or is gone: the task waits again. */
+    public function lost(Connection $connection, object $task, string $why): void
+    {
+        if ($task->status === self::APPROVED) {
+            return;
+        }
+
+        DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
+        $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
+        $this->ask($connection, $this->find((int) $task->id), $why);
+    }
+
+    /**
+     * Records that a person checked the report of the task and agrees with it, also with a difference it shows; the task is closed then.
+     *
+     * @throws ValidationException REASON_MISSING without a reason
+     * @throws \InvalidArgumentException for a task without a credit note, or one approved before
+     */
+    public function approve(int $id, int $userId, ?string $name, string $reason): object
+    {
+        $reason = trim($reason);
+
+        if ($reason === '') {
+            throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required to approve the reconciliation.');
+        }
+
+        return DB::connection()->transaction(function () use ($id, $userId, $name, $reason): object {
+            $task = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
+
+            if ($task === null || $task->creditnote_id === null || $task->status === self::APPROVED) {
+                throw new \InvalidArgumentException('Only a task with a credit note found in Zoho can be approved, and only once.');
+            }
+
+            $now = $this->now();
+            DB::table(self::TABLE)->where('id', $id)->update(['status' => self::APPROVED, 'approved_by' => $userId, 'approved_by_name' => $name === null ? null : mb_substr($name, 0, 100),
+                'approval_reason' => mb_substr(Redactor::text($reason, 500), 0, 500), 'approved_report' => $task->report, 'approved_at' => $now, 'updated_at' => $now]);
+            $connection = (string) $task->connection_id;
+            DB::table(Reviews::TABLE)->where(['connection_id' => $connection, 'subject_key' => self::subject($task), 'status' => Reviews::OPEN])
+                ->update(['status' => Reviews::RESOLVED, 'open_marker' => null, 'action' => 'approved', 'closed_by' => mb_substr($name ?? (string) $userId, 0, 64),
+                    'reason' => mb_substr(Redactor::text($reason, 500), 0, 500), 'updated_at' => $now]);
+
+            return $this->find($id);
+        });
+    }
+
+    public function find(int $id): ?object
+    {
+        return DB::table(self::TABLE)->where('id', $id)->first();
+    }
+
+    public function forRefund(Connection $connection, string $refund): ?object
+    {
+        return DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'refund_key' => $refund])->first();
+    }
+
+    /** @return list<object> the tasks the credit note may belong to, the oldest first */
+    public function candidates(Connection $connection, object $note): array
+    {
+        $applied = array_keys((array) json_decode((string) ($note->applied ?? ''), true));
+
+        return DB::table(self::TABLE)->where('connection_id', $connection->id())
+            ->where(static fn (Builder $q) => $q->whereIn('status', self::OPEN)->orWhere('creditnote_id', $note->creditnote_id))
+            ->where(static fn (Builder $q) => $q->where('reference', (string) $note->reference)->orWhereIn('invoice_id', array_map('strval', $applied))
+                ->orWhere('customer_id', (string) $note->customer_id))
+            ->orderBy('id')->get()->all();
+    }
+
+    /**
+     * @param list<string> $statuses
+     * @return list<object> the latest first
+     */
+    public function list(?string $connectionId, array $statuses, int $offset, int $limit, ?string $order = null): array
+    {
+        return DB::table(self::TABLE)->when($connectionId !== null, static fn (Builder $q) => $q->where('connection_id', $connectionId))
+            ->when($statuses !== [], static fn (Builder $q) => $q->whereIn('status', $statuses))->when($order !== null, static fn (Builder $q) => $q->where('local_id', $order))
+            ->orderByDesc('id')->offset($offset)->limit($limit)->get()->all();
+    }
+
+    /** @return array<string, list<object>> the tasks of these orders by local id */
+    public function ofOrders(Connection $connection, array $orderIds): array
+    {
+        $found = [];
+
+        foreach ($orderIds === [] ? [] : DB::table(self::TABLE)->where('connection_id', $connection->id())->whereIn('local_id', array_map('strval', $orderIds))->orderBy('id')->get() as $task) {
+            $found[(string) $task->local_id][] = $task;
+        }
+
+        return $found;
+    }
+
+    public function notes(Connection|string $connection): Builder
+    {
+        return DB::table(CreditNoteDiscovery::TABLE)->where('connection_id', $connection instanceof Connection ? $connection->id() : $connection);
+    }
+
+    public static function subject(object $task): string
+    {
+        return 'refund-task:' . $task->id;
+    }
+
+    /** @return array<string, scalar|null> what the accountant needs; no personal data */
+    public static function details(object $task): array
+    {
+        return [
+            'order' => (string) $task->local_id,
+            'invoice_id' => (string) $task->invoice_id,
+            'invoice_number' => (string) ($task->invoice_number ?? ''),
+            'amount' => PaymentExporter::plain(Decimal::of($task->amount), (string) $task->currency),
+            'returned' => PaymentExporter::plain(Decimal::of($task->returned), (string) $task->currency),
+            'currency' => (string) $task->currency,
+            'refunded_on' => (string) ($task->refunded_on ?? ''),
+            'method_code' => (string) ($task->method_code ?? ''),
+            'reference' => (string) $task->reference,
+        ];
+    }
+
+    private function ask(Connection $connection, object $task, string $why = ''): void
+    {
+        $this->reviews->raise($connection, Reviews::CREDIT_NOTE_TASK, self::subject($task), self::details($task) + ($why === '' ? [] : ['why' => [$why]]));
+    }
+
+    /** The credit note in aFina's registry, linked to the invoice it corrects, its order and the refund. */
+    private function register(Connection $connection, object $task, object $note): void
+    {
+        if ($this->registry === null) {
+            return;
+        }
+
+        $country = strtoupper((string) ($connection->config()['organization']['country_code'] ?? ''));
+        $currency = (string) ($note->currency ?? $task->currency);
+        $exponent = CurrencyTable::exponent($currency);
+        $invoice = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $task->invoice_id);
+
+        try {
+            $this->registry->record(new DocumentChange(
+                provider: ZohoConnections::PROVIDER,
+                environment: $connection->environment(),
+                kind: LegalDocument::CREDIT_NOTE,
+                externalId: (string) $note->creditnote_id,
+                connectionId: $connection->id(),
+                issuerId: 'zoho:' . ($connection->config()['organization_id'] ?? ''),
+                jurisdiction: preg_match('/^[A-Z]{2}$/D', $country) === 1 ? $country : null,
+                number: (string) ($note->number ?? '') !== '' ? (string) $note->number : null,
+                dates: new DocumentDates(InvoiceBuilder::zone($connection)->getName(), (string) ($note->issued_on ?? $task->refunded_on)),
+                totals: $exponent === null || $note->total === null ? null : new DocumentTotals(Money::fromDecimalString(Decimal::round(Decimal::of($note->total), $exponent), $currency)),
+                links: array_values(array_filter([
+                    DocumentLink::order(self::source($task), (string) $task->local_id),
+                    $invoice === null ? null : DocumentLink::document($invoice->id, 'corrects'),
+                    DocumentLink::payment((string) $task->payment_id, 'refund'),
+                ])),
+                identifiers: (string) ($note->customer_id ?? '') !== '' ? [InvoiceDocuments::CONTACT_IDENTIFIER => (string) $note->customer_id] : [],
+            ));
+        } catch (DocumentConflictException $e) {
+            $this->logger?->warning('aZoho: the credit note differs from the one recorded as issued', ['creditnote_id' => (string) $note->creditnote_id, 'fields' => $e->fields]);
+        }
+    }
+
+    /** The commerce source of the task's order: its local type is `{source}.order`. */
+    public static function source(object $task): string
+    {
+        return substr((string) $task->local_type, 0, -strlen('.order'));
+    }
+
+    /** @return array<string, mixed> */
+    private static function receipt(object $task): array
+    {
+        return ['order' => (string) $task->local_id, 'accountant_task' => (int) $task->id, 'status' => (string) $task->status, 'invoice_id' => (string) $task->invoice_id,
+            'amount' => PaymentExporter::plain(Decimal::of($task->amount), (string) $task->currency), 'currency' => (string) $task->currency];
+    }
+
+    /** A mapping that is missing is only not compared. */
+    private static function optional(\Closure $read): ?string
+    {
+        try {
+            $value = $read();
+        } catch (AZohoException) {
+            return null;
+        }
+
+        return is_string($value) && $value !== '' ? mb_substr($value, 0, 64) : null;
+    }
+
+    private static function text(mixed $value): ?string
+    {
+        $text = is_scalar($value) ? trim((string) $value) : '';
+
+        return $text === '' ? null : mb_substr($text, 0, 64);
+    }
+
+    private function now(): string
+    {
+        return Carbon::instance($this->clock->now())->setTimezone('UTC')->format('Y-m-d H:i:s');
+    }
+}

@@ -1,0 +1,240 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Refunds\AccountantRefunds;
+use Elcreator\aZoho\Refunds\CreditNoteReconciler;
+use Elcreator\aZoho\Refunds\RefundExporter;
+use Elcreator\aZoho\Review\Reviews;
+use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    azohoBoot();
+    $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
+    $this->services = azohoServices($this->fake, azohoHttp($this->fake));
+    $this->connection = azohoConnected($this->services, $this->fake);
+    azohoInvoiceMappings($this->connection);
+    azohoMapping(MappingDomains::PAYMENT_MODE, 'stripe', 'creditcard', $this->connection->id());
+    azohoMapping(MappingDomains::DEPOSIT_ACCOUNT, 'stripe', '9000000000902', $this->connection->id());
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    $this->package = ['refund' => ['export' => 'accountant']];
+    $this->delivery = fn (array $package = []) => azohoDelivery($this->services, $this->shop, array_replace_recursive($this->package, $package));
+    $this->refund = fn ($event = null, array $package = []) => ($this->delivery)($package)->refund($this->connection->id(), $event ?? azohoRefund());
+    $this->poll = function (array $package = []): array {
+        $this->fake->advance(120);
+
+        return azohoPoller($this->services, $this->shop, array_replace_recursive($this->package, $package))->poll(azohoConnections()->get($this->connection->id()));
+    };
+    $this->books = fn () => $this->services['clients']->forConnection($this->connection);
+    $this->accountant = fn () => azohoRefunds($this->services, $this->shop, $this->package)['accountant'];
+    ($this->delivery)()->payment($this->connection->id(), azohoCapture());
+    $this->invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    $this->fake->advance(3600);
+    // A credit note the accountant makes in Zoho, refunded unless $refund is null.
+    $this->credit = function (array $o = [], ?float $refund = 123.0, array $r = []): string {
+        $invoice = $this->fake->record('invoices', $this->invoiceId);
+        $lines = array_map(fn (array $line) => array_intersect_key($line, array_flip(['item_id', 'name', 'quantity', 'rate', 'tax_id'])), $invoice['line_items']);
+        $id = (string) ($this->books)()->post('/creditnotes', $o + ['customer_id' => $invoice['customer_id'], 'date' => '2026-12-12', 'reference_number' => 'REFUND-f0c1d2e3-0000-4000-8000-000000000002',
+            'is_inclusive_tax' => $invoice['is_inclusive_tax'] ?? true, 'line_items' => $lines])->json('creditnote.creditnote_id');
+
+        if ($refund !== null) {
+            ($this->books)()->post("/creditnotes/{$id}/refunds", $r + ['date' => '2026-12-12', 'refund_mode' => 'creditcard', 'from_account_id' => '9000000000902', 'amount' => $refund]);
+        }
+
+        $this->fake->advance(60);
+
+        return $id;
+    };
+    $this->task = fn (): ?object => DB::table(AccountantRefunds::TABLE)->orderBy('id')->first();
+    $this->reviews = fn (): array => DB::table(Reviews::TABLE)->where('status', 'open')->orderBy('id')->pluck('code')->all();
+    $this->creditNotesSent = fn (): int => count(array_filter($this->fake->calls('POST'), fn ($call) => str_starts_with($call->path, '/books/v3/creditnotes')));
+});
+
+it('reads the refund export mode, older bools included, and makes nothing for a value it does not know', function (mixed $value, string $mode) {
+    $refunds = azohoRefunds($this->services, $this->shop, ['refund' => ['export' => $value]])['refunds'];
+
+    expect($refunds->mode($this->connection))->toBe($mode)->and($refunds->enabled($this->connection))->toBe($mode === RefundExporter::AUTO);
+})->with([
+    [false, RefundExporter::OFF], ['off', RefundExporter::OFF], [true, RefundExporter::AUTO], ['auto', RefundExporter::AUTO],
+    ['accountant', RefundExporter::ACCOUNTANT], ['yes', RefundExporter::OFF], [null, RefundExporter::OFF],
+]);
+
+it('leaves a refund to the accountant once, without sending anything to Zoho', function () {
+    $outcome = ($this->refund)();
+    $again = ($this->refund)();
+    $task = ($this->task)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['order' => '813', 'accountant_task' => (int) $task->id, 'status' => 'waiting', 'invoice_id' => $this->invoiceId, 'amount' => '123.00', 'currency' => 'EUR'])
+        ->and($again->receipt['accountant_task'])->toBe((int) $task->id)
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(1)
+        ->and(($this->creditNotesSent)())->toBe(0)
+        ->and($task)->toMatchObject(['reference' => 'REFUND-f0c1d2e3-0000-4000-8000-000000000002', 'refunded_on' => '2026-12-12', 'payment_mode' => 'creditcard',
+            'account_id' => '9000000000902', 'method_code' => 'stripe', 'provider_ref' => 're_demo_1', 'origin' => 'refund', 'customer_id' => $this->fake->record('invoices', $this->invoiceId)['customer_id']])
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK]);
+});
+
+it('leaves unchecked what neither the refund nor Zoho tells, and compares the taxes of a part only with the rates of the invoice', function () {
+    $task = (object) ['invoice_id' => 'I1', 'invoice_number' => 'INV-1', 'reference' => 'REFUND-x', 'customer_id' => 'C1', 'currency' => 'EUR', 'amount' => '50.0000', 'returned' => '50.0000',
+        'refunded_on' => '2026-12-12', 'payment_mode' => null, 'account_id' => '9000000000902'];
+    $invoice = ['total' => '123.00', 'line_items' => [['tax_id' => 'T23', 'tax_percentage' => 23]], 'taxes' => [['tax_id' => 'T23', 'tax_name' => 'VAT', 'tax_amount' => '23.00']]];
+    $note = ['creditnote_id' => 'N1', 'invoice_id' => 'I1', 'customer_id' => 'C1', 'currency_code' => 'EUR', 'total' => '50.00', 'balance' => '0', 'status' => 'closed',
+        'line_items' => [['tax_id' => 'T23', 'tax_percentage' => 23]], 'taxes' => [['tax_id' => 'T23', 'tax_name' => 'VAT', 'tax_amount' => '9.35']]];
+    $refunds = [['amount' => '50.00', 'date' => '2026-12-12', 'refund_mode' => 'cash']];
+    $results = fn (array $report) => array_column($report['checks'], 'result', 'field');
+
+    expect($results(CreditNoteReconciler::compare($task, $note, $refunds, $invoice)))->toMatchArray(['method' => 'unchecked', 'account' => 'unchecked', 'taxes' => 'ok'])
+        ->and(CreditNoteReconciler::compare($task, $note, $refunds, $invoice)['matched'])->toBeTrue()
+        ->and($results(CreditNoteReconciler::compare($task, ['taxes' => [['tax_id' => 'T10', 'tax_amount' => '4.55']], 'line_items' => [['tax_id' => 'T10', 'tax_percentage' => 10]]] + $note, $refunds, $invoice))['taxes'])->toBe('differs')
+        ->and($results(CreditNoteReconciler::compare($task, $note, $refunds, null))['taxes'])->toBe('unchecked')
+        ->and(CreditNoteReconciler::compare($task, ['invoices_credited' => [['invoice_id' => 'I2', 'amount_applied' => '10']]] + $note, $refunds, $invoice)['differences'])->toContain('invoice');
+});
+
+it('closes the task when the accountant\'s credit note fits the refund, and records it in aFina\'s documents as correcting the invoice', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)();
+    $result = ($this->poll)();
+    $task = ($this->task)();
+    $report = json_decode($task->report, true);
+    $document = (new DocumentQueries())->findByExternal('zoho', $this->connection->id(), 'live', $creditNote);
+    $invoice = (new DocumentQueries())->findByExternal('zoho', $this->connection->id(), 'live', $this->invoiceId);
+
+    expect($result['credit_notes'])->toBe(1)
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => $creditNote])
+        ->and($report['matched'])->toBeTrue()
+        ->and(array_column($report['checks'], 'field'))->toBe(['invoice', 'customer', 'currency', 'amount', 'taxes', 'applied', 'refunded', 'balance', 'date', 'method', 'account', 'status'])
+        ->and(array_unique(array_column($report['checks'], 'result')))->toBe(['ok'])
+        ->and(($this->reviews)())->toBe([])
+        ->and($document?->kind)->toBe(LegalDocument::CREDIT_NOTE)
+        ->and(array_map(fn ($link) => [$link->type, $link->relation, $link->id], $document->links))
+        ->toContain(['document', 'corrects', $invoice->id], ['order', 'order', '813'], ['payment', 'refund', 'a3f0c1d2-0000-4000-8000-000000000001'])
+        // Zoho is only read.
+        ->and(($this->creditNotesSent)())->toBe(2);
+});
+
+it('leaves the task open with the exact difference when the credit note does not fit', function () {
+    ($this->refund)();
+    ($this->credit)(['reference_number' => 'REFUND-f0c1d2e3-0000-4000-8000-000000000002'], 100.0, ['date' => '2026-12-13', 'refund_mode' => 'cash']);
+    ($this->poll)();
+    $task = ($this->task)();
+    $checks = array_column(json_decode($task->report, true)['checks'], null, 'field');
+
+    expect($task->status)->toBe(AccountantRefunds::DIFFERS)
+        ->and(json_decode($task->report, true)['differences'])->toBe(['refunded', 'balance', 'date', 'method'])
+        ->and($checks['refunded'])->toMatchArray(['expected' => '123.00', 'actual' => '100.00', 'result' => 'differs'])
+        ->and($checks['balance'])->toMatchArray(['expected' => '0.00', 'actual' => '23.00'])
+        ->and($checks['method'])->toMatchArray(['expected' => 'creditcard', 'actual' => 'cash'])
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_DIFFERS]);
+});
+
+it('finds a credit note made from the invoice without the reference of the refund', function () {
+    ($this->refund)();
+    ($this->credit)(['reference_number' => 'by hand', 'invoice_id' => $this->invoiceId]);
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED);
+});
+
+it('compares the task with a credit note made before the refund came to the shop', function () {
+    ($this->credit)(['reference_number' => 'by hand', 'invoice_id' => $this->invoiceId]);
+    ($this->poll)();
+
+    expect(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_UNMATCHED]);
+
+    ($this->refund)();
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::MATCHED)->and(($this->reviews)())->toBe([]);
+});
+
+it('tells a person of a credit note for a customer of the shop without a refund, and gives nothing back in the shop', function () {
+    $creditNote = ($this->credit)(['reference_number' => 'goodwill'], 23.0);
+    ($this->poll)();
+    $review = DB::table(Reviews::TABLE)->where('status', 'open')->first();
+
+    expect($review->code)->toBe(Reviews::CREDIT_NOTE_UNMATCHED)
+        ->and(json_decode($review->details, true))->toMatchArray(['creditnote_id' => $creditNote, 'why' => ['none']])
+        ->and(DB::table('afina_payments')->sum('refunded_minor'))->toEqual(0)
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(0);
+});
+
+it('does not guess between two refunds of the same customer and amount', function () {
+    $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814']);
+    ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));
+    ($this->refund)();
+    ($this->refund)(azohoRefund(12300, ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000004', 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '814', 'amount_minor' => 12300]]]));
+    ($this->credit)(['reference_number' => 'by hand']);
+    ($this->poll)();
+
+    expect(DB::table(AccountantRefunds::TABLE)->pluck('status')->all())->toBe(['waiting', 'waiting'])
+        ->and(json_decode(DB::table(Reviews::TABLE)->where('code', Reviews::CREDIT_NOTE_UNMATCHED)->value('details'), true)['why'])->toBe(['ambiguous']);
+});
+
+it('opens the task again when its credit note is voided or deleted in Zoho', function () {
+    ($this->refund)();
+    $creditNote = ($this->credit)([], null);
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::DIFFERS);
+
+    ($this->books)()->post("/creditnotes/{$creditNote}/status/void", []);
+    ($this->poll)();
+
+    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null])->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK]);
+});
+
+it('never makes a second credit note after a switch to auto for a refund the accountant has', function () {
+    ($this->refund)();
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect($outcome->receipt)->toMatchArray(['skipped' => 'accountant_task', 'task' => (int) ($this->task)()->id])->and(($this->creditNotesSent)())->toBe(0);
+});
+
+it('holds a refund in auto mode when a credit note made by hand may be its own', function () {
+    ($this->credit)(['reference_number' => 'by hand']);
+    ($this->poll)();
+    $outcome = ($this->refund)(null, ['refund' => ['export' => 'auto']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_SIMILAR'])
+        ->and(($this->creditNotesSent)())->toBe(2);
+});
+
+it('does not look for credit notes while refunds are off', function () {
+    ($this->credit)();
+    ($this->poll)(['refund' => ['export' => 'off']]);
+
+    expect($this->fake->calls('GET', '/books/v3/creditnotes'))->toBe([])->and(DB::table('azoho_credit_notes')->count())->toBe(0);
+});
+
+it('records who approved a reconciliation and why, also one with a difference', function () {
+    ($this->refund)();
+    ($this->credit)([], 100.0);
+    ($this->poll)();
+    $accountant = ($this->accountant)();
+    $id = (int) ($this->task)()->id;
+
+    expect(fn () => $accountant->approve($id, 7, 'Accountant', ' '))->toThrow(Elcreator\aZoho\Exceptions\ValidationException::class);
+
+    $task = $accountant->approve($id, 7, 'Accountant', 'The rest was paid out in cash, see the bank statement.');
+
+    expect($task)->toMatchObject(['status' => AccountantRefunds::APPROVED, 'approved_by' => 7, 'approved_by_name' => 'Accountant', 'approval_reason' => 'The rest was paid out in cash, see the bank statement.'])
+        ->and($task->approved_report)->toBe($task->report)
+        ->and(($this->reviews)())->toBe([])
+        ->and(fn () => $accountant->approve($id, 7, 'Accountant', 'again'))->toThrow(InvalidArgumentException::class);
+});
+
+it('counts what the accountant\'s fitting credit notes gave back towards crediting the whole invoice', function () {
+    ($this->refund)();
+    ($this->credit)();
+    ($this->poll)();
+    $refunds = azohoRefunds($this->services, $this->shop, $this->package)['refunds'];
+
+    expect(Decimal::cmp(($this->accountant)()->refundedCredits($this->connection, $this->invoiceId), '123'))->toBe(0)
+        ->and($refunds->credited($this->connection, $this->invoiceId, $this->fake->record('invoices', $this->invoiceId)))->toBeTrue();
+});

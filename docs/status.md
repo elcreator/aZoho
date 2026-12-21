@@ -80,7 +80,8 @@ For the [accountant's credit notes](refunds.md#your-accountant-makes-the-credit-
 organization changed since the last list, 200 a request, at most 2 pages a run; the first list goes back to the first invoice aZoho
 exported. It keeps those made for a customer aZoho knows, or with a reference `REFUND-…`; credit notes aZoho made itself are left to
 the refunds. Each kept one that changed is read with its refunds, and compared with the invoice of the refund it fits: 3 requests,
-at most 5 credit notes a run, the others in the next runs. It only reads Zoho, and never gives money back in the shop.
+at most 5 credit notes a run, the others in the next runs. One that cannot be read whole is read again in a later run, and one kept
+before its refund came is read again when the refund comes. It only reads Zoho, and never gives money back in the shop.
 
 ## Switching it off
 

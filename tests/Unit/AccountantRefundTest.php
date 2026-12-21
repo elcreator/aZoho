@@ -162,7 +162,13 @@ it('tells a person of a credit note for a customer of the shop without a refund,
     expect($review->code)->toBe(Reviews::CREDIT_NOTE_UNMATCHED)
         ->and(json_decode($review->details, true))->toMatchArray(['creditnote_id' => $creditNote, 'why' => ['none']])
         ->and(DB::table('afina_payments')->sum('refunded_minor'))->toEqual(0)
-        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(0);
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(0)
+        ->and(DB::table('azoho_credit_notes')->value('state'))->toBe('read');
+
+    $reads = count($this->fake->calls('GET', "/books/v3/creditnotes/{$creditNote}"));
+    ($this->poll)();
+
+    expect(count($this->fake->calls('GET', "/books/v3/creditnotes/{$creditNote}")))->toBe($reads);
 });
 
 it('reads a credit note again when a read after its detail fails', function (string $path) {
@@ -275,6 +281,18 @@ it('holds a refund in auto mode when a credit note made by hand from its invoice
         ->and(($this->creditNotesSent)())->toBe(1);
 });
 
+it('marks a credit note deleted in Zoho as read once it found it gone', function () {
+    $creditNote = ($this->credit)(['reference_number' => 'by hand']);
+    ($this->poll)();
+    unset($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$creditNote]);
+    ($this->refund)();
+    ($this->poll)();
+
+    expect(DB::table('azoho_credit_notes')->first())->toMatchObject(['status' => 'deleted_remote', 'state' => 'read', 'task_id' => null])
+        ->and(($this->task)()->status)->toBe(AccountantRefunds::WAITING)
+        ->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK]);
+});
+
 it('does not guess between two refunds of the same customer and amount', function () {
     $this->shop->orders['814'] = azohoSimpleOrder(['localId' => '814', 'reference' => 'SK-814']);
     ($this->delivery)()->payment($this->connection->id(), azohoCapture(['814'], ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000003']));
@@ -297,7 +315,8 @@ it('opens the task again when its credit note is voided or deleted in Zoho', fun
     ($this->books)()->post("/creditnotes/{$creditNote}/status/void", []);
     ($this->poll)();
 
-    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null])->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK]);
+    expect(($this->task)())->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null])->and(($this->reviews)())->toBe([Reviews::CREDIT_NOTE_TASK])
+        ->and(DB::table('azoho_credit_notes')->value('state'))->toBe('read');
 });
 
 it('links a second credit note for the same refund to nothing while the first holds its task, and to the task once the first is voided', function () {

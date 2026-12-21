@@ -240,11 +240,9 @@ final class InvoiceFields
             $missing = static fn (array $from, array $keys): array => array_values(array_filter($keys, static fn (string $key) => ($from[$key] ?? null) instanceof Unavailable));
             $left = $missing($fields, self::DIGEST);
 
-            foreach ($lines as $line) {
-                $left = [...$left, ...array_map(static fn (string $key) => 'lines.' . $key, $missing((array) $line, self::DIGEST_IN_LINES))];
-            }
-
-            $left = array_values(array_unique($left));
+            // A column only when no line has it, so a line without it does not hide it in the others.
+            $inNone = array_reduce($lines, static fn (array $keys, mixed $line) => array_intersect($keys, $missing((array) $line, self::DIGEST_IN_LINES)), self::DIGEST_IN_LINES);
+            $left = [...$left, ...array_map(static fn (string $key) => 'lines.' . $key, array_values($inNone))];
             sort($left);
         } else {
             $named = strstr($sent, ':', true);
@@ -261,9 +259,9 @@ final class InvoiceFields
         }
 
         $plain = static fn (mixed $value): mixed => is_string($value) && is_numeric($value) ? Decimal::round($value, Decimal::SCALE) : $value;
-        // As in taken(): what Zoho leaves out of its answer is no other value, unless it has to be told.
-        $of = static function (array $from, array $keys, array $needed) use ($plain, $sent): ?array {
-            $values = array_map(static fn (string $key) => $sent !== null && !in_array($key, $needed, true) && ($from[$key] ?? null) instanceof Unavailable ? null : $plain($from[$key] ?? null), $keys);
+        // What one side leaves out is none, unless it has to be told: as in taken() for Zoho, and for a line that sent none of it.
+        $of = static function (array $from, array $keys, array $needed) use ($plain): ?array {
+            $values = array_map(static fn (string $key) => !in_array($key, $needed, true) && ($from[$key] ?? null) instanceof Unavailable ? null : $plain($from[$key] ?? null), $keys);
 
             return array_filter($values, static fn (mixed $value) => $value instanceof Unavailable) === [] ? $values : null;
         };

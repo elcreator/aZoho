@@ -459,6 +459,12 @@ describe('when a write meets another', function () {
         expect(($this->record)()->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE);
     });
 
+    // Several lines, one with a discount, and shipping, which Zoho gets as a line.
+    $rich = ['lines' => [
+        azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR'), 'lineTotal' => new Money(10000, 'EUR'), 'discountAmount' => new Money(1500, 'EUR')]),
+        azohoLine(['lineKey' => 'l2', 'name' => 'Spare cartridge', 'unitPrice' => new Money(12000, 'EUR'), 'lineTotal' => new Money(12000, 'EUR')]),
+    ], 'total' => new Money(22800, 'EUR'), 'shipping' => ['cost' => '23.00']];
+
     it('agrees on the invoice of a create whose answer was lost only when nobody edited it meanwhile', function (array $invoice, array $line, bool $agreed, array $order = []) {
         $order === [] || $this->shop->orders['813'] = ($this->order)($order);
         // With a description, so that aZoho sends one.
@@ -478,16 +484,30 @@ describe('when a write meets another', function () {
             ->and(($this->record)()->reviewCode)->toBe($agreed ? null : Reconciliation::NO_BASELINE);
     })->with([
         'untouched' => [[], [], true],
-        'untouched, with several lines, a discount and shipping' => [[], [], true, ['lines' => [
-            azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR'), 'lineTotal' => new Money(10000, 'EUR'), 'discountAmount' => new Money(1500, 'EUR')]),
-            azohoLine(['lineKey' => 'l2', 'name' => 'Spare cartridge', 'unitPrice' => new Money(12000, 'EUR'), 'lineTotal' => new Money(12000, 'EUR')]),
-        ], 'total' => new Money(22800, 'EUR'), 'shipping' => ['cost' => '23.00']]],
+        'untouched, with several lines, a discount and shipping' => [[], [], true, $rich],
         'name of a line' => [[], ['name' => 'Edited in Zoho'], false],
         'description of a line' => [[], ['description' => 'Edited in Zoho'], false],
         'item of a line' => [[], ['item_id' => '4600000000001'], false],
         'discount of a line' => [[], ['discount' => 5.0], false],
         'due date' => [['due_date' => '2027-01-31'], [], false],
     ]);
+
+    it('recognises a lost create line by line, also next to a line that sent less', function () {
+        $line = fn (string $item, string $name, float $rate, array $more = []) => ['item_id' => $item, 'name' => $name, 'quantity' => 1.0, 'rate' => $rate, 'tax_id' => CONTENT_TAX] + $more;
+        $payload = ['reference_number' => 'DEMO-813', 'date' => '2026-12-07', 'due_date' => '2026-12-21', 'is_inclusive_tax' => true,
+            'line_items' => [$line('7', 'Water filter RO 500', 100.0, ['description' => 'Water filter RO 500']), $line('8', 'Shipping', 5.0)]];
+        $sent = InvoiceFields::digest(InvoiceFields::local($payload, ['customer' => '15', 'currency' => 'EUR']));
+        $zoho = fn (string $description) => InvoiceFields::digest(InvoiceFields::external(['invoice_id' => '9', 'customer_id' => '15', 'currency_code' => 'eur', 'exchange_rate' => 1.0,
+            'discount' => 0.0, 'shipping_charge' => 0.0, 'adjustment' => 0.0, 'total' => 105.0, 'status' => 'draft', 'line_items' => [
+                $line('7', 'Water filter RO 500', 100.0, ['description' => $description, 'discount' => 0.0, 'tax_exemption_id' => '']),
+                $line('8', 'Shipping', 5.0, ['description' => '', 'discount' => 0.0, 'tax_exemption_id' => '']),
+            ]] + $payload)->fields, $sent);
+
+        expect($sent)->toStartWith('exchange_rate,lines.exemption,')
+            ->and($zoho('Water filter RO 500'))->toBe($sent)
+            ->and($zoho('Edited in Zoho'))->not->toBe($sent)
+            ->and(InvoiceFields::digest(InvoiceFields::external(['invoice_id' => '9'] + $payload)->fields, 'not a digest'))->toBeNull();
+    });
 });
 
 describe('the status check', function () {

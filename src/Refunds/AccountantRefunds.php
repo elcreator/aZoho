@@ -495,9 +495,12 @@ final class AccountantRefunds
                 $evidence, $actor)['id'];
             $exponent = CurrencyTable::exponent($currency);
             $refundId = $task->afina_refund_id ?? null;
+            // What the credit note gave back, which an approved difference may leave below the refund; never more than the refund.
+            $refunded = is_numeric($note->refunded ?? null) ? Decimal::of($note->refunded) : '0';
+            $settled = Decimal::cmp($refunded, Decimal::of($task->returned)) < 0 ? $refunded : Decimal::of($task->returned);
 
-            if (is_string($refundId) && $refundId !== '' && $exponent !== null && Decimal::cmp(Decimal::of($task->returned), '0') > 0) {
-                $ledger->settle($id, $refundId, Money::fromDecimalString(Decimal::round(Decimal::of($task->returned), $exponent), $currency)->amount_minor, $currency,
+            if (is_string($refundId) && $refundId !== '' && $exponent !== null && Decimal::cmp($settled, '0') > 0) {
+                $ledger->settle($id, $refundId, Money::fromDecimalString(Decimal::round($settled, $exponent), $currency)->amount_minor, $currency,
                     $task->refunded_on === null ? null : substr((string) $task->refunded_on, 0, 10));
             }
         } catch (CorrectionException|\InvalidArgumentException $e) {

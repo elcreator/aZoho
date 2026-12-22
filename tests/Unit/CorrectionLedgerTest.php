@@ -181,6 +181,21 @@ it('records a credit note approved with a difference under the name of who appro
     expect($correction)->toMatchObject(['route' => Correction::EXTERNAL, 'actor' => 'manager:7', 'status' => CorrectionRecord::ISSUED, 'netMinor' => -12300]);
 });
 
+it('settles a credit note approved with a difference for what it refunded, leaving the rest outstanding', function () {
+    $refundId = ($this->afinaRefund)();
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
+    azohoHandCreditNote($this, 100.0);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Rest paid in cash.');
+    [$correction] = ($this->corrections)();
+
+    expect($correction->settlements)->toHaveCount(1)
+        ->and($correction->settlements[0])->toMatchObject(['ref' => $refundId, 'amountMinor' => 10000])
+        ->and($correction->outstandingMinor())->toBe(2300);
+});
+
 it('blocks a credit note aZoho reserved and did not finish once refunds go to the accountant, who then issues it', function () {
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
     ($this->refund)(azohoRefund());

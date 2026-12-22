@@ -211,7 +211,7 @@ it('withdraws a payment taken off the invoice as deallocated, and counts it agai
         ->and(($this->row)($payment)->problem)->toBeNull();
 });
 
-it('keeps a payment the invoice no longer lists when Zoho answers it without a list of invoices, and reads it again soon', function () {
+it('keeps a payment the invoice no longer lists when Zoho answers it without a valid list of invoices, and reads it again soon', function (?array $invoices) {
     $first = ($this->export)('813');
     $second = ($this->export)('814');
     $payment = ($this->enter)([$first => 123.0]);
@@ -224,13 +224,13 @@ it('keeps a payment the invoice no longer lists when Zoho answers it without a l
 
         return $request;
     });
-    $this->http->globalResponseMiddleware(function ($response) use (&$asked) {
+    $this->http->globalResponseMiddleware(function ($response) use (&$asked, $invoices) {
         if (!$asked) {
             return $response;
         }
 
         $body = json_decode((string) $response->getBody(), true);
-        unset($body['payment']['invoices']);
+        $body['payment']['invoices'] = $invoices;
 
         return new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode($body));
     });
@@ -239,7 +239,7 @@ it('keeps a payment the invoice no longer lists when Zoho answers it without a l
 
     expect(($this->movements)()[0])->toMatchObject(['allocation_id' => $first, 'state' => 'adopted', 'code' => null])
         ->and(DB::table('azoho_documents')->where('zoho_id', $first)->value('payments_next_at'))->not->toBeNull();
-});
+})->with(['missing' => [null], 'without invoice ids' => [[['amount_applied' => 123.0]]]]);
 
 it('reports another amount to the ledger, which asks the accountant, and nothing when it is back', function () {
     $invoice = ($this->export)();
@@ -312,7 +312,9 @@ it('works as before while aFina\'s migrations have not made the ledger\'s tables
     ($this->poll)();
 
     expect($this->fake->records('customerpayments'))->toHaveCount(2)->and(($this->captures)('814'))->toBe([12300])
-        ->and(($this->row)())->toMatchObject(['status' => 'captured', 'money_id' => null]);
+        ->and(($this->row)())->toMatchObject(['status' => 'captured', 'money_id' => null])
+        ->and(ExternalMoney::mayExport($this->connection->id(), azohoCapture()->source_entity_id))->toBeTrue()
+        ->and(ExternalMoney::adoptedFrom($this->connection->id(), azohoCapture()->source_entity_id))->toBeFalse();
 });
 
 it('keeps the attempt open when Zoho refuses a payment after an earlier request got no answer', function () {

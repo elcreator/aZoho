@@ -333,7 +333,7 @@ final class PaymentImporter
 
         // Without a valid list of the invoices it applies to, the payment would read as taken off every invoice.
         return is_array($payment) && (string) ($payment['payment_id'] ?? '') === $paymentId && is_array($payment['invoices'] ?? null)
-            && array_filter($payment['invoices'], static fn ($a) => !is_array($a)) === [] ? $payment
+            && array_filter($payment['invoices'], static fn ($a) => !is_array($a) || !is_scalar($a['invoice_id'] ?? null) || trim((string) $a['invoice_id']) === '') === [] ? $payment
             : throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the payment or the invoices it applies to.');
     }
 

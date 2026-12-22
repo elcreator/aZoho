@@ -267,3 +267,16 @@ it('marks the attempt failed when Zoho refuses the payment', function () {
 
     expect(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe(['failed'])->and($this->fake->records('customerpayments'))->toBe([]);
 });
+
+it('works as before while aFina\'s migrations have not made the ledger\'s tables', function () {
+    Illuminate\Support\Facades\Schema::drop(ExternalMoneyLedger::EVENTS);
+    Illuminate\Support\Facades\Schema::drop(ExternalMoneyLedger::TABLE);
+    Illuminate\Support\Facades\Schema::drop(ExternalOrigins::TABLE);
+    ($this->pay)(azohoCapture());
+    $invoice = ($this->export)('814');
+    ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+
+    expect($this->fake->records('customerpayments'))->toHaveCount(2)->and(($this->captures)('814'))->toBe([12300])
+        ->and(($this->row)())->toMatchObject(['status' => 'captured', 'money_id' => null]);
+});

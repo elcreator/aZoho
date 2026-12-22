@@ -125,8 +125,8 @@ final class ExternalMoney
     /** Before aZoho sends a captured payment (by its Finance id) to Zoho. */
     public static function exporting(Connection $connection, string $localRef, OrderSnapshot $order, Money $money): void
     {
-        if (self::available()) {
-            (new ExternalOrigins())->exporting($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT,
+        if (($origins = self::origins()) !== null) {
+            $origins->exporting($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT,
                 self::order($order), $money);
         }
     }
@@ -134,17 +134,23 @@ final class ExternalMoney
     /** Zoho made the payment with this id. */
     public static function exported(Connection $connection, string $localRef, string $zohoId): void
     {
-        if (self::available()) {
-            (new ExternalOrigins())->exported($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT, $zohoId);
+        if (($origins = self::origins()) !== null) {
+            $origins->exported($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT, $zohoId);
         }
     }
 
     /** Zoho made nothing for the attempt. */
     public static function failed(Connection $connection, string $localRef): void
     {
-        if (self::available()) {
-            (new ExternalOrigins())->failed($connection->environment(), $connection->id(), 'payment', $localRef);
+        if (($origins = self::origins()) !== null) {
+            $origins->failed($connection->environment(), $connection->id(), 'payment', $localRef);
         }
+    }
+
+    /** aFina's origins once its migrations made their table; it records nothing before. */
+    private static function origins(): ?ExternalOrigins
+    {
+        return self::available() && Schema::hasTable(ExternalOrigins::TABLE) ? new ExternalOrigins() : null;
     }
 
     /** False when the Finance payment was adopted from this connection: sending it there again would count it twice. */

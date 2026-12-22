@@ -85,6 +85,24 @@ it('reserves the credit note before Zoho is asked, so a refusal of the ledger se
         ->and(array_map(fn ($c) => $c->source, ($this->corrections)()))->toBe(['manager']);
 });
 
+it('sends no credit note the ledger cannot hold because its lines do not tell their tax', function () {
+    $invoice = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$this->invoiceId];
+
+    foreach ($invoice['line_items'] as &$line) {
+        // A tax Zoho does not tell the rate of here and aZoho has no mapping for.
+        [$line['tax_id'], $line['tax_percentage']] = ['9000000999999', null];
+    }
+
+    unset($line);
+    $outcome = ($this->refund)(azohoRefund());
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('AZOHO_POLICY_CREDITS_UNCLEAR')
+        ->and(($this->creditNotesSent)())->toBe(0)
+        ->and(DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'pending'])->count())->toBe(0)
+        ->and(($this->corrections)())->toBe([]);
+});
+
 it('frees the amount aZoho kept for the credit note when the ledger fails, and sends nothing', function () {
     Schema::table('afina_document_corrections', fn ($table) => $table->dropColumn('reason_code'));
     $outcome = ($this->refund)(azohoRefund());

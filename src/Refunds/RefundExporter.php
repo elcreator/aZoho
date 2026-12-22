@@ -604,18 +604,26 @@ final class RefundExporter
      * @param array<string, mixed> $invoice
      * @param array<string, mixed> $payload
      * @param array<string, string> $context
-     * @return string|null the reservation; null when there is no ledger, aFina does not hold the invoice, or the lines
-     *         do not tell their amounts (aFina then counts the credit note from its own total once it is recorded)
-     * @throws PolicyException when the ledger refuses it; nothing is sent
+     * @return string|null the reservation; null when there is no ledger or aFina does not hold the invoice
+     * @throws PolicyException when the ledger refuses it, or the lines do not tell what to reserve; nothing is sent
      */
     private function reserveCorrection(Connection $connection, string $refund, string $invoiceId, array $invoice, array $payload, string $amount, string $currency, array $context): ?string
     {
         $ledger = $this->ledger();
         $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
-        $rates = $original === null ? null : LedgerCorrections::estimate($connection, array_values(array_filter((array) ($payload['line_items'] ?? []), is_array(...))), $invoice, $amount, $currency);
+
+        if ($original === null) {
+            return null;
+        }
+
+        $rates = LedgerCorrections::estimate($connection, array_values(array_filter((array) ($payload['line_items'] ?? []), is_array(...))), $invoice, $amount, $currency);
 
         if ($rates === null) {
-            return null;
+            // Unreserved, it could credit past a correction another package or a manager made of the invoice.
+            $this->documents->release($connection, $refund);
+
+            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "The tax base and VAT of the credit note of {$amount} cannot be told from its lines, so aFina's correction ledger cannot hold it.",
+                $context + ['correction' => 'estimate_unknown']);
         }
 
         try {

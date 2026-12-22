@@ -188,6 +188,13 @@ it('does not pass over another correction of the invoice for a credit note voide
 
     expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->creditNotesSent)())->toBe(2);
+
+    // The room of the voided credit note is used once: 3.00 is left now.
+    $voided = DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'void'])->pluck('zoho_id')->all();
+    $ledger = LedgerCorrections::make();
+
+    expect($ledger->withdrawnCover($this->connection, $this->original, $voided, ['23' => [-1870, -430]]))->toBeFalse()
+        ->and($ledger->withdrawnCover($this->connection, $this->original, $voided, ['23' => [-244, -56]]))->toBeTrue();
 });
 
 it('records the accountant\'s credit note by the external route and settles it with aFina\'s refund', function () {

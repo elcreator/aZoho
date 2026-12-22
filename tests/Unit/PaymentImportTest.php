@@ -31,7 +31,9 @@ beforeEach(function () {
     $registry = new ProviderRegistry();
     $registry->registerInternalSource(PaymentImporter::SOURCE);
     $this->finance = new InternalPayments($registry, new OutboxPublisher(new SubscriptionRegistry(), 'eu'));
-    $this->poller = fn (array $package = []): StatusPoller => azohoPoller($this->services, $this->shop, $package, $this->finance);
+    // An aFina without the ledger of external money (`$this->legacy`) has aZoho capture the payments itself.
+    $this->legacy = false;
+    $this->poller = fn (array $package = []): StatusPoller => azohoPoller($this->services, $this->shop, $package, $this->finance, !$this->legacy);
     $this->poll = function (array $package = [], int $seconds = 120): array {
         $this->fake->advance($seconds);
 
@@ -106,6 +108,7 @@ beforeEach(function () {
 });
 
 it('records a payment entered in Zoho once, as money for the order', function () {
+    $this->legacy = true;
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 123.0]);
 
@@ -341,6 +344,7 @@ it('cannot record what does not fit the order, whatever a person says', function
 ]);
 
 it('reports a recorded payment that is changed or removed in Zoho and leaves Finance alone', function () {
+    $this->legacy = true;
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 100.0]);
     ($this->poll)();
@@ -372,6 +376,7 @@ it('reports a recorded payment that is changed or removed in Zoho and leaves Fin
 });
 
 it('reports a recorded payment whose invoice was deleted', function () {
+    $this->legacy = true;
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 100.0]);
     ($this->poll)();

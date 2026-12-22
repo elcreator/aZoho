@@ -18,6 +18,7 @@ use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\PolicyException;
@@ -49,6 +50,9 @@ use Psr\Log\LoggerInterface;
  * - What is not certain is held for a person ({@see Reviews::PAYMENT_DECISION}). A doubt can be answered with "a real payment"; with a
  *   block the payment cannot be recorded at all.
  * - Finance is never changed or reversed from here: a recorded payment that differs in Zoho later is a review.
+ * - With an aFina that keeps money recorded in an accounting service ({@see ExternalMoney}), a payment is reported to that ledger
+ *   instead of being captured here, and its later changes in Zoho go there too. A payment aZoho captured itself before stays as it
+ *   is (its row has no `money_id`) and is never reported, so it is not counted twice.
  */
 final class PaymentImporter
 {
@@ -97,7 +101,20 @@ final class PaymentImporter
         private readonly \Closure $financePayments,
         private readonly array $package,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?ExternalMoney $money = null,
     ) {
+    }
+
+    /** Whether a payment that pays part of what the order owes counts by itself; otherwise aFina asks a person. */
+    public function parts(Connection $connection): bool
+    {
+        return (bool) Settings::get($connection, $this->package, 'payments.import_parts', true);
+    }
+
+    /** aFina's ledger of money recorded in an accounting service, when this aFina has it. */
+    private function ledger(): ?ExternalMoney
+    {
+        return $this->money !== null && $this->money->installed() ? $this->money : null;
     }
 
     public function mode(Connection $connection): string
@@ -238,9 +255,30 @@ final class PaymentImporter
             $listed['payments'][$paymentId]['detail'] = $detail;
         }
 
+        $gone = [];
+
+        // A payment the ledger has that is no longer on the invoice: deleted, or taken off it. Only a full list tells.
+        foreach ($listed['complete'] && $this->ledger() !== null ? $known : [] as $paymentId => $row) {
+            if ($row->origin !== PaymentRows::ZOHO || $row->money_id === null || !in_array($row->status, [PaymentRows::CAPTURED, PaymentRows::EXTERNAL], true)
+                || $row->problem === 'removed' || isset($listed['payments'][$paymentId])) {
+                continue;
+            }
+
+            if (($why = $stop()) !== null) {
+                return $why;
+            }
+
+            $detail = $this->detail($client, (string) $paymentId);
+            $applied = array_filter($detail['invoices'] ?? [], static fn (array $a) => (string) ($a['invoice_id'] ?? '') === $id);
+
+            if ($detail === null || $applied === []) {
+                $gone[(string) $paymentId] = $detail === null ? ExternalMoney::REVERSED : ExternalMoney::DEALLOCATED;
+            }
+        }
+
         $order = $invoice === null ? null : $this->order($connection, $document, $invoice);
 
-        return DB::connection()->transaction(fn (): int => $this->settle($connection, $document, $invoice, $listed, $order, $readAt));
+        return DB::connection()->transaction(fn (): int => $this->settle($connection, $document, $invoice, $listed, $order, $readAt, $gone));
     }
 
     /**
@@ -293,8 +331,10 @@ final class PaymentImporter
             return ($e->context['http_status'] ?? null) === 404 ? null : throw $e;
         }
 
-        return is_array($payment) && (string) ($payment['payment_id'] ?? '') === $paymentId ? $payment
-            : throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the payment.');
+        // Without a valid list of the invoices it applies to, the payment would read as taken off every invoice.
+        return is_array($payment) && (string) ($payment['payment_id'] ?? '') === $paymentId && is_array($payment['invoices'] ?? null)
+            && array_filter($payment['invoices'], static fn ($a) => !is_array($a) || !is_scalar($a['invoice_id'] ?? null) || trim((string) $a['invoice_id']) === '') === [] ? $payment
+            : throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the payment or the invoices it applies to.');
     }
 
     /**
@@ -331,9 +371,10 @@ final class PaymentImporter
      * @param array<string, mixed>|null $invoice null when it was deleted in Zoho
      * @param array{payments: array<array-key, array<string, mixed>>, complete: bool} $listed
      * @param array{order: ?OrderSnapshot, block: ?string}|null $order
+     * @param array<string, string> $gone how payments of the ledger left the invoice, by id
      * @return int payments recorded
      */
-    private function settle(Connection $connection, object $document, ?array $invoice, array $listed, ?array $order, \DateTimeImmutable $readAt): int
+    private function settle(Connection $connection, object $document, ?array $invoice, array $listed, ?array $order, \DateTimeImmutable $readAt, array $gone = []): int
     {
         DB::table(InvoiceDocuments::TABLE)->where('id', $document->id)->lockForUpdate()->value('id');
         $id = (string) $document->zoho_id;
@@ -363,7 +404,7 @@ final class PaymentImporter
             $row = $rows[$payment['id']] ?? null;
 
             if ($row?->status === PaymentRows::CAPTURED) {
-                $this->compare($connection, $document, $row, $payment);
+                $this->reported($connection, $document, $row, $payment, $state) || $this->compare($connection, $document, $row, $payment);
 
                 continue;
             }
@@ -371,14 +412,15 @@ final class PaymentImporter
             $outcome = $this->decide($connection, $document, $row, $payment, $state);
             $recorded += (int) ($outcome === PaymentRows::CAPTURED);
 
-            if (isset([PaymentRows::WAITING => 1, PaymentRows::HELD => 1][$outcome])) {
+            if (isset([PaymentRows::WAITING => 1, PaymentRows::HELD => 1, PaymentRows::EXTERNAL => 1][$outcome])) {
                 $wait[] = $outcome === PaymentRows::WAITING ? self::WAIT_SECONDS : self::HELD_SECONDS;
             }
         }
 
         foreach ($listed['complete'] ? $rows : [] as $paymentId => $row) {
             if ($row->origin === PaymentRows::ZOHO && !isset($listed['payments'][$paymentId])) {
-                $this->missing($connection, $document, $row);
+                // One that still names the invoice is read again soon.
+                $this->missing($connection, $document, $row, $gone[(string) $paymentId] ?? null) || $wait[] = self::WAIT_SECONDS;
             }
         }
 
@@ -450,6 +492,7 @@ final class PaymentImporter
             'customer' => (string) ($detail['customer_id'] ?? '') !== '' && (string) $detail['customer_id'] === (string) ($invoice['customer_id'] ?? ''),
             'number' => is_scalar($number) ? mb_substr((string) $number, 0, 64) : null,
             'applications' => $payment['applications'] === [] ? null : substr(implode(',', array_unique($payment['applications'])), 0, 191),
+            'reference' => is_scalar($detail['reference_number'] ?? null) ? trim((string) $detail['reference_number']) : null,
         ];
     }
 
@@ -482,7 +525,7 @@ final class PaymentImporter
             'own' => $own,
             'sum' => $made !== null && $own + $foreign <= $made,
             'invoice_total' => Minor::of($invoice['total'] ?? null, $currency),
-            'shop' => null, 'kept' => null, 'imported' => null,
+            'shop' => null, 'kept' => null, 'imported' => null, 'counted' => [],
         ];
 
         if ($order === null || count($records = ($this->financePayments)($order)) >= self::RECORDS) {
@@ -490,6 +533,7 @@ final class PaymentImporter
         }
 
         $shop = $kept = $imported = 0;
+        $counted = [];
 
         foreach ($records as $record) {
             if ($record->capturedMinor <= 0) {
@@ -504,13 +548,14 @@ final class PaymentImporter
 
             if ($record->provider === self::SOURCE) {
                 $imported += $net;
+                $counted[] = $record->id;
             } else {
                 $shop += $record->capturedMinor;
                 $kept += $net;
             }
         }
 
-        return ['shop' => $shop, 'kept' => $kept, 'imported' => $imported] + $state;
+        return ['shop' => $shop, 'kept' => $kept, 'imported' => $imported, 'counted' => $counted] + $state;
     }
 
     /**
@@ -546,6 +591,24 @@ final class PaymentImporter
 
         $row ??= $save(['status' => PaymentRows::WAITING]);
 
+        // aFina's review decides on a payment the ledger has; aZoho only tells it what Zoho shows now.
+        if ($row->money_id !== null && $this->ledger() !== null) {
+            $captured = $this->block($connection, $payment, $state) === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
+
+            if (is_array($captured)) {
+                return $this->captured($connection, $document, $save, $captured, $payment, $state);
+            }
+
+            // What Zoho shows no longer passes the checks: the review the ledger holds is closed, so that nobody approves it. It opens again when the payment passes them.
+            if ($row->status === PaymentRows::EXTERNAL && $state['order'] !== null && in_array($flaw = $this->flaw($connection, $payment, $state), ['customer', 'currency', 'date'], true)) {
+                $this->ledger()->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:' . $flaw);
+
+                return $save(['status' => PaymentRows::GONE])->status;
+            }
+
+            return $row->status;
+        }
+
         // While it is not known what became of a payment aZoho sends, this one may be it. After a day a person is asked.
         if ($state['unsettled'] && $row->status === PaymentRows::WAITING
             && (string) $row->created_at > $this->clients->clock()->now()->modify('-' . self::HELD_SECONDS . ' seconds')->format('Y-m-d H:i:s')) {
@@ -560,14 +623,10 @@ final class PaymentImporter
 
         // An answer holds for the payment and the doubts the person saw.
         if ($block === null && array_diff($doubts, ($accepted[0] ?? null) === $as ? $accepted : []) === []) {
-            $captured = $this->capture($connection, $payment, (string) $values['method_code'], $state);
+            $captured = $this->capture($connection, $document, $payment, (string) $values['method_code'], $state);
 
             if (is_array($captured)) {
-                $save($captured + ['status' => PaymentRows::CAPTURED, 'doubts' => null]);
-                $this->reviews->settled($connection, self::subject((string) $document->zoho_id, $payment['id']), 'The payment is recorded.');
-                $state['imported'] += $payment['amount'];
-
-                return PaymentRows::CAPTURED;
+                return $this->captured($connection, $document, $save, $captured, $payment, $state);
             }
 
             [$block, $note] = ['finance', $captured];
@@ -585,6 +644,34 @@ final class PaymentImporter
     }
 
     /**
+     * Keeps what Finance or the ledger made of the payment.
+     *
+     * @param \Closure(array<string, mixed>): object $save
+     * @param array<string, mixed> $captured
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     */
+    private function captured(Connection $connection, object $document, \Closure $save, array $captured, array $payment, array &$state): string
+    {
+        $status = $captured['status'];
+        $save(array_diff_key($captured, ['matched' => true]) + ['doubts' => null]);
+        $this->reviews->settled($connection, self::subject((string) $document->zoho_id, $payment['id']), match ($status) {
+            PaymentRows::CAPTURED => 'The payment is recorded.',
+            PaymentRows::EXTERNAL => 'aFina asks a person what the payment counts for.',
+            default => 'aFina does not count the payment.',
+        });
+        // A payment the shop recorded, or one Finance has counted already (adopted by a person), is in the sums.
+        $id = $captured['finance_payment_id'] ?? null;
+
+        if ($status === PaymentRows::CAPTURED && !($captured['matched'] ?? false) && !in_array($id, $state['counted'], true)) {
+            $state['imported'] += $payment['amount'];
+            $state['counted'][] = $id;
+        }
+
+        return $status;
+    }
+
+    /**
      * Why the payment cannot be recorded, whatever a person says.
      *
      * @param array<string, mixed> $payment
@@ -595,11 +682,23 @@ final class PaymentImporter
         return match (true) {
             !$state['complete'] => 'list',
             $state['block'] !== null => $state['block'],
+            default => $this->flaw($connection, $payment, $state) ?? ($state['shop'] === null || $state['invoice_total'] === null ? 'shop_payments' : null),
+        };
+    }
+
+    /**
+     * What is wrong with the payment itself, whatever the rest of the invoice is.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     */
+    private function flaw(Connection $connection, array $payment, array $state): ?string
+    {
+        return match (true) {
             !$payment['customer'] => 'customer',
             $payment['currency'] === '' || $payment['currency'] !== $state['currency'] || $payment['currency'] !== strtoupper($state['order']->currency) => 'currency',
             $payment['amount'] === null => 'amount',
             $payment['paid_on'] === null || $payment['paid_on'] > $this->clients->clock()->now()->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d') => 'date',
-            $state['shop'] === null || $state['invoice_total'] === null => 'shop_payments',
             default => null,
         };
     }
@@ -660,9 +759,9 @@ final class PaymentImporter
     /**
      * @param array<string, mixed> $payment
      * @param array<string, mixed> $state
-     * @return array{finance_payment_id: string, ledger_kind: string}|string what Finance made, or why it refused
+     * @return array<string, mixed>|string the values of the row, or why Finance refused
      */
-    private function capture(Connection $connection, array $payment, string $method, array $state): array|string
+    private function capture(Connection $connection, object $document, array $payment, string $method, array $state): array|string
     {
         $order = $state['order'];
         $total = min($order->total->amount_minor, $state['invoice_total']);
@@ -672,16 +771,65 @@ final class PaymentImporter
         $occurred = Timestamp::format(min($noon, Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'))));
 
         try {
+            if (($ledger = $this->ledger()) !== null) {
+                // A savepoint, as below.
+                $result = DB::connection()->transaction(fn () => $ledger->observe($connection, $order, $document, $payment['id'], new Money($payment['amount'], $payment['currency']),
+                    $occurred, $method, $kind, $payment['reference'] ?? null, $this->parts($connection)));
+
+                return self::outcome($result) + ['ledger_kind' => $kind];
+            }
+
             $capture = new InternalCapture(self::SOURCE, self::reference($connection, $payment['id'], $payment['invoice_id']), new Money($payment['amount'], $payment['currency']),
                 $connection->environment(), $kind, $order->source, $order->localId, $method, 'order', $occurred);
             $finance = ($this->finance)() ?? throw new FinanceException('Finance does not take payments of Zoho.');
             // A savepoint: what Finance refuses leaves the other payments alone.
             $result = DB::connection()->transaction(static fn () => $finance->capture($capture));
-        } catch (FinanceException $e) {
+        } catch (FinanceException|ReferenceException $e) {
             return mb_substr($e->getMessage(), 0, 200);
         }
 
-        return ['finance_payment_id' => $result->paymentId, 'ledger_kind' => $kind];
+        return ['status' => PaymentRows::CAPTURED, 'finance_payment_id' => $result->paymentId, 'ledger_kind' => $kind];
+    }
+
+    /**
+     * The row's status for what the ledger made of a payment.
+     *
+     * @param array{status: string, state: string, movement: string, payment: ?string, code: ?string} $result
+     * @return array<string, mixed>
+     */
+    private static function outcome(array $result): array
+    {
+        $values = ['money_id' => $result['movement'] === '' ? null : $result['movement']];
+
+        return match (true) {
+            $result['state'] === ExternalMoney::ADOPTED && $result['payment'] !== null => $values + ['status' => PaymentRows::CAPTURED, 'finance_payment_id' => $result['payment'],
+                'matched' => $result['status'] === ExternalMoney::MATCHED, 'problem' => null],
+            in_array($result['state'], [ExternalMoney::DECLINED, ExternalMoney::OWN_EXPORT], true) => $values + ['status' => PaymentRows::DISMISSED],
+            default => $values + ['status' => PaymentRows::EXTERNAL],
+        };
+    }
+
+    /**
+     * Tells the ledger what Zoho shows now of a payment it has adopted: another amount is its change, the same one nothing.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     * @return bool false for a payment aZoho recorded itself, or one the ledger cannot be told of now
+     */
+    private function reported(Connection $connection, object $document, object $row, array $payment, array $state): bool
+    {
+        if ($row->money_id === null || $this->ledger() === null || $payment['amount'] === null || $payment['currency'] !== (string) $row->currency || $payment['paid_on'] === null
+            || $state['order'] === null) {
+            return false;
+        }
+
+        $result = $this->capture($connection, $document, $payment, (string) $row->method_code, $state);
+
+        if (is_array($result) && $row->problem !== null) {
+            $this->rows->update($row, ['problem' => null]);
+        }
+
+        return is_array($result);
     }
 
     /** A letter before each id: aFina takes bare digits of this length for a card number when their check digit fits. */
@@ -702,14 +850,29 @@ final class PaymentImporter
             'now' => Minor::text($payment['amount'], $payment['currency'] === '' ? null : $payment['currency']), 'paid_on_now' => $payment['paid_on']]);
     }
 
-    private function missing(Connection $connection, object $document, object $row): void
+    /** @return bool false when the ledger has the payment and it is not known yet how it left the invoice */
+    private function missing(Connection $connection, object $document, object $row, ?string $how = null): bool
     {
+        if ($row->money_id !== null && ($ledger = $this->ledger()) !== null && in_array($row->status, [PaymentRows::CAPTURED, PaymentRows::EXTERNAL], true)) {
+            // aFina's review shows what it changes; without knowing how it left, it is asked again in the next run.
+            if ($how === null) {
+                return $row->problem === 'removed';
+            }
+
+            $ledger->withdraw($connection, (string) $row->payment_id, (string) $document->zoho_id, $how);
+            $this->rows->update($row, $row->status === PaymentRows::EXTERNAL ? ['status' => PaymentRows::GONE] : ['problem' => 'removed']);
+
+            return true;
+        }
+
         if ($row->status === PaymentRows::CAPTURED) {
             $this->problem($connection, $document, $row, 'removed');
         } elseif (in_array($row->status, [PaymentRows::WAITING, PaymentRows::HELD], true)) {
             $this->rows->update($row, ['status' => PaymentRows::GONE]);
             $this->reviews->settled($connection, self::subject((string) $document->zoho_id, (string) $row->payment_id), 'The payment is no longer on the invoice.');
         }
+
+        return true;
     }
 
     /** @param array<string, scalar|null> $details */

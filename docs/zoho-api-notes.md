@@ -158,6 +158,8 @@ Where an answer does not fit this, nothing is recorded: a person is asked, or th
 | The `description` keeps the mark aZoho put at its end | to verify | Knows its payments by their ids; the mark only holds back one it does not know |
 | Entering, changing or deleting a payment, or applying it to other invoices, moves `last_modified_time` of the invoice | to verify | What it misses is read at the next change of the invoice |
 | `GET /invoices/{id}/payments` answers 404 for a deleted invoice only | to verify | Takes it so only when `GET /invoices/{id}` answers 404, too |
+| `invoice_payment_id` stays the same when the payment is edited | not documented | With aFina's ledger, the invoice id is the allocation of a payment, not this id |
+| A payment that is no longer listed for an invoice answers 404 when it was deleted, and lists other invoices only when it was taken off this one | to verify | Reports it to aFina's ledger as reversed or deallocated; a payment that still names the invoice is left alone until the list shows it again |
 
 ## Refunds (`src/Refunds`)
 

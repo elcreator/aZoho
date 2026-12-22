@@ -24,6 +24,7 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Orders\OrderSource;
+use Elcreator\aZoho\Payments\ExternalMoney;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Refunds\RefundExporter;
@@ -144,7 +145,14 @@ final class InvoiceDelivery
                 : $this->unlessForeign($order, static fn (): array => ['skipped' => 'trigger', 'order' => $order->localId]),
             $fires,
             // Money entered or collected in Zoho is there already; only its order needs an invoice. A policy of the site may hide the provider.
-            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER || PaymentRows::imported($event->source_entity_id) ? null : $event);
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER || PaymentRows::imported($event->source_entity_id)
+                || !ExternalMoney::mayExport($connectionId, $event->source_entity_id) ? null : $event);
+    }
+
+    /** Whether the payment of the event was entered in Zoho and recorded from there, also when a person chose its order in aFina. */
+    private static function imported(string $connectionId, IntegrationEvent $event): bool
+    {
+        return PaymentRows::imported($event->source_entity_id) || ExternalMoney::adoptedFrom($connectionId, $event->source_entity_id);
     }
 
     /**
@@ -159,7 +167,7 @@ final class InvoiceDelivery
             ($event->payload['backfill'] ?? false) === true => 'backfill',
             $this->refunds->mode($this->connections->get($connectionId)) === RefundExporter::OFF => 'refund_export_off',
             // Zoho does not know of a refund the shop made of a payment entered there.
-            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !PaymentRows::imported($event->source_entity_id) => 'collected_by_zoho',
+            ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !self::imported($connectionId, $event) => 'collected_by_zoho',
             $orders === [] => 'no_order',
             default => null,
         };

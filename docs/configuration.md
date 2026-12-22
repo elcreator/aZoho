@@ -151,6 +151,7 @@ Details: [Invoices](invoices.md).
 | `payments.defer_max_days` | int, `60` | yes | Days a payment waits for the invoice of its order. aFina's `delivery.park.max_days` ends it sooner when it is less. |
 | `payments.finalize_draft_on_payment` | bool, `true` | yes | Marks the draft of a paid order as sent, because Zoho takes no payment for a draft. |
 | `payments.import` | string, `auto` | yes | Payments entered in Zoho on exported invoices: `auto` records them in aFina, so the order is paid in the shop, `review` asks about each one, `off` leaves them in Zoho. Any other value works as `review`. Needs the [status check](#status-check). |
+| `payments.import_parts` | bool, `true` | yes | With an aFina that has the ledger of money recorded in an accounting service: a payment entered in Zoho that pays part of what the order owes counts by itself, so parts are added up. `false` leaves each part to a person in aFina's Reviews. |
 | `payments.import_methods.banktransfer` | string, `bank_transfer` | yes | The shop's payment method code for a Zoho payment mode. Add a key for each mode to be recorded by itself, in lower case without spaces, such as `cash`; a payment of any other mode waits for a person. |
 | `payments.import_methods.bankremittance` | string, `bank_transfer` | yes | The same for the mode `bankremittance`. |
 | `fx.payment_rate_source` | string, `invoice` | yes | `invoice` sends the exchange rate of the invoice with a foreign payment, `zoho` lets Zoho choose. |

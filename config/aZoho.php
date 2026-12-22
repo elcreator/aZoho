@@ -155,6 +155,8 @@ return [
         'finalize_draft_on_payment' => true,
         // auto | review | off: payments entered in Zoho on exported invoices are recorded in aFina, so the order is paid in the shop.
         'import' => 'auto',
+        // With aFina's ledger of external money: a payment that pays part of what the order owes counts by itself; false asks a person in aFina.
+        'import_parts' => true,
         // Payment mode of Zoho => payment method code of the shop. A payment of any other mode waits for a person.
         'import_methods' => [
             'banktransfer' => 'bank_transfer',

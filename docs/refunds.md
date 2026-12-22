@@ -94,7 +94,8 @@ so do more than 600 credit notes for the customer or an invoice whose Zoho custo
    than Zoho shows as paid on the invoice.
 4. Decide about partial refunds (below).
 5. If your site has its own minimisation policy in aFina for the consumer `azoho/<connection>/payments.v1`, allow
-   `/refunded_at` and `/lines` there. Without them the credit note has the day of the event, and the lines a refund names are not seen.
+   `/refunded_at`, `/lines` and `/refund_id` there. Without them the credit note has the day of the event, the lines a refund names are not
+   seen, and aFina's [correction ledger](#afinas-correction-ledger) does not learn which refund paid the credit note back.
 
 ## What is recorded
 
@@ -168,6 +169,40 @@ since, nothing is guessed.
   another that waits for its invoice; only aFina's `delivery.park.max_days` does. If all its orders were
   waiting for their invoices first, that deadline stays, because aFina never moves one later.
 
+## aFina's correction ledger
+
+With an aFina that has the correction ledger (`Documents\Corrections`) and its migrations run, aZoho tells it what each credit note
+changes, apart from the money that settles it. With an older aFina, or before its migrations ran, aZoho works as before and records
+nothing there. Each correction has the source `zoho` and the key `refund/<connection>/<refund>`, so a refund delivered again finds it.
+
+| When | In the ledger |
+| --- | --- |
+| right before aZoho asks Zoho for a credit note | reserved (`pending`) with its tax base and VAT per rate, estimated from the lines it sends; the amount is held until it is issued or taken back |
+| the ledger refuses the reservation, for example because a correction of another package or a manager took the invoice already | nothing is sent; the refund waits under `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`, or `AZOHO_POLICY_CREDITS_UNCLEAR` when what is left of the invoice is not known |
+| the lines of the credit note do not tell its tax base and VAT per rate, such as a percentage discount or a tax whose rate neither Zoho's invoice nor the tax mappings tell | nothing is sent, as the ledger cannot hold it; the refund waits under `AZOHO_POLICY_CREDITS_UNCLEAR` |
+| Zoho made it | issued with the credit note's document; its own total counts, and a reservation it does not match is taken back (`issued_total_differs`) |
+| Zoho refused it | taken back (`issuer_refused`; `not_sent` when Zoho did not take the request, such as a rate limit); the next attempt reserves under the next key (`…/2`) |
+| the answer of Zoho was lost | stays reserved until aZoho finds the credit note in Zoho or Zoho says it does not have it |
+| the money went back | settled by the aFina refund of the event (`refund_id`), for what was given back |
+| `refund.export` became `accountant` while a credit note aZoho reserved was not finished | blocked (`accountant_issues`): it stays due until the accountant's credit note is found |
+| the accountant's credit note fits the refund, or a person approved it | issued by the external route: the actor is `accountant`, or `manager:<id>` of who approved it; the evidence names the credit note in Zoho; settled by the aFina refund of the task, for what the credit note gave back as money and at most the refund |
+
+A refusal of the ledger after the credit note was made never stops the refund: the receipt of the delivery shows `correction_error` or
+`correction_settlement_error`, and aFina shows the credit note among the corrections a person has to look at.
+
+Not covered yet:
+
+- **A credit note voided in Zoho after it was recorded still counts in the ledger**, which has no way to take an issued correction back. aZoho
+  then makes the next credit note of that invoice without reserving it, only when the room of the voided credit notes alone covers it in
+  total and per rate, and no other credit note of aZoho for the invoice is on its way to Zoho or missing in aFina's documents; the ledger
+  shows the invoice for a person to look at (`correction_error` `exceeds_correctable`). What the ledger has left beyond that room stays for
+  others to reserve, so a credit note that needs it, or one that comes while another is being made, waits under
+  `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` for a person to look at.
+- **The part of a credit note applied to its own invoice** (the unpaid rest of a cancelled order) has no kind of settlement in the ledger, so
+  it stays to settle there.
+- Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina
+  counts them from their own totals as documents without a correction.
+
 ## When a refund waits for you
 
 It is parked in aFina's Deliveries with the reason:
@@ -189,7 +224,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_POLICY_SPLIT_REFUND` | the refund covers several orders and does not say how much of it is for each |
 | `AZOHO_POLICY_REFUND_UNPAID` | Zoho shows less paid on the invoice than the shop returned, for example because `payments.export` is off; or the order is cancelled and the shop has money for it that Zoho does not show, or does not tell that all of it was returned |
 | `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` | the credit notes would be larger than the invoice, for example because you made one by hand |
-| `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone; or the rest of a cancelled order's invoice is not certain: a part was written off, or another credit note is not settled yet |
+| `AZOHO_POLICY_CREDITS_UNCLEAR` | the credits on the invoice in Zoho do not match the credit notes aZoho applied, for example because an application was undone; or the rest of a cancelled order's invoice is not certain: a part was written off, or another credit note is not settled yet; or aFina's correction ledger cannot hold the credit note (see above) |
 | `AZOHO_CREDITNOTE_MISMATCH`, `AZOHO_CREDITNOTE_DRAFT`, `AZOHO_CREDITNOTE_CHANGED` | Zoho has the credit note, but with other amounts, as a draft, or already used, voided or deleted |
 | `AZOHO_CREDITNOTE_SETTLEMENT_REFUSED` | Zoho has the credit note and refused to apply or refund it |
 | `AZOHO_CREDITNOTE_SIMILAR` | `auto`: a credit note made by hand for the same customer or invoice has the amount or the reference of this refund and may be its own, or aZoho could not read all of the customer's credit notes |

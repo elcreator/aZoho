@@ -416,6 +416,14 @@ it('credits only the unpaid rest of an invoice refunded before the cancellation,
         ->and(DB::table('azoho_documents')->where('doc_type', 'credit_note')->pluck('status')->all())->toBe(['closed', 'closed'])
         ->and(($this->voids)())->toBe(0);
 
+    // aFina's correction ledger holds both, the rest as the cancellation's, whatever was interrupted on the way.
+    $invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    $original = (new Elcreator\aFina\Documents\DocumentQueries())->findByExternal('zoho', $this->connection->id(), $this->connection->environment(), $invoiceId)->id;
+    $position = (new Elcreator\aFina\Documents\Corrections\CorrectionQueries())->position($original);
+
+    expect(array_map(fn ($c) => [$c->status, $c->reasonCode, $c->netMinor], $position->corrections))->toBe([['issued', 'refund', -5000], ['issued', 'cancel', -7300]])
+        ->and($position->remainingMinor)->toBe(0);
+
     // The same order cancelled again gets no other credit note.
     expect(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('credit_note')->and(($this->credits)())->toHaveCount(2);
 })->with([

@@ -5,8 +5,10 @@
 namespace Elcreator\aZoho\Refunds;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Operations\OperationClass;
@@ -81,7 +83,14 @@ final class RefundExporter
         private readonly array $package,
         private readonly ?\Closure $onSettled = null,
         private readonly ?AccountantRefunds $accountant = null,
+        private readonly ?LedgerCorrections $ledger = null,
     ) {
+    }
+
+    /** aFina's correction ledger, when this aFina has one and its tables are there. */
+    public function ledger(): ?LedgerCorrections
+    {
+        return $this->ledger?->installed() ? $this->ledger : null;
     }
 
     /** Whether aZoho makes the credit notes itself. */
@@ -329,6 +338,8 @@ final class RefundExporter
                 : "Less than {$amount} of {$label} is left to credit.", $context + ['amount' => $amount]);
         }
 
+        $reserved = $this->reserveCorrection($connection, $refund, $invoiceId, $invoice, $payload, $amount, $currency, $context);
+
         $sent = [
             'reference' => self::reference($refund),
             'customer_id' => (string) ($invoice['customer_id'] ?? ''),
@@ -350,6 +361,7 @@ final class RefundExporter
             throw $e;
         } catch (AZohoException $e) {
             $this->documents->release($connection, $refund);
+            $reserved === null || $this->ledger?->abandon($reserved, self::refused($e) ? LedgerCorrections::ISSUER_REFUSED : LedgerCorrections::NOT_SENT);
 
             throw $e;
         }
@@ -540,7 +552,7 @@ final class RefundExporter
         $creditNote = $this->read($connection, $reference->externalId);
         $creditNote === null ? $this->documents->refresh($connection, $reference->externalId, null) : $this->documents->store($connection, $order, $reference, $creditNote);
         $this->usable($creditNote, $reference);
-        $this->documents->register($connection, $order, $reference, $event);
+        $reference = $this->recordCorrection($connection, $refund, $reference, $this->documents->register($connection, $order, $reference, $event));
 
         try {
             $planned = isset($reference->metadata['return']);
@@ -580,8 +592,125 @@ final class RefundExporter
         }
 
         $this->documents->store($connection, $order, $reference, $creditNote);
+        $reference = $this->settleCorrection($connection, $event, $refund, $reference, $return);
 
         return $this->note($refund, $connection, ['settled' => true]);
+    }
+
+    /**
+     * Reserves the credit note in aFina's correction ledger before Zoho is asked for it, so no other worker or package
+     * credits the invoice past what is left meanwhile.
+     *
+     * @param array<string, mixed> $invoice
+     * @param array<string, mixed> $payload
+     * @param array<string, string> $context
+     * @return string|null the reservation; null when there is no ledger or aFina does not hold the invoice
+     * @throws PolicyException when the ledger refuses it, or the lines do not tell what to reserve; nothing is sent
+     */
+    private function reserveCorrection(Connection $connection, string $refund, string $invoiceId, array $invoice, array $payload, string $amount, string $currency, array $context): ?string
+    {
+        $ledger = $this->ledger();
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
+
+        if ($original === null) {
+            return null;
+        }
+
+        $rates = LedgerCorrections::estimate($connection, array_values(array_filter((array) ($payload['line_items'] ?? []), is_array(...))), $invoice, $amount, $currency);
+
+        if ($rates === null) {
+            // Unreserved, it could credit past a correction another package or a manager made of the invoice.
+            $this->documents->release($connection, $refund);
+
+            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "The tax base and VAT of the credit note of {$amount} cannot be told from its lines, so aFina's correction ledger cannot hold it.",
+                $context + ['correction' => 'estimate_unknown']);
+        }
+
+        try {
+            return $ledger->reserve($original, LedgerCorrections::key($connection->id(), $refund), $currency, $rates, self::reason($refund))['id'];
+        } catch (CorrectionException $e) {
+            $withdrawn = $e->reason === 'exceeds_correctable' ? $this->documents->withdrawn($connection, $invoiceId) : [];
+
+            // Another credit note of aZoho on its way may take the same room unreserved as well.
+            if ($withdrawn !== [] && !$this->documents->together($connection, $invoiceId, $refund)['pending']
+                && $ledger->withdrawnCover($connection, $original, $withdrawn, array_values(array_diff($this->documents->confirmed($connection, $invoiceId), $withdrawn)), $rates)) {
+                // The ledger keeps counting a credit note voided in Zoho after it was recorded; aZoho's own sum above does not.
+                // Unreserved, the credit note then shows in aFina's corrections as one a person has to look at.
+                return null;
+            }
+
+            $this->documents->release($connection, $refund);
+
+            throw new PolicyException($e->reason === 'exceeds_correctable' ? PolicyException::CREDIT_EXCEEDS_INVOICE : PolicyException::CREDITS_UNCLEAR,
+                "aFina's correction ledger refuses the credit note: {$e->getMessage()}", $context + ['correction' => $e->reason]);
+        } catch (\Throwable $e) {
+            // Nothing is sent, so the amount kept for it is free again.
+            $this->documents->release($connection, $refund);
+
+            throw $e;
+        }
+    }
+
+    /** Records the credit note Zoho made in aFina's correction ledger, once; a refusal is kept with it and never stops the refund. */
+    private function recordCorrection(Connection $connection, string $refund, ExternalReference $reference, ?string $documentId): ExternalReference
+    {
+        $metadata = $reference->metadata ?? [];
+        $ledger = isset($metadata['correction_id']) || $documentId === null ? null : $this->ledger();
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $metadata['invoice_id']);
+
+        if ($original === null) {
+            return $reference;
+        }
+
+        try {
+            $recorded = $ledger->record($original, LedgerCorrections::key($connection->id(), $refund), (string) $metadata['currency'], $documentId,
+                is_string($metadata['date'] ?? null) ? $metadata['date'] : null, self::reason($refund));
+        } catch (CorrectionException $e) {
+            return $this->note($refund, $connection, ['correction_error' => $e->reason]);
+        }
+
+        return $this->note($refund, $connection, ['correction_id' => $recorded['id'], 'correction_error' => null]);
+    }
+
+    /**
+     * Names the aFina refund whose money the credit note gave back as what settled it in aFina's correction ledger. A
+     * refusal, such as a refund aFina does not hold, is kept with the credit note and never stops the refund.
+     */
+    private function settleCorrection(Connection $connection, IntegrationEvent $event, string $refund, ExternalReference $reference, string $return): ExternalReference
+    {
+        $metadata = $reference->metadata ?? [];
+        $refundId = trim((string) ($event->payload['refund_id'] ?? ''));
+        $currency = (string) ($metadata['currency'] ?? '');
+        $exponent = CurrencyTable::exponent($currency);
+        $ledger = !isset($metadata['correction_id']) || isset($metadata['correction_settlement']) || $refundId === '' || $exponent === null || Decimal::cmp($return, '0') <= 0
+            ? null : $this->ledger();
+
+        if ($ledger === null) {
+            return $reference;
+        }
+
+        try {
+            $settled = $ledger->settle((string) $metadata['correction_id'], $refundId, Money::fromDecimalString(Decimal::round($return, $exponent), $currency)->amount_minor, $currency,
+                is_string($metadata['date'] ?? null) ? $metadata['date'] : null);
+        } catch (CorrectionException|\InvalidArgumentException $e) {
+            return $this->note($refund, $connection, ['correction_settlement_error' => $e instanceof CorrectionException ? $e->reason : 'invalid']);
+        }
+
+        return $settled === null ? $reference : $this->note($refund, $connection, ['correction_settlement' => $settled, 'correction_settlement_error' => null]);
+    }
+
+    /** Whether Zoho answered the request with a refusal, rather than not taking it (a rate limit, an outage, no answer). */
+    private static function refused(AZohoException $e): bool
+    {
+        $status = $e->context['http_status'] ?? null;
+
+        return !$e instanceof TransientException || (is_int($status) && $status >= 400 && $status < 500 && $status !== 429);
+    }
+
+    /** Why the credit note corrects the invoice, as the ledger's reason code. */
+    private static function reason(string $refund): string
+    {
+        return str_starts_with($refund, 'cancel-') ? 'cancel' : 'refund';
     }
 
     /** @return string what of the credit note went to the invoice; 0 when that has nothing left to pay */
@@ -999,6 +1128,10 @@ final class RefundExporter
             'refunded' => $metadata['refunded'] ?? null,
             'invoice_id' => (string) ($metadata['invoice_id'] ?? ''),
             'adopted' => (bool) ($metadata['adopted'] ?? false),
-        ];
+        ] + array_filter([
+            'correction_id' => $metadata['correction_id'] ?? null,
+            'correction_error' => $metadata['correction_error'] ?? null,
+            'correction_settlement_error' => $metadata['correction_settlement_error'] ?? null,
+        ]);
     }
 }

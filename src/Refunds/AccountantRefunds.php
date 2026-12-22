@@ -9,6 +9,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\DocumentChange;
 use Elcreator\aFina\Documents\DocumentConflictException;
 use Elcreator\aFina\Documents\DocumentDates;
@@ -78,6 +79,7 @@ final class AccountantRefunds
         private readonly ?\Closure $onMatched = null,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?ConnectionRepository $connections = null,
+        private readonly ?LedgerCorrections $ledger = null,
     ) {
     }
 
@@ -140,6 +142,7 @@ final class AccountantRefunds
             'payment_mode' => self::optional(fn () => $this->payments->mode($method, $connection)),
             'account_id' => self::optional(fn () => $this->payments->account($method, $connection)),
             'provider_ref' => self::text($event->payload['provider_ref'] ?? null),
+            'afina_refund_id' => is_string($event->payload['refund_id'] ?? null) && trim($event->payload['refund_id']) !== '' ? mb_substr(trim($event->payload['refund_id']), 0, 191) : null,
             'origin' => $this->origin,
             'status' => self::WAITING,
             'created_at' => $now,
@@ -147,7 +150,7 @@ final class AccountantRefunds
         ];
 
         // One transaction: a retry finds either no task or one whose question and credit notes to compare are stored with it.
-        return DB::transaction(function () use ($connection, $refund, $values, $now): array {
+        $receipt = DB::transaction(function () use ($connection, $refund, $values, $now): array {
             DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'refund_key' => $refund] + $values);
             $task = $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.');
             $this->ask($connection, $task);
@@ -157,6 +160,10 @@ final class AccountantRefunds
 
             return self::receipt($task);
         });
+
+        $this->blockReserved($connection, $refund, $invoice->externalId);
+
+        return $receipt;
     }
 
     /**
@@ -245,7 +252,7 @@ final class AccountantRefunds
         }
 
         $this->reviews->settled($connection, self::subject($task), 'The credit note made in Zoho fits the refund.');
-        $this->register($connection, $task, $note);
+        $this->correct($connection, $task, $note, $this->register($connection, $task, $note));
         $this->onMatched !== null && ($this->onMatched)(self::source($task), (string) $task->local_id);
 
         return $task;
@@ -300,6 +307,12 @@ final class AccountantRefunds
 
             return [$this->find($id), $registered];
         });
+
+        // Outside it, as aFina's correction ledger asks; a refusal there is logged and leaves the approval as it is.
+        if ($connection !== null && ($note = $this->notes($connection)->where('creditnote_id', $task->creditnote_id)->first()) !== null) {
+            $this->correct($connection, $task, $note,
+                (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $note->creditnote_id)?->id);
+        }
 
         $connection === null || $this->onMatched === null || ($this->onMatched)(self::source($task), (string) $task->local_id);
 
@@ -416,11 +429,15 @@ final class AccountantRefunds
         $this->reviews->raise($connection, Reviews::CREDIT_NOTE_TASK, self::subject($task), self::details($task) + ($why === '' ? [] : ['why' => [$why]]));
     }
 
-    /** The credit note in aFina's registry, linked to the invoice it corrects, its order and the refund. */
-    private function register(Connection $connection, object $task, object $note): void
+    /**
+     * The credit note in aFina's registry, linked to the invoice it corrects, its order and the refund.
+     *
+     * @return string|null aFina's id of the credit note; null without a registry
+     */
+    private function register(Connection $connection, object $task, object $note): ?string
     {
         if ($this->registry === null) {
-            return;
+            return null;
         }
 
         $country = strtoupper((string) ($connection->config()['organization']['country_code'] ?? ''));
@@ -429,7 +446,7 @@ final class AccountantRefunds
         $invoice = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $task->invoice_id);
 
         try {
-            $this->registry->record(new DocumentChange(
+            return $this->registry->record(new DocumentChange(
                 provider: ZohoConnections::PROVIDER,
                 environment: $connection->environment(),
                 kind: LegalDocument::CREDIT_NOTE,
@@ -446,9 +463,68 @@ final class AccountantRefunds
                     DocumentLink::payment((string) $task->payment_id, 'refund'),
                 ])),
                 identifiers: (string) ($note->customer_id ?? '') !== '' ? [InvoiceDocuments::CONTACT_IDENTIFIER => (string) $note->customer_id] : [],
-            ));
+            ))->document->id;
         } catch (DocumentConflictException $e) {
             $this->logger?->warning('aZoho: the credit note differs from the one recorded as issued', ['creditnote_id' => (string) $note->creditnote_id, 'fields' => $e->fields]);
+        }
+
+        return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $note->creditnote_id)?->id;
+    }
+
+    /**
+     * Records the credit note the accountant made in Zoho in aFina's correction ledger by the external route, under the
+     * key aZoho would have used for the refund, so a reservation it left issues with it; then names the aFina refund that
+     * paid it back. A refusal of the ledger is logged and changes nothing of the task.
+     */
+    private function correct(Connection $connection, object $task, object $note, ?string $documentId): void
+    {
+        $ledger = $documentId === null || $this->ledger?->installed() !== true ? null : $this->ledger;
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
+
+        if ($original === null) {
+            return;
+        }
+
+        $currency = (string) $task->currency;
+        $actor = $task->status === self::APPROVED && $task->approved_by !== null ? 'manager:' . $task->approved_by : 'accountant';
+        $evidence = mb_substr('Zoho credit note ' . ((string) ($note->number ?? '') ?: (string) $note->creditnote_id) . ' (id ' . $note->creditnote_id . ')', 0, 191);
+        $issuedOn = is_string($note->issued_on ?? null) && $note->issued_on !== '' ? substr($note->issued_on, 0, 10) : null;
+
+        try {
+            $id = $ledger->record($original, LedgerCorrections::key($connection->id(), (string) $task->refund_key), $currency, $documentId, $issuedOn, 'refund', [],
+                $evidence, $actor)['id'];
+            $exponent = CurrencyTable::exponent($currency);
+            $refundId = $task->afina_refund_id ?? null;
+            // What the credit note gave back, which an approved difference may leave below the refund; never more than the refund.
+            $refunded = is_numeric($note->refunded ?? null) ? Decimal::of($note->refunded) : '0';
+            $settled = Decimal::cmp($refunded, Decimal::of($task->returned)) < 0 ? $refunded : Decimal::of($task->returned);
+
+            if (is_string($refundId) && $refundId !== '' && $exponent !== null && Decimal::cmp($settled, '0') > 0) {
+                $ledger->settle($id, $refundId, Money::fromDecimalString(Decimal::round($settled, $exponent), $currency)->amount_minor, $currency,
+                    $task->refunded_on === null ? null : substr((string) $task->refunded_on, 0, 10));
+            }
+        } catch (CorrectionException|\InvalidArgumentException $e) {
+            $this->logger?->warning("aZoho: aFina's correction ledger refused the credit note made in Zoho", ['creditnote_id' => (string) $note->creditnote_id,
+                'reason' => $e instanceof CorrectionException ? $e->reason : 'invalid']);
+        }
+    }
+
+    /**
+     * A credit note aZoho reserved for the refund before refunds went to the accountant, and did not finish: it stays due
+     * in aFina's correction ledger, blocked, until the accountant's credit note is found for the task.
+     */
+    private function blockReserved(Connection $connection, string $refund, string $invoiceId): void
+    {
+        $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
+        $pending = $original === null ? null : $ledger->pending($original, LedgerCorrections::key($connection->id(), $refund));
+
+        if ($pending !== null) {
+            try {
+                $ledger->block($pending, LedgerCorrections::ACCOUNTANT_ISSUES);
+            } catch (CorrectionException $e) {
+                $this->logger?->warning("aZoho: aFina's correction ledger did not block the credit note left to the accountant", ['reason' => $e->reason]);
+            }
         }
     }
 

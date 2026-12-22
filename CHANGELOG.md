@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**Credit notes in aFina's correction ledger.** With an aFina that has it, aZoho reserves each credit note there before it asks Zoho,
+records it once Zoho made it, takes the reservation back when Zoho refuses it, and settles it with the aFina refund that paid it back; a
+credit note the accountant made in Zoho is recorded by the external route. A reservation the ledger refuses sends nothing and parks the
+refund, and so does a credit note whose lines do not tell its tax base and VAT per rate. The payments consumer now also reads `refund_id`: add `/refund_id` to a minimisation policy of your own. Run the migrations. See
+[Refunds](docs/refunds.md#afinas-correction-ledger).
+
 **`refund.export` takes `off`, `accountant` or `auto`.** `false` and `true` keep working as `off` and `auto`. With `accountant` a refund
 becomes a task for your accountant, who makes the credit note in Zoho; the status check finds it, also one made without aZoho's reference,
 and compares invoice, customer, currency, amount, tax by rate, what was applied, refunded and left, day, payment mode, account and status.

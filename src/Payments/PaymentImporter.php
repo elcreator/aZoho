@@ -525,7 +525,7 @@ final class PaymentImporter
             'own' => $own,
             'sum' => $made !== null && $own + $foreign <= $made,
             'invoice_total' => Minor::of($invoice['total'] ?? null, $currency),
-            'shop' => null, 'kept' => null, 'imported' => null,
+            'shop' => null, 'kept' => null, 'imported' => null, 'counted' => [],
         ];
 
         if ($order === null || count($records = ($this->financePayments)($order)) >= self::RECORDS) {
@@ -533,6 +533,7 @@ final class PaymentImporter
         }
 
         $shop = $kept = $imported = 0;
+        $counted = [];
 
         foreach ($records as $record) {
             if ($record->capturedMinor <= 0) {
@@ -547,13 +548,14 @@ final class PaymentImporter
 
             if ($record->provider === self::SOURCE) {
                 $imported += $net;
+                $counted[] = $record->id;
             } else {
                 $shop += $record->capturedMinor;
                 $kept += $net;
             }
         }
 
-        return ['shop' => $shop, 'kept' => $kept, 'imported' => $imported] + $state;
+        return ['shop' => $shop, 'kept' => $kept, 'imported' => $imported, 'counted' => $counted] + $state;
     }
 
     /**
@@ -647,8 +649,13 @@ final class PaymentImporter
             PaymentRows::EXTERNAL => 'aFina asks a person what the payment counts for.',
             default => 'aFina does not count the payment.',
         });
-        // A payment the shop recorded already is in what the shop has.
-        $state['imported'] += $status === PaymentRows::CAPTURED && !($captured['matched'] ?? false) ? $payment['amount'] : 0;
+        // A payment the shop recorded, or one Finance has counted already (adopted by a person), is in the sums.
+        $id = $captured['finance_payment_id'] ?? null;
+
+        if ($status === PaymentRows::CAPTURED && !($captured['matched'] ?? false) && !in_array($id, $state['counted'], true)) {
+            $state['imported'] += $payment['amount'];
+            $state['counted'][] = $id;
+        }
 
         return $status;
     }

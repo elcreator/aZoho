@@ -134,6 +134,20 @@ it('takes over the order a person chose in aFina\'s review on the next read', fu
         ->and(($this->row)())->toMatchObject(['status' => 'captured', 'finance_payment_id' => DB::table('afina_payments')->value('uuid')]);
 });
 
+it('does not count a payment a person adopted in aFina twice when the next one is read', function () {
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    [$movement] = ($this->movements)();
+    ($this->ledger)()->decide((int) $movement->id, (int) $movement->revision, ExternalMoneyLedger::ADOPT, 'manager:1', 'bank statement', ['target' => 'scommerce:order:813', 'confirm' => true]);
+    ($this->enter)([$invoice => 100.0]);
+    ($this->touch)($invoice);
+    ($this->poll)(['payments' => ['import_parts' => true]]);
+
+    expect(($this->captures)())->toBe([2300, 10000])->and(($this->open)())->toBe([]);
+});
+
 it('does not skip a refund of a payment a person counted in aFina before aZoho read it again', function () {
     $invoice = ($this->export)();
     ($this->enter)([$invoice => 23.0]);

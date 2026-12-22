@@ -85,6 +85,15 @@ it('reserves the credit note before Zoho is asked, so a refusal of the ledger se
         ->and(array_map(fn ($c) => $c->source, ($this->corrections)()))->toBe(['manager']);
 });
 
+it('frees the amount aZoho kept for the credit note when the ledger fails, and sends nothing', function () {
+    Schema::table('afina_document_corrections', fn ($table) => $table->dropColumn('reason_code'));
+    $outcome = ($this->refund)(azohoRefund());
+
+    expect($outcome->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->creditNotesSent)())->toBe(0)
+        ->and(DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'pending'])->count())->toBe(0);
+});
+
 it('keeps the reservation while the answer of Zoho is lost, and issues it with the credit note found after', function () {
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
     ($this->refund)(azohoRefund());

@@ -631,6 +631,11 @@ final class RefundExporter
 
             throw new PolicyException($e->reason === 'exceeds_correctable' ? PolicyException::CREDIT_EXCEEDS_INVOICE : PolicyException::CREDITS_UNCLEAR,
                 "aFina's correction ledger refuses the credit note: {$e->getMessage()}", $context + ['correction' => $e->reason]);
+        } catch (\Throwable $e) {
+            // Nothing is sent, so the amount kept for it is free again.
+            $this->documents->release($connection, $refund);
+
+            throw $e;
         }
     }
 

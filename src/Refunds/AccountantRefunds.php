@@ -16,8 +16,10 @@ use Elcreator\aFina\Documents\DocumentDates;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\DocumentTotals;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
@@ -55,6 +57,10 @@ final class AccountantRefunds
     public const DIFFERS = 'differs';
     public const MATCHED = 'matched';
     public const APPROVED = 'approved';
+
+    /** Why a task lost its credit note: voided, or deleted in Zoho. */
+    public const LOST_VOID = 'creditnote_void';
+    public const LOST_GONE = 'creditnote_gone';
 
     /** Still waiting for the accountant, or for a credit note that fits. */
     public const OPEN = [self::WAITING, self::DIFFERS];
@@ -260,10 +266,15 @@ final class AccountantRefunds
 
     /**
      * The credit note no longer fits a task it closed, or is gone: the task waits again, also an approved one. Who approved it and why stay
-     * in the `approved_*` columns and in the resolved review until a new approval.
+     * in the `approved_*` columns and in the resolved review until a new approval. One voided or deleted in Zoho is cancelled in aFina's
+     * documents and withdrawn from its correction ledger, so another credit note found for the task can be recorded there.
      */
     public function lost(Connection $connection, object $task, string $why): void
     {
+        if (in_array($why, [self::LOST_VOID, self::LOST_GONE], true)) {
+            $this->withdraw($connection, $task, $why === self::LOST_VOID ? 'void' : 'deleted');
+        }
+
         DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
         $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
         $this->ask($connection, $this->find((int) $task->id), $why);
@@ -506,6 +517,33 @@ final class AccountantRefunds
         } catch (CorrectionException|\InvalidArgumentException $e) {
             $this->logger?->warning("aZoho: aFina's correction ledger refused the credit note made in Zoho", ['creditnote_id' => (string) $note->creditnote_id,
                 'reason' => $e instanceof CorrectionException ? $e->reason : 'invalid']);
+        }
+    }
+
+    /** Cancels the task's credit note in aFina's documents and withdraws its correction; a refusal of the ledger is logged. */
+    private function withdraw(Connection $connection, object $task, string $reason): void
+    {
+        $document = $task->creditnote_id === null ? null
+            : (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $task->creditnote_id);
+
+        if ($document === null) {
+            return;
+        }
+
+        if ($this->registry !== null && $document->status() !== DocumentStatus::CANCELLED) {
+            $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: $reason, source: ZohoConnections::PROVIDER));
+        }
+
+        $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
+
+        try {
+            foreach ($original === null ? [] : $ledger->standing($original, [$document->id]) as $id) {
+                $ledger->withdraw($id);
+            }
+        } catch (CorrectionException $e) {
+            $this->logger?->warning("aZoho: aFina's correction ledger did not withdraw the credit note voided in Zoho", ['creditnote_id' => (string) $task->creditnote_id,
+                'reason' => $e->reason]);
         }
     }
 

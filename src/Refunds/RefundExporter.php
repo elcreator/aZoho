@@ -242,6 +242,8 @@ final class RefundExporter
             $credited = Decimal::add($credited, Decimal::sub($creditNote['total'], (string) ($metadata['applied'] ?? '0')));
         }
 
+        $this->withdrawVoided($connection, $invoiceId);
+
         // The accountant's credit notes that were found to fit their refunds.
         $credited = Decimal::add($credited, $this->accountant?->refundedCredits($connection, $invoiceId) ?? '0');
 
@@ -593,6 +595,7 @@ final class RefundExporter
 
         $this->documents->store($connection, $order, $reference, $creditNote);
         $reference = $this->settleCorrection($connection, $event, $refund, $reference, $return);
+        $reference = $this->settleApplied($connection, $refund, $reference);
 
         return $this->note($refund, $connection, ['settled' => true]);
     }
@@ -627,18 +630,12 @@ final class RefundExporter
         }
 
         try {
-            return $ledger->reserve($original, LedgerCorrections::key($connection->id(), $refund), $currency, $rates, self::reason($refund))['id'];
+            // A credit note of the invoice voided in Zoho is taken back in the same lock; an aFina that cannot keeps counting it,
+            // so a credit note that needs its room is refused below and waits.
+            $voided = $ledger->standing($original, $this->documents->voided($connection, $invoiceId));
+
+            return $ledger->reserve($original, LedgerCorrections::key($connection->id(), $refund), $currency, $rates, self::reason($refund), $voided)['id'];
         } catch (CorrectionException $e) {
-            $withdrawn = $e->reason === 'exceeds_correctable' ? $this->documents->withdrawn($connection, $invoiceId) : [];
-
-            // Another credit note of aZoho on its way may take the same room unreserved as well.
-            if ($withdrawn !== [] && !$this->documents->together($connection, $invoiceId, $refund)['pending']
-                && $ledger->withdrawnCover($connection, $original, $withdrawn, array_values(array_diff($this->documents->confirmed($connection, $invoiceId), $withdrawn)), $rates)) {
-                // The ledger keeps counting a credit note voided in Zoho after it was recorded; aZoho's own sum above does not.
-                // Unreserved, the credit note then shows in aFina's corrections as one a person has to look at.
-                return null;
-            }
-
             $this->documents->release($connection, $refund);
 
             throw new PolicyException($e->reason === 'exceeds_correctable' ? PolicyException::CREDIT_EXCEEDS_INVOICE : PolicyException::CREDITS_UNCLEAR,
@@ -648,6 +645,23 @@ final class RefundExporter
             $this->documents->release($connection, $refund);
 
             throw $e;
+        }
+    }
+
+    /**
+     * Takes back in aFina's correction ledger aZoho's credit notes of the invoice voided or deleted in Zoho, once each. A
+     * refusal leaves them counted; the next credit note of the invoice tries again.
+     */
+    private function withdrawVoided(Connection $connection, string $invoiceId): void
+    {
+        $ledger = $this->ledger();
+        $original = $ledger?->withdraws() ? LedgerCorrections::original($connection, $invoiceId) : null;
+
+        foreach ($original === null ? [] : $ledger->standing($original, $this->documents->voided($connection, $invoiceId)) as $id) {
+            try {
+                $ledger->withdraw($id);
+            } catch (CorrectionException) {
+            }
         }
     }
 
@@ -697,6 +711,34 @@ final class RefundExporter
         }
 
         return $settled === null ? $reference : $this->note($refund, $connection, ['correction_settlement' => $settled, 'correction_settlement_error' => null]);
+    }
+
+    /**
+     * Names the part of the credit note applied to its own invoice's unpaid rest as what settled that much of its correction
+     * (ACC-12s), once and for exactly that amount: no money moved, so it is never a refund. A refusal is kept with the
+     * credit note and never stops the refund.
+     */
+    private function settleApplied(Connection $connection, string $refund, ExternalReference $reference): ExternalReference
+    {
+        $metadata = $reference->metadata ?? [];
+        $currency = (string) ($metadata['currency'] ?? '');
+        $exponent = CurrencyTable::exponent($currency);
+        $applied = is_numeric($metadata['applied'] ?? null) ? Decimal::of((string) $metadata['applied']) : '0';
+        $ledger = !isset($metadata['correction_id']) || isset($metadata['correction_applied']) || $exponent === null || Decimal::cmp($applied, '0') <= 0 ? null : $this->ledger();
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $metadata['invoice_id']);
+
+        if ($original === null) {
+            return $reference;
+        }
+
+        try {
+            $settled = $ledger->applied((string) $metadata['correction_id'], $original, Money::fromDecimalString(Decimal::round($applied, $exponent), $currency)->amount_minor, $currency,
+                is_string($metadata['date'] ?? null) ? $metadata['date'] : null);
+        } catch (CorrectionException|\InvalidArgumentException $e) {
+            return $this->note($refund, $connection, ['correction_applied_error' => $e instanceof CorrectionException ? $e->reason : 'invalid']);
+        }
+
+        return $settled === null ? $reference : $this->note($refund, $connection, ['correction_applied' => $settled, 'correction_applied_error' => null]);
     }
 
     /** Whether Zoho answered the request with a refusal, rather than not taking it (a rate limit, an outage, no answer). */
@@ -1132,6 +1174,7 @@ final class RefundExporter
             'correction_id' => $metadata['correction_id'] ?? null,
             'correction_error' => $metadata['correction_error'] ?? null,
             'correction_settlement_error' => $metadata['correction_settlement_error'] ?? null,
+            'correction_applied_error' => $metadata['correction_applied_error'] ?? null,
         ]);
     }
 }

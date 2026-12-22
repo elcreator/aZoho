@@ -424,6 +424,10 @@ it('credits only the unpaid rest of an invoice refunded before the cancellation,
     expect(array_map(fn ($c) => [$c->status, $c->reasonCode, $c->netMinor], $position->corrections))->toBe([['issued', 'refund', -5000], ['issued', 'cancel', -7300]])
         ->and($position->remainingMinor)->toBe(0);
 
+    // What the rest applied to its own invoice settles it, with no money moved and nothing left to settle.
+    expect(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $position->corrections[1]->settlements))->toBe([['applied', $original, 7300]])
+        ->and($position->corrections[1]->outstandingMinor())->toBe(0);
+
     // The same order cancelled again gets no other credit note.
     expect(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('credit_note')->and(($this->credits)())->toHaveCount(2);
 })->with([

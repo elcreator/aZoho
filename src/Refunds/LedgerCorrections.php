@@ -27,8 +27,9 @@ use Illuminate\Database\QueryException;
  * the external route. The only place that names the kernel's `Documents\Corrections` classes, so an aFina without them
  * never loads it (make() answers null).
  *
- * A correction is keyed by its refund. A key once abandoned cannot be used again, so a correction asked for again after
- * that takes the next free key (`…/2`, `…/3`, …).
+ * A correction is keyed by its refund. A key once abandoned or withdrawn cannot be used again, so a correction asked for
+ * again after that takes the next free key (`…/2`, `…/3`, …). A credit note voided or deleted in Zoho is withdrawn, with an
+ * aFina that can (ACC-12w); with an older one it keeps counting, and a credit note that needs its room waits.
  */
 final class LedgerCorrections
 {
@@ -42,12 +43,15 @@ final class LedgerCorrections
     public const TOTAL_DIFFERS = 'issued_total_differs';
     /** `refund.export` became `accountant` before aZoho finished the credit note: the accountant makes it in Zoho. */
     public const ACCOUNTANT_ISSUES = 'accountant_issues';
+    /** The credit note was voided or deleted in Zoho: one reason for both, as the ledger refuses a second reason. */
+    public const VOIDED = 'issuer_voided';
     private const MAX_KEYS = 20;
     private const MAX_KEY = 191;
 
     private bool $installed = false;
 
-    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries)
+    /** @param bool|null $withdraws whether the ledger can take an issued correction back; null asks the ledger */
+    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries, private readonly ?bool $withdraws = null)
     {
     }
 
@@ -91,18 +95,81 @@ final class LedgerCorrections
         return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $invoiceId)?->id;
     }
 
+    /** Whether this aFina's ledger can take back an issued correction whose credit note was voided (ACC-12w). */
+    public function withdraws(): bool
+    {
+        return $this->withdraws ?? method_exists($this->ledger, 'withdraw');
+    }
+
+    /**
+     * The issued corrections of aZoho's credit notes among `$documentIds`, aFina's ids of credit notes voided or deleted
+     * in Zoho: what is left to withdraw.
+     *
+     * @param list<string> $documentIds
+     * @return list<string>
+     */
+    public function standing(string $originalId, array $documentIds): array
+    {
+        $documents = array_flip($documentIds);
+        $ids = [];
+
+        foreach ($documentIds === [] ? [] : $this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->status === CorrectionRecord::ISSUED && $r->documentId !== null && isset($documents[$r->documentId])) {
+                $ids[] = $r->id;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Takes back an issued correction whose credit note was voided or deleted in Zoho, once its document is cancelled in
+     * aFina. Again, it changes nothing.
+     *
+     * @return bool false with an aFina whose ledger cannot
+     * @throws CorrectionException
+     */
+    public function withdraw(string $id): bool
+    {
+        if (!$this->withdraws()) {
+            return false;
+        }
+
+        $this->ledger->withdraw($id, self::VOIDED, self::ACTOR);
+
+        return true;
+    }
+
     /**
      * Holds the credit note's amount before Zoho is asked. The same correction again returns its reservation; one left by
-     * a request that was never sent and differs now is taken back first.
+     * a request that was never sent and differs now is taken back first. `$withdraw` are the corrections of voided
+     * credit notes still counted: the last is taken back in the same lock as the reservation, so nothing can take its
+     * room meanwhile; when that reservation is refused, they are taken back all the same.
      *
      * @param array<string, array{0: int, 1: int}> $rates signed tax base and VAT per VAT rate, in minor units
+     * @param list<string> $withdraw
      * @return array{id: string, key: string}
      * @throws CorrectionException
      */
-    public function reserve(string $originalId, string $key, string $currency, array $rates, string $reason): array
+    public function reserve(string $originalId, string $key, string $currency, array $rates, string $reason, array $withdraw = []): array
     {
         $live = $this->liveKey($originalId, $key);
         $correction = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, self::lines($rates), reasonCode: $reason);
+        $last = $this->withdraws() ? array_pop($withdraw) : null;
+
+        // One that cannot be taken back keeps counting, and the reservation below finds out whether there is room without it.
+        foreach ($last === null ? [] : $withdraw as $id) {
+            $this->tryWithdraw($id);
+        }
+
+        if ($last !== null) {
+            try {
+                return ['id' => $this->ledger->withdrawAndReserve($last, self::VOIDED, $correction($live), self::ACTOR)[1]->id, 'key' => $live];
+            } catch (CorrectionException) {
+                // Both or neither: the voided one is taken back alone, and the reservation tried as below.
+                $this->tryWithdraw($last);
+            }
+        }
 
         try {
             $record = $this->ledger->reserve($correction($live));
@@ -169,73 +236,6 @@ final class LedgerCorrections
         return null;
     }
 
-    /**
-     * Whether the room of aZoho's own credit notes voided or deleted in Zoho, which the ledger keeps counting once recorded,
-     * covers `$rates` alone, in total and per tax treatment. What the ledger has left beyond it is not used: the credit note
-     * is sent unreserved, and another package or a manager may reserve that meanwhile. False when what is left is unknown,
-     * the invoice is cancelled or replaced, or a standing credit note of aZoho is not in aFina yet, so the ledger does not
-     * count it.
-     *
-     * @param list<string> $creditNoteIds Zoho ids of the withdrawn credit notes
-     * @param list<string> $standing Zoho ids of aZoho's other credit notes of the invoice that stand
-     * @param array<string, array{0: int, 1: int}> $rates the new credit note, as for reserve()
-     */
-    public function withdrawnCover(Connection $connection, string $originalId, array $creditNoteIds, array $standing, array $rates): bool
-    {
-        $find = static fn (string $id) => (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $id);
-
-        // Read before the position: one registered after it is counted there.
-        foreach ($standing as $id) {
-            if ($find($id) === null) {
-                return false;
-            }
-        }
-
-        $position = $this->queries->position($originalId);
-
-        if ($position === null || $position->closed || $position->remainingMinor === null) {
-            return false;
-        }
-
-        $documents = [];
-
-        foreach ($creditNoteIds as $id) {
-            $document = $find($id);
-            $document === null || $documents[$document->id] = true;
-        }
-
-        $total = min($position->remainingMinor, 0);
-        $buckets = $position->remaining === null ? null
-            : array_map(static fn (array $b) => [min($b['base_minor'], 0), min($b['vat_minor'], 0)], $position->remaining);
-        $returned = false;
-
-        foreach ($position->corrections as $r) {
-            if ($r->status !== CorrectionRecord::ISSUED || $r->documentId === null || !isset($documents[$r->documentId])) {
-                continue;
-            }
-
-            $returned = true;
-            $total -= $r->netMinor;
-
-            foreach ($buckets === null ? [] : $r->lines as $l) {
-                $buckets[$l->treatment()] = [($buckets[$l->treatment()][0] ?? 0) - $l->baseDeltaMinor, ($buckets[$l->treatment()][1] ?? 0) - $l->vatDeltaMinor];
-            }
-        }
-
-        $touched = [];
-
-        foreach (self::lines($rates) as $l) {
-            $total += $l->baseDeltaMinor + $l->vatDeltaMinor;
-
-            if ($buckets !== null) {
-                $touched[$l->treatment()] = true;
-                $buckets[$l->treatment()] = [($buckets[$l->treatment()][0] ?? 0) + $l->baseDeltaMinor, ($buckets[$l->treatment()][1] ?? 0) + $l->vatDeltaMinor];
-            }
-        }
-
-        return $returned && $total >= 0 && array_filter(array_intersect_key($buckets ?? [], $touched), static fn (array $b) => $b[0] < 0 || $b[1] < 0) === [];
-    }
-
     /** aZoho will not ask Zoho for the reserved credit note: it stays due with `$code` until it is made outside the API. */
     public function block(string $id, string $code): void
     {
@@ -250,7 +250,8 @@ final class LedgerCorrections
 
     /**
      * Names the aFina refund that paid the credit note back, for at most what is left to settle. The same refund again
-     * returns its settlement; null when nothing is left.
+     * returns its settlement; null when nothing is left. The ledger keys a settlement by its refund, so a later top-up under
+     * the same refund cannot be added (a kernel gap): it stays outstanding.
      *
      * @throws CorrectionException
      */
@@ -336,9 +337,25 @@ final class LedgerCorrections
         return array_map(static fn (array $r) => [-$r[0], -$r[1]], $rates);
     }
 
-    /** The first key of the correction that is free or not abandoned. */
+    /**
+     * Names the part of the credit note applied to what its own invoice still had open, with no money moved (ACC-12s): once,
+     * for exactly that amount. Null with an aFina without that kind of settlement.
+     *
+     * @throws CorrectionException
+     */
+    public function applied(string $id, string $originalId, int $amountMinor, string $currency, ?string $day): ?string
+    {
+        if (!defined(Settlement::class . '::APPLIED')) {
+            return null;
+        }
+
+        return $this->ledger->settle($id, new Settlement(Settlement::APPLIED, $originalId, $amountMinor, $currency, $day, actor: self::ACTOR))->id;
+    }
+
+    /** The first key of the correction that is free: neither abandoned nor withdrawn. */
     private function liveKey(string $originalId, string $key): string
     {
+        $used = array_filter([CorrectionRecord::ABANDONED, defined(CorrectionRecord::class . '::WITHDRAWN') ? constant(CorrectionRecord::class . '::WITHDRAWN') : null]);
         $ours = [];
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
@@ -350,7 +367,7 @@ final class LedgerCorrections
         for ($n = 1; $n <= self::MAX_KEYS; $n++) {
             $candidate = $n === 1 ? $key : $key . '/' . $n;
 
-            if (($ours[$candidate] ?? null) !== CorrectionRecord::ABANDONED) {
+            if (!in_array($ours[$candidate] ?? null, $used, true)) {
                 return $candidate;
             }
         }
@@ -367,6 +384,14 @@ final class LedgerCorrections
         }
 
         return null;
+    }
+
+    private function tryWithdraw(string $id): void
+    {
+        try {
+            $this->withdraw($id);
+        } catch (CorrectionException) {
+        }
     }
 
     /** A correction no longer pending (issued meanwhile, or by the external route) keeps its state. */

@@ -679,7 +679,8 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
  * @param \Closure|null $onMatched runs with the source and id of the order when an accountant's credit note fits its refund
  * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, orders: \Elcreator\aZoho\Orders\OrderSource, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, payments: \Elcreator\aZoho\Payments\PaymentExporter, refunds: \Elcreator\aZoho\Refunds\RefundExporter, accountant: \Elcreator\aZoho\Refunds\AccountantRefunds, reviews: \Elcreator\aZoho\Review\Reviews, ledger: \Elcreator\aZoho\Differences\InvoiceLedger}
  */
-function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null, ?\Closure $onMatched = null): array
+function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null, ?\Closure $onMatched = null,
+    ?\Elcreator\aZoho\Refunds\LedgerCorrections $corrections = null): array
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
@@ -692,7 +693,7 @@ function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderIn
         new \Elcreator\aZoho\Payments\PaymentRows($clock));
     $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
     $reviews = new \Elcreator\aZoho\Review\Reviews($clock);
-    $corrections = \Elcreator\aZoho\Refunds\LedgerCorrections::make();
+    $corrections ??= \Elcreator\aZoho\Refunds\LedgerCorrections::make();
     $accountant = new \Elcreator\aZoho\Refunds\AccountantRefunds($exporter, $payments, $documents, $references, $reviews, $clock,
         new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $onMatched, $services['logger'], azohoConnections(), $corrections);
     $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,

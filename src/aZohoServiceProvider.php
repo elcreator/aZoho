@@ -36,6 +36,7 @@ use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
+use Elcreator\aZoho\Console\CorrectionsBackfillCommand;
 use Elcreator\aZoho\Console\InvoiceExportCommand;
 use Elcreator\aZoho\Console\IssuerCommand;
 use Elcreator\aZoho\Console\MappingsExportCommand;
@@ -86,6 +87,7 @@ use Elcreator\aZoho\Readiness\DeliveryCharges;
 use Elcreator\aZoho\Readiness\ReadinessChecker;
 use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Refunds\CreditNoteBuilder;
+use Elcreator\aZoho\Refunds\CorrectionBackfill;
 use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
 use Elcreator\aZoho\Refunds\RefundBacklog;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
@@ -346,6 +348,14 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(AccountantRefunds::class),
             static fn (): InvoiceDelivery => $app->make(InvoiceDelivery::class),
         ));
+        $this->app->singleton(CorrectionBackfill::class, static fn ($app) => new CorrectionBackfill(
+            $app->make(AccountantRefunds::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(DocumentRegistry::class),
+            $app->make(LedgerCorrections::class),
+        ));
         $this->app->singleton(CreditNoteDiscovery::class, static fn ($app) => new CreditNoteDiscovery(
             $app->make(RefundExporter::class),
             $app->make(AccountantRefunds::class),
@@ -453,7 +463,8 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
-            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class, RefundReportCommand::class, RefundQueueCommand::class]);
+            InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class, RefundReportCommand::class, RefundQueueCommand::class,
+            CorrectionsBackfillCommand::class]);
         Schedules::everyMinute($this->app, IssuerCommand::NAME);
         $this->schedulePoll();
 

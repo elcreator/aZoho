@@ -361,7 +361,7 @@ final class RefundExporter
             throw $e;
         } catch (AZohoException $e) {
             $this->documents->release($connection, $refund);
-            $reserved === null || $this->ledger?->abandon($reserved, $e instanceof TransientException ? LedgerCorrections::NOT_SENT : LedgerCorrections::ISSUER_REFUSED);
+            $reserved === null || $this->ledger?->abandon($reserved, self::refused($e) ? LedgerCorrections::ISSUER_REFUSED : LedgerCorrections::NOT_SENT);
 
             throw $e;
         }
@@ -680,6 +680,14 @@ final class RefundExporter
         }
 
         return $settled === null ? $reference : $this->note($refund, $connection, ['correction_settlement' => $settled, 'correction_settlement_error' => null]);
+    }
+
+    /** Whether Zoho answered the request with a refusal, rather than not taking it (a rate limit, an outage, no answer). */
+    private static function refused(AZohoException $e): bool
+    {
+        $status = $e->context['http_status'] ?? null;
+
+        return !$e instanceof TransientException || (is_int($status) && $status >= 400 && $status < 500 && $status !== 429);
     }
 
     /** Why the credit note corrects the invoice, as the ledger's reason code. */

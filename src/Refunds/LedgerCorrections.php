@@ -251,8 +251,7 @@ final class LedgerCorrections
                 return null;
             }
 
-            $vat = $inclusive ? $minor(bcdiv(Decimal::mul((string) $price, $rate), Decimal::add('100', $rate), Decimal::SCALE))
-                : $minor(bcdiv(Decimal::mul((string) $price, $rate), '100', Decimal::SCALE));
+            $vat = (int) Decimal::round(bcdiv(Decimal::mul((string) $price, $rate), $inclusive ? Decimal::add('100', $rate) : '100', Decimal::SCALE), 0);
             $base = $inclusive ? $price - $vat : $price;
             $rates[$key] = [($rates[$key][0] ?? 0) + $base, ($rates[$key][1] ?? 0) + $vat];
         }

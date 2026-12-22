@@ -229,8 +229,38 @@ Not covered yet:
 - **A task's reservation is tried once**, when the task opens. If Zoho does not answer its invoice then, it is tried again only when the
   refund is delivered again. A task opened again because its credit note was voided reserves nothing new: the next credit note is
   recorded from its own total.
-- Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina
-  counts them from their own totals as documents without a correction.
+- **Credit notes of a version before the ledger, or made for no task**, are recorded only when you ask
+  ([below](#recording-older-credit-notes)). Until then aFina counts them from their own totals as documents without a correction.
+- **A credit note recorded for no task that a task matches later**: the task's key differs from the one it was recorded under, so the
+  ledger refuses it there as `conflict` and aZoho logs that. The correction stands under the credit note's own key.
+- **Credit notes the status check never found**, such as those the accountant made while `refund.export` was `off`, are not looked at by
+  the command below: it knows only aZoho's own credit notes and those the status check found.
+
+### Recording older credit notes
+
+`php artisan azoho:corrections:backfill {connection}` lists the credit notes of exported invoices that the ledger holds no correction
+for: those made before aZoho used the ledger, and those the accountant made in Zoho for no task. It writes nothing. With `--apply` it
+records each of them by the external route, with its document, its issue day and the evidence `Zoho credit note <number> (id <id>)`:
+
+| The credit note | Key | Actor |
+| --- | --- | --- |
+| aZoho made it for a refund | `refund/<connection>/<refund>`, so the refund delivered again finds it | `azoho` |
+| the accountant made it for a task, matched or approved | the task's, as when it is matched; settled by the task's aFina refund | `accountant`, or `manager:<id>` of who approved it |
+| the accountant made it for no task | `creditnote/<connection>/<credit note>`, one per credit note; recorded in aFina's documents first, linked to the invoice and its order | `accountant` |
+
+Its tax base and VAT per rate come from the credit note's own lines when they add up to its total; otherwise its total counts.
+
+It skips, and counts in its last line: credit notes void, deleted or still a draft in Zoho (`void`, `deleted`, `draft`); one of a task
+that is still open, which is recorded when its comparison fits or is approved (`task_open`); one the status check has not compared yet
+(`unread`: run `azoho:poll` first); one of aZoho whose refund is still being delivered, which records it itself (`in_flight`); one applied
+to several invoices, as what it took from each is not known (`several_invoices`); and one of aZoho that aFina's documents do not hold
+(`no_document`). A refusal of the ledger, such as `exceeds_correctable` when the invoice has no room left for it, is printed for that
+credit note and the run goes on; a later run tries it once more, never in a loop.
+
+Each credit note it records is read once from Zoho, for its state now; one the ledger holds already is not read again. The run stops
+before the share of the day's budget the status check keeps (three quarters), and says so; run it again with `--apply` to go on after
+the last credit note it looked at. A run that reaches the end starts from the first one next time, and once everything is recorded it
+prints `nothing to record`.
 
 ## When a refund waits for you
 

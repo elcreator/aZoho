@@ -85,6 +85,24 @@ it('reserves the credit note before Zoho is asked, so a refusal of the ledger se
         ->and(array_map(fn ($c) => $c->source, ($this->corrections)()))->toBe(['manager']);
 });
 
+it('sends no credit note the ledger cannot hold because its lines do not tell their tax', function () {
+    $invoice = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$this->invoiceId];
+
+    foreach ($invoice['line_items'] as &$line) {
+        // A tax Zoho does not tell the rate of here and aZoho has no mapping for.
+        [$line['tax_id'], $line['tax_percentage']] = ['9000000999999', null];
+    }
+
+    unset($line);
+    $outcome = ($this->refund)(azohoRefund());
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('AZOHO_POLICY_CREDITS_UNCLEAR')
+        ->and(($this->creditNotesSent)())->toBe(0)
+        ->and(DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'pending'])->count())->toBe(0)
+        ->and(($this->corrections)())->toBe([]);
+});
+
 it('frees the amount aZoho kept for the credit note when the ledger fails, and sends nothing', function () {
     Schema::table('afina_document_corrections', fn ($table) => $table->dropColumn('reason_code'));
     $outcome = ($this->refund)(azohoRefund());
@@ -150,6 +168,35 @@ it('makes a new credit note beside one voided in Zoho, which the ledger still co
         ->and(array_map(fn ($c) => $c->status, ($this->corrections)()))->toBe([CorrectionRecord::ISSUED]);
 });
 
+it('does not pass over another correction of the invoice for a credit note voided in Zoho', function () {
+    $line = ['lines' => [['line_key' => 'l1', 'amount_minor' => 10000, 'quantity' => '1']]];
+    ($this->refund)(azohoRefund(10000, $line));
+    $notes = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'];
+    $notes[array_key_first($notes)]['status'] = 'void';
+    DB::table('azoho_documents')->where('doc_type', 'credit_note')->update(['status' => 'void']);
+    (new CorrectionLedger())->record(new Correction($this->original, 'manager', 'by-hand-1', 'EUR', [new CorrectionLine('23', -813, -187)], route: Correction::EXTERNAL,
+        evidence: 'Credit note 7 in the bank file', actor: 'manager:5'));
+    // 13.00 is left in the ledger, 113.00 with the voided credit note given back.
+    $refused = ($this->refund)(azohoRefund(12300, ['fact_id' => 'second']));
+
+    expect($refused->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($refused->code)->toBe('AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE')
+        ->and(($this->creditNotesSent)())->toBe(1);
+
+    // 100.00 fits in what is left with it.
+    $outcome = ($this->refund)(azohoRefund(10000, ['fact_id' => 'third'] + $line));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->creditNotesSent)())->toBe(2);
+
+    // The room of the voided credit note is used once: 3.00 is left now.
+    $voided = DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'void'])->pluck('zoho_id')->all();
+    $ledger = LedgerCorrections::make();
+
+    expect($ledger->withdrawnCover($this->connection, $this->original, $voided, ['23' => [-1870, -430]]))->toBeFalse()
+        ->and($ledger->withdrawnCover($this->connection, $this->original, $voided, ['23' => [-244, -56]]))->toBeTrue();
+});
+
 it('records the accountant\'s credit note by the external route and settles it with aFina\'s refund', function () {
     $refundId = ($this->afinaRefund)();
     $package = ['refund' => ['export' => 'accountant']];
@@ -179,6 +226,21 @@ it('records a credit note approved with a difference under the name of who appro
     [$correction] = ($this->corrections)();
 
     expect($correction)->toMatchObject(['route' => Correction::EXTERNAL, 'actor' => 'manager:7', 'status' => CorrectionRecord::ISSUED, 'netMinor' => -12300]);
+});
+
+it('settles a credit note approved with a difference for what it refunded, leaving the rest outstanding', function () {
+    $refundId = ($this->afinaRefund)();
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
+    azohoHandCreditNote($this, 100.0);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Rest paid in cash.');
+    [$correction] = ($this->corrections)();
+
+    expect($correction->settlements)->toHaveCount(1)
+        ->and($correction->settlements[0])->toMatchObject(['ref' => $refundId, 'amountMinor' => 10000])
+        ->and($correction->outstandingMinor())->toBe(2300);
 });
 
 it('blocks a credit note aZoho reserved and did not finish once refunds go to the accountant, who then issues it', function () {

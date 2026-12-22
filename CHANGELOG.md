@@ -11,7 +11,8 @@ invoice is reserved in the same lock, so a replacement larger than the voided on
 note the accountant made in place of a voided one is recorded under the next key instead of being refused. aZoho no longer sends a credit
 note unreserved beside a voided one: with an older aFina, such a credit note waits under `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`. The part
 of a credit note applied to its own invoice, such as the unpaid rest of a cancelled order, settles its correction as `applied`; a refusal
-shows as `correction_applied_error` in the receipt. A top-up under the same aFina refund still cannot be settled in the ledger. See
+shows as `correction_applied_error` in the receipt. A voided credit note opened again in Zoho holds the next credit note of its invoice
+and the cancellation of its order under `AZOHO_POLICY_CREDITS_UNCLEAR`. A top-up under the same aFina refund still cannot be settled in the ledger. See
 [Refunds](docs/refunds.md#afinas-correction-ledger).
 
 **Payments entered in Zoho through aFina's ledger of external money.** With an aFina that has it, a payment entered in Zoho that passes

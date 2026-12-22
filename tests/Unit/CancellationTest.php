@@ -370,6 +370,30 @@ it('closes by a refund before the cancellation only when it was for the whole in
         ->and([$outcome->code, $outcome->receipt['cancelled'] ?? null])->toBe([$code, $code === '' ? 'credit_note' : null]);
 })->with(['all of it' => [12300, ''], 'a part' => [10000, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS']]);
 
+it('does not close by a voided credit note opened again in Zoho, which aFina holds as cancelled', function () {
+    if (!method_exists(\Elcreator\aFina\Documents\Corrections\CorrectionLedger::class, 'withdraw')) {
+        $this->markTestSkipped('This aFina cannot withdraw a correction (ACC-12w).');
+    }
+
+    ($this->paid)(12300);
+    $this->shop->orders['813'] = azohoSimpleOrder();
+    $creditNote = ($this->delivery)()->refund($this->connection->id(), azohoRefund())->receipt['creditnote_id'];
+    $notes = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'];
+    $status = $notes[$creditNote]['status'];
+    $notes[$creditNote]['status'] = 'void';
+    // aZoho sees it voided: cancelled in aFina's documents and withdrawn from its correction ledger.
+    $invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    azohoRefunds($this->services, $this->shop, ['refund' => ['export' => true]])['refunds']->credited($this->connection, $invoiceId, $this->fake->record('invoices', $invoiceId));
+    $notes[$creditNote]['status'] = $status;
+
+    $outcome = ($this->run)(($this->cancel)());
+
+    expect((new DocumentQueries())->findByExternal('zoho', $this->connection->id(), $this->connection->environment(), $creditNote)->status())->toBe(DocumentStatus::CANCELLED)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('AZOHO_POLICY_CREDITS_UNCLEAR')
+        ->and(($this->voids)())->toBe(0);
+});
+
 it('ends by itself once a partly paid order was refunded after its cancellation', function () {
     ($this->paid)(5000);
     $event = ($this->cancel)(['paymentStatus' => 2]);

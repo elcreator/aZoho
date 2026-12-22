@@ -203,7 +203,7 @@ Not covered yet:
 - **A withdrawn credit note keeps what settled it**: aFina's refund stays allocated to it, and the ledger asks a person where that money
   belongs (`withdrawn_settled`). Until then, the credit note recorded in its place is not settled by the same refund.
 - **A voided credit note opened again in Zoho** stays cancelled in aFina and withdrawn from the ledger, which cannot count it again. The
-  next credit note of that invoice waits under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
+  next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for
   the task is not recorded in the ledger until the first is voided or deleted.
 - Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina

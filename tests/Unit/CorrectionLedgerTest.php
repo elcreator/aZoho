@@ -168,6 +168,7 @@ it('keeps a settlement the ledger refuses with the credit note and still ends th
 });
 
 it('withdraws a credit note voided in Zoho and reserves the next one of the invoice in the same lock', function () {
+    azohoNeedsWithdraw($this);
     $first = ($this->refund)(azohoRefund())->receipt['creditnote_id'];
     ($this->void)($first);
     $outcome = ($this->refund)(azohoRefund(12300, ['fact_id' => 'second']));
@@ -188,6 +189,7 @@ it('withdraws a credit note voided in Zoho and reserves the next one of the invo
 });
 
 it('takes a replacement larger than the voided credit note when the ledger has room for it', function () {
+    azohoNeedsWithdraw($this);
     ($this->refund)(azohoRefund(10000, ['lines' => [['line_key' => 'l1', 'amount_minor' => 10000, 'quantity' => '1']]]));
     ($this->void)();
     $outcome = ($this->refund)(azohoRefund(12300, ['fact_id' => 'second']));
@@ -197,6 +199,7 @@ it('takes a replacement larger than the voided credit note when the ledger has r
 });
 
 it('does not pass over another correction of the invoice for a credit note voided in Zoho, and still withdraws the voided one', function () {
+    azohoNeedsWithdraw($this);
     $line = ['lines' => [['line_key' => 'l1', 'amount_minor' => 10000, 'quantity' => '1']]];
     ($this->refund)(azohoRefund(10000, $line));
     ($this->void)();
@@ -219,6 +222,7 @@ it('does not pass over another correction of the invoice for a credit note voide
 });
 
 it('withdraws a credit note voided or deleted in Zoho once, when it next reads the credit notes of the invoice', function (bool $deleted) {
+    azohoNeedsWithdraw($this);
     $refunds = azohoRefunds($this->services, $this->shop, ['refund' => ['export' => 'auto']])['refunds'];
     $first = ($this->refund)(azohoRefund())->receipt['creditnote_id'];
     ($this->void)($first, $deleted);
@@ -232,6 +236,22 @@ it('withdraws a credit note voided or deleted in Zoho once, when it next reads t
         ->and(($this->corrections)())->toEqual([$withdrawn])
         ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(12300);
 })->with(['voided' => false, 'deleted' => true]);
+
+it('holds the next credit note of an invoice whose voided credit note was opened again in Zoho', function () {
+    azohoNeedsWithdraw($this);
+    $line = ['lines' => [['line_key' => 'l1', 'amount_minor' => 10000, 'quantity' => '1']]];
+    $first = ($this->refund)(azohoRefund(10000, $line))->receipt['creditnote_id'];
+    $status = $this->fake->record('creditnotes', $first)['status'];
+    ($this->void)($first);
+    expect(($this->refund)(azohoRefund(10000, ['fact_id' => 'second'] + $line))->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$first]['status'] = $status;
+    $held = ($this->refund)(azohoRefund(10000, ['fact_id' => 'third'] + $line));
+
+    expect($held->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($held->code)->toBe('AZOHO_POLICY_CREDITS_UNCLEAR')
+        ->and(($this->creditNotesSent)())->toBe(2);
+});
 
 it('parks a credit note that needs the room of a voided one with an aFina that cannot withdraw, and never sends it unreserved', function () {
     $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), withdraws: false);
@@ -253,6 +273,7 @@ it('parks a credit note that needs the room of a voided one with an aFina that c
 });
 
 it('records the part of a credit note applied to its own invoice once, for exactly that amount', function () {
+    azohoNeedsWithdraw($this);
     ['correction_id' => $id] = ($this->refund)(azohoRefund())->receipt;
     $ledger = LedgerCorrections::make();
     $settled = $ledger->applied($id, $this->original, 7300, 'EUR', '2026-12-12');
@@ -279,6 +300,7 @@ it('records the accountant\'s credit note by the external route and settles it w
 });
 
 it('withdraws the accountant\'s credit note voided in Zoho and records the one matched after it by the external route', function () {
+    azohoNeedsWithdraw($this);
     $refundId = ($this->afinaRefund)();
     $package = ['refund' => ['export' => 'accountant']];
     $poll = fn () => azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
@@ -335,6 +357,7 @@ it('settles a credit note approved with a difference for what it refunded, leavi
 });
 
 it('says so when a top-up under the same aFina refund cannot be settled in the ledger, and leaves it outstanding', function () {
+    azohoNeedsWithdraw($this);
     $refundId = ($this->afinaRefund)();
     $package = ['refund' => ['export' => 'accountant']];
     ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
@@ -346,9 +369,17 @@ it('says so when a top-up under the same aFina refund cannot be settled in the l
     $ledger = LedgerCorrections::make();
 
     // The accountant refunds the other 23.00 from the credit note in Zoho; aFina's refund was 123.00 from the start.
-    expect(fn () => $ledger->settle($correction->id, $refundId, 12300, 'EUR', null))->toThrow(CorrectionException::class, $refundId)
-        ->and($ledger->settle($correction->id, $refundId, 10000, 'EUR', null))->toBe($correction->settlements[0]->id)
-        ->and((new CorrectionQueries())->find($correction->id)->outstandingMinor())->toBe(2300);
+    $this->services['clients']->forConnection($this->connection)->post("/creditnotes/{$id}/refunds", ['date' => '2026-12-12', 'refund_mode' => 'creditcard',
+        'from_account_id' => '9000000000902', 'amount' => 23.0]);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    $refused = array_values(array_filter($this->services['logger']->records, fn ($r) => ($r['context']['reason'] ?? null) === LedgerCorrections::TOP_UP_UNSUPPORTED));
+
+    expect(DB::table(AccountantRefunds::TABLE)->value('status'))->toBe(AccountantRefunds::MATCHED)
+        ->and($refused)->toHaveCount(1)
+        ->and((new CorrectionQueries())->find($correction->id)->outstandingMinor())->toBe(2300)
+        ->and(fn () => $ledger->settle($correction->id, $refundId, 12300, 'EUR', null))->toThrow(CorrectionException::class, $refundId)
+        ->and($ledger->settle($correction->id, $refundId, 10000, 'EUR', null))->toBe($correction->settlements[0]->id);
 });
 
 it('blocks a credit note aZoho reserved and did not finish once refunds go to the accountant, who then issues it', function () {
@@ -426,4 +457,12 @@ function azohoHandCreditNote(object $t, ?float $refund = 123.0): string
     $t->fake->advance(60);
 
     return $id;
+}
+
+/** Skips a test of what an aFina without withdraw() (ACC-12w) and the applied settlement (ACC-12s) cannot do. */
+function azohoNeedsWithdraw(object $t): void
+{
+    if (!method_exists(CorrectionLedger::class, 'withdraw') || !defined(Settlement::class . '::APPLIED')) {
+        $t->markTestSkipped('This aFina cannot withdraw a correction or settle an applied credit (ACC-12w, ACC-12s).');
+    }
 }

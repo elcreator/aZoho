@@ -197,6 +197,12 @@ final class CreditNoteDocuments
         return array_values(array_filter(array_map(fn (string $id) => $this->cancel($connection, $id, isset($deleted[$id]) ? 'deleted' : 'void'), $this->withdrawn($connection, $invoiceId))));
     }
 
+    /** Whether aFina's documents hold the credit note as cancelled. */
+    public function cancelled(Connection $connection, string $creditNoteId): bool
+    {
+        return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $creditNoteId)?->status() === DocumentStatus::CANCELLED;
+    }
+
     /** @return string|null aFina's id of the credit note, cancelled now or before; null when aFina does not hold it */
     public function cancel(Connection $connection, string $creditNoteId, string $reason): ?string
     {

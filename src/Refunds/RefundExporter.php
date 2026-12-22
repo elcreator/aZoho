@@ -524,6 +524,12 @@ final class RefundExporter
                 continue;
             }
 
+            // Cancelled in aFina's documents when it was voided, and withdrawn from its correction ledger: neither counts it now.
+            if ($this->documents->cancelled($connection, $id)) {
+                throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho credit note {$creditNote['number']} of {$label} was voided and opened again; aFina holds it as cancelled.",
+                    ['invoice_id' => $invoiceId, 'creditnote_id' => $id]);
+            }
+
             $own = (string) ($recorded[$id]['applied'] ?? '0');
 
             // Less used than recorded: its application or refund was undone in Zoho, so `applied` no longer tells what is on the invoice.

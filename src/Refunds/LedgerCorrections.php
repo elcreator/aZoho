@@ -116,7 +116,7 @@ final class LedgerCorrections
         $ids = [];
 
         foreach ($documentIds === [] ? [] : $this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->status === CorrectionRecord::ISSUED && $r->documentId !== null && isset($documents[$r->documentId])) {
+            if ($r->source === self::SOURCE && $r->status === CorrectionRecord::ISSUED && $r->documentId !== null && isset($documents[$r->documentId])) {
                 $ids[] = $r->id;
             }
         }

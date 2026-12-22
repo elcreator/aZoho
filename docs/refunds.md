@@ -184,7 +184,7 @@ nothing there. Each correction has the source `zoho` and the key `refund/<connec
 | the answer of Zoho was lost | stays reserved until aZoho finds the credit note in Zoho or Zoho says it does not have it |
 | the money went back | settled by the aFina refund of the event (`refund_id`), for what was given back |
 | `refund.export` became `accountant` while a credit note aZoho reserved was not finished | blocked (`accountant_issues`): it stays due until the accountant's credit note is found |
-| the accountant's credit note fits the refund, or a person approved it | issued by the external route: the actor is `accountant`, or `manager:<id>` of who approved it; the evidence names the credit note in Zoho; settled by the aFina refund of the task |
+| the accountant's credit note fits the refund, or a person approved it | issued by the external route: the actor is `accountant`, or `manager:<id>` of who approved it; the evidence names the credit note in Zoho; settled by the aFina refund of the task, for what the credit note gave back as money and at most the refund |
 
 A refusal of the ledger after the credit note was made never stops the refund: the receipt of the delivery shows `correction_error` or
 `correction_settlement_error`, and aFina shows the credit note among the corrections a person has to look at.
@@ -192,8 +192,10 @@ A refusal of the ledger after the credit note was made never stops the refund: t
 Not covered yet:
 
 - **A credit note voided in Zoho after it was recorded still counts in the ledger**, which has no way to take an issued correction back. aZoho
-  then makes the next credit note of that invoice without reserving it, as its own sum allows, and the ledger shows the invoice for a person
-  to look at (`correction_error` `exceeds_correctable`).
+  then makes the next credit note of that invoice without reserving it, only when what the ledger has left, with the voided credit notes
+  given back, still covers it in total and per rate; the ledger shows the invoice for a person to look at (`correction_error`
+  `exceeds_correctable`). When a correction of another package or a manager takes that room, the refund waits under
+  `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`.
 - **The part of a credit note applied to its own invoice** (the unpaid rest of a cancelled order) has no kind of settlement in the ledger, so
   it stays to settle there.
 - Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina

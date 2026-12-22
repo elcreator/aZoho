@@ -56,10 +56,11 @@ final class CreditNoteDocuments
         return array_map('strval', $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereNotIn('status', [self::PENDING, InvoiceDocuments::DELETED])->pluck('zoho_id')->all());
     }
 
-    /** Whether a credit note aZoho made for the invoice was voided or deleted in Zoho since. */
-    public function withdrawn(Connection $connection, string $invoiceId): bool
+    /** @return list<string> ids of the credit notes aZoho made for the invoice that were voided or deleted in Zoho since */
+    public function withdrawn(Connection $connection, string $invoiceId): array
     {
-        return $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->exists();
+        return array_map('strval', $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            ->pluck('zoho_id')->all());
     }
 
     /** Whether a credit note of the invoice was sent, or is about to be, that Zoho has not confirmed yet. */

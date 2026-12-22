@@ -169,6 +169,61 @@ final class LedgerCorrections
         return null;
     }
 
+    /**
+     * Whether the ledger refuses a credit note only for aZoho's own credit notes voided or deleted in Zoho, which it keeps
+     * counting once recorded: what is left, with their issued corrections given back, still covers `$rates`, in total and
+     * per tax treatment. False when what is left is unknown or the invoice is cancelled or replaced.
+     *
+     * @param list<string> $creditNoteIds Zoho ids of the withdrawn credit notes
+     * @param array<string, array{0: int, 1: int}> $rates the new credit note, as for reserve()
+     */
+    public function withdrawnCover(Connection $connection, string $originalId, array $creditNoteIds, array $rates): bool
+    {
+        $position = $this->queries->position($originalId);
+
+        if ($position === null || $position->closed || $position->remainingMinor === null) {
+            return false;
+        }
+
+        $documents = [];
+
+        foreach ($creditNoteIds as $id) {
+            $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $id);
+            $document === null || $documents[$document->id] = true;
+        }
+
+        $total = $position->remainingMinor;
+        $buckets = $position->remaining === null ? null
+            : array_map(static fn (array $b) => [$b['base_minor'], $b['vat_minor']], $position->remaining);
+        $returned = false;
+
+        foreach ($position->corrections as $r) {
+            if ($r->status !== CorrectionRecord::ISSUED || $r->documentId === null || !isset($documents[$r->documentId])) {
+                continue;
+            }
+
+            $returned = true;
+            $total -= $r->netMinor;
+
+            foreach ($buckets === null ? [] : $r->lines as $l) {
+                $buckets[$l->treatment()] = [($buckets[$l->treatment()][0] ?? 0) - $l->baseDeltaMinor, ($buckets[$l->treatment()][1] ?? 0) - $l->vatDeltaMinor];
+            }
+        }
+
+        $touched = [];
+
+        foreach (self::lines($rates) as $l) {
+            $total += $l->baseDeltaMinor + $l->vatDeltaMinor;
+
+            if ($buckets !== null) {
+                $touched[$l->treatment()] = true;
+                $buckets[$l->treatment()] = [($buckets[$l->treatment()][0] ?? 0) + $l->baseDeltaMinor, ($buckets[$l->treatment()][1] ?? 0) + $l->vatDeltaMinor];
+            }
+        }
+
+        return $returned && $total >= 0 && array_filter(array_intersect_key($buckets ?? [], $touched), static fn (array $b) => $b[0] < 0 || $b[1] < 0) === [];
+    }
+
     /** aZoho will not ask Zoho for the reserved credit note: it stays due with `$code` until it is made outside the API. */
     public function block(string $id, string $code): void
     {

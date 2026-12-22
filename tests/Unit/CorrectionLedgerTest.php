@@ -278,6 +278,32 @@ it('records the accountant\'s credit note by the external route and settles it w
         ->and($correction->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId, 'amountMinor' => 12300]);
 });
 
+it('withdraws the accountant\'s credit note voided in Zoho and records the one matched after it by the external route', function () {
+    $refundId = ($this->afinaRefund)();
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn () => azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    // Its refund taken back in Zoho first, then voided.
+    ($this->void)($first);
+    $second = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    $poll();
+    [$withdrawn, $issued] = ($this->corrections)() + [null, null];
+    $document = fn (string $id) => (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $this->connection->id(), $this->connection->environment(), $id);
+
+    expect(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => $second])
+        ->and($document($first)->status())->toBe(DocumentStatus::CANCELLED)
+        ->and($withdrawn)->toMatchObject(['key' => $this->key, 'documentId' => $document($first)->id, 'status' => CorrectionRecord::WITHDRAWN, 'withdrawnReason' => LedgerCorrections::VOIDED])
+        ->and($issued)->toMatchObject(['key' => $this->key . '/2', 'documentId' => $document($second)->id, 'status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL])
+        // aFina's refund stays allocated to the withdrawn one, whose settlement the ledger leaves for a person to move.
+        ->and($withdrawn->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId, 'amountMinor' => 12300])
+        ->and($issued->settlements)->toBe([]);
+});
+
 it('records a credit note approved with a difference under the name of who approved it', function () {
     $package = ['refund' => ['export' => 'accountant']];
     ($this->refund)(azohoRefund(), $package);
@@ -306,6 +332,23 @@ it('settles a credit note approved with a difference for what it refunded, leavi
     expect($correction->settlements)->toHaveCount(1)
         ->and($correction->settlements[0])->toMatchObject(['ref' => $refundId, 'amountMinor' => 10000])
         ->and($correction->outstandingMinor())->toBe(2300);
+});
+
+it('says so when a top-up under the same aFina refund cannot be settled in the ledger, and leaves it outstanding', function () {
+    $refundId = ($this->afinaRefund)();
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
+    $id = azohoHandCreditNote($this, 100.0);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Rest paid in cash.');
+    [$correction] = ($this->corrections)();
+    $ledger = LedgerCorrections::make();
+
+    // The accountant refunds the other 23.00 from the credit note in Zoho; aFina's refund was 123.00 from the start.
+    expect(fn () => $ledger->settle($correction->id, $refundId, 12300, 'EUR', null))->toThrow(CorrectionException::class, $refundId)
+        ->and($ledger->settle($correction->id, $refundId, 10000, 'EUR', null))->toBe($correction->settlements[0]->id)
+        ->and((new CorrectionQueries())->find($correction->id)->outstandingMinor())->toBe(2300);
 });
 
 it('blocks a credit note aZoho reserved and did not finish once refunds go to the accountant, who then issues it', function () {

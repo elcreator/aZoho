@@ -45,6 +45,8 @@ final class LedgerCorrections
     public const ACCOUNTANT_ISSUES = 'accountant_issues';
     /** The credit note was voided or deleted in Zoho: one reason for both, as the ledger refuses a second reason. */
     public const VOIDED = 'issuer_voided';
+    /** A top-up under a refund that settled the correction before, which the ledger cannot add. */
+    public const TOP_UP_UNSUPPORTED = 'top_up_unsupported';
     private const MAX_KEYS = 20;
     private const MAX_KEY = 191;
 
@@ -250,8 +252,9 @@ final class LedgerCorrections
 
     /**
      * Names the aFina refund that paid the credit note back, for at most what is left to settle. The same refund again
-     * returns its settlement; null when nothing is left. The ledger keys a settlement by its refund, so a later top-up under
-     * the same refund cannot be added (a kernel gap): it stays outstanding.
+     * returns its settlement; null when nothing is left. The ledger keys a settlement by its refund and keeps its amount, so
+     * a later top-up under the same refund cannot be added there (a kernel gap): it stays outstanding, refused as
+     * `top_up_unsupported`.
      *
      * @throws CorrectionException
      */
@@ -261,6 +264,10 @@ final class LedgerCorrections
 
         foreach ($record->settlements as $settlement) {
             if ($settlement->kind === Settlement::REFUND && $settlement->ref === $refundId) {
+                if ($amountMinor > $settlement->amountMinor && $record->status === CorrectionRecord::ISSUED && $record->settledMinor() < abs($record->netMinor)) {
+                    throw new CorrectionException(self::TOP_UP_UNSUPPORTED, "Correction {$id} holds refund {$refundId} for {$settlement->amountMinor}; the ledger cannot raise it.");
+                }
+
                 return $settlement->id;
             }
         }

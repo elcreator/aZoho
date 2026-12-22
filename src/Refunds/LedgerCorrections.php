@@ -170,15 +170,27 @@ final class LedgerCorrections
     }
 
     /**
-     * Whether the ledger refuses a credit note only for aZoho's own credit notes voided or deleted in Zoho, which it keeps
-     * counting once recorded: what is left, with their issued corrections given back, still covers `$rates`, in total and
-     * per tax treatment. False when what is left is unknown or the invoice is cancelled or replaced.
+     * Whether the room of aZoho's own credit notes voided or deleted in Zoho, which the ledger keeps counting once recorded,
+     * covers `$rates` alone, in total and per tax treatment. What the ledger has left beyond it is not used: the credit note
+     * is sent unreserved, and another package or a manager may reserve that meanwhile. False when what is left is unknown,
+     * the invoice is cancelled or replaced, or a standing credit note of aZoho is not in aFina yet, so the ledger does not
+     * count it.
      *
      * @param list<string> $creditNoteIds Zoho ids of the withdrawn credit notes
+     * @param list<string> $standing Zoho ids of aZoho's other credit notes of the invoice that stand
      * @param array<string, array{0: int, 1: int}> $rates the new credit note, as for reserve()
      */
-    public function withdrawnCover(Connection $connection, string $originalId, array $creditNoteIds, array $rates): bool
+    public function withdrawnCover(Connection $connection, string $originalId, array $creditNoteIds, array $standing, array $rates): bool
     {
+        $find = static fn (string $id) => (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $id);
+
+        // Read before the position: one registered after it is counted there.
+        foreach ($standing as $id) {
+            if ($find($id) === null) {
+                return false;
+            }
+        }
+
         $position = $this->queries->position($originalId);
 
         if ($position === null || $position->closed || $position->remainingMinor === null) {
@@ -188,13 +200,13 @@ final class LedgerCorrections
         $documents = [];
 
         foreach ($creditNoteIds as $id) {
-            $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $id);
+            $document = $find($id);
             $document === null || $documents[$document->id] = true;
         }
 
-        $total = $position->remainingMinor;
+        $total = min($position->remainingMinor, 0);
         $buckets = $position->remaining === null ? null
-            : array_map(static fn (array $b) => [$b['base_minor'], $b['vat_minor']], $position->remaining);
+            : array_map(static fn (array $b) => [min($b['base_minor'], 0), min($b['vat_minor'], 0)], $position->remaining);
         $returned = false;
 
         foreach ($position->corrections as $r) {

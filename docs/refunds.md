@@ -193,10 +193,11 @@ A refusal of the ledger after the credit note was made never stops the refund: t
 Not covered yet:
 
 - **A credit note voided in Zoho after it was recorded still counts in the ledger**, which has no way to take an issued correction back. aZoho
-  then makes the next credit note of that invoice without reserving it, only when what the ledger has left, with the voided credit notes
-  given back, still covers it in total and per rate; the ledger shows the invoice for a person to look at (`correction_error`
-  `exceeds_correctable`). When a correction of another package or a manager takes that room, the refund waits under
-  `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`.
+  then makes the next credit note of that invoice without reserving it, only when the room of the voided credit notes alone covers it in
+  total and per rate, and no other credit note of aZoho for the invoice is on its way to Zoho or missing in aFina's documents; the ledger
+  shows the invoice for a person to look at (`correction_error` `exceeds_correctable`). What the ledger has left beyond that room stays for
+  others to reserve, so a credit note that needs it, or one that comes while another is being made, waits under
+  `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` for a person to look at.
 - **The part of a credit note applied to its own invoice** (the unpaid rest of a cancelled order) has no kind of settlement in the ledger, so
   it stays to settle there.
 - Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina

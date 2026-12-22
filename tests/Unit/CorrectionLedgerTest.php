@@ -332,13 +332,15 @@ it('records a credit note approved with a difference under the name of who appro
     azohoHandCreditNote($this, 100.0);
     $this->fake->advance(120);
     azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    // Only what the task reserved, blocked as the accountant's, until the difference is approved.
+    [$reserved] = ($this->corrections)();
 
-    expect(($this->corrections)())->toBe([]);
+    expect($reserved)->toMatchObject(['status' => CorrectionRecord::PENDING, 'blockedCode' => LedgerCorrections::ACCOUNTANT_ISSUES]);
 
     azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Rest paid in cash.');
-    [$correction] = ($this->corrections)();
 
-    expect($correction)->toMatchObject(['route' => Correction::EXTERNAL, 'actor' => 'manager:7', 'status' => CorrectionRecord::ISSUED, 'netMinor' => -12300]);
+    expect(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0])->toMatchObject(['id' => $reserved->id, 'route' => Correction::EXTERNAL, 'actor' => 'manager:7', 'status' => CorrectionRecord::ISSUED, 'netMinor' => -12300]);
 });
 
 it('settles a credit note approved with a difference for what it refunded, leaving the rest outstanding', function () {
@@ -403,6 +405,145 @@ it('blocks a credit note aZoho reserved and did not finish once refunds go to th
         ->and($issued)->toMatchObject(['id' => $blocked->id, 'status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL, 'blockedCode' => null]);
 });
 
+it('reserves the accountant\'s credit note of a whole invoice when the task opens, blocked, and issues that same reservation with it', function () {
+    $refundId = ($this->afinaRefund)();
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+    [$reserved] = ($this->corrections)();
+
+    expect(($this->corrections)())->toHaveCount(1)
+        ->and($reserved)->toMatchObject(['key' => $this->key, 'status' => CorrectionRecord::PENDING, 'blockedCode' => LedgerCorrections::ACCOUNTANT_ISSUES, 'netMinor' => -12300])
+        ->and(array_map(fn (CorrectionLine $l) => [$l->rate, $l->baseDeltaMinor, $l->vatDeltaMinor], $reserved->lines))->toBe([['23', -10000, -2300]])
+        ->and($task)->toMatchObject(['ledger_state' => AccountantRefunds::LEDGER_RESERVED, 'correction_id' => $reserved->id, 'ledger_refusal' => null])
+        // aFina shows it as due by the accountant, not as free room.
+        ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(0);
+
+    azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+
+    expect(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0])->toMatchObject(['id' => $reserved->id, 'status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL, 'actor' => 'accountant', 'blockedCode' => null]);
+});
+
+it('reserves a whole invoice of two rates at each, and nothing for a part of it, whose lines are the accountant\'s choice', function (int $minor, array $lines) {
+    azohoTwoRates($this);
+    ($this->refund)(azohoRefund($minor), ['refund' => ['export' => 'accountant']]);
+    $corrections = ($this->corrections)();
+
+    expect(array_map(fn (CorrectionLine $l) => [$l->rate, $l->baseDeltaMinor, $l->vatDeltaMinor], $corrections[0]->lines ?? []))->toBe($lines)
+        ->and(DB::table(AccountantRefunds::TABLE)->value('ledger_state'))->toBe($lines === [] ? AccountantRefunds::LEDGER_NOT_RESERVED : AccountantRefunds::LEDGER_RESERVED)
+        ->and($this->fake->calls('POST'))->each(fn ($call) => $call->not->toMatchObject(['path' => '/books/v3/creditnotes']));
+})->with([
+    'the whole invoice' => [12300, [['5', -2190, -110], ['23', -8130, -1870]]],
+    'a part' => [5000, []],
+]);
+
+it('reserves a part of an invoice with a single rate, split at that rate', function () {
+    ($this->refund)(azohoRefund(5000), ['refund' => ['export' => 'accountant']]);
+    [$reserved] = ($this->corrections)();
+
+    expect(array_map(fn (CorrectionLine $l) => [$l->rate, $l->baseDeltaMinor, $l->vatDeltaMinor], $reserved->lines))->toBe([['23', -4065, -935]])
+        ->and($reserved->blockedCode)->toBe(LedgerCorrections::ACCOUNTANT_ISSUES);
+});
+
+it('keeps a refusal of the ledger with the task and shows it there, and the task still opens', function () {
+    // A manager corrected the invoice first.
+    (new CorrectionLedger())->reserve(new Correction($this->original, 'manager', 'm1', 'EUR', [new CorrectionLine('23', -5000, -1150)]));
+    $outcome = ($this->refund)(azohoRefund(), ['refund' => ['export' => 'accountant']]);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+    $review = DB::table('azoho_reviews')->where(['code' => 'ZOHO_CREDIT_NOTE_TASK', 'status' => 'open'])->first();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt[0]['accountant_task'] ?? $outcome->receipt['accountant_task'] ?? null)->toBe((int) $task->id)
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => AccountantRefunds::LEDGER_REFUSED, 'ledger_refusal' => 'exceeds_correctable', 'correction_id' => null])
+        ->and(json_decode($review->details, true))->toMatchArray(['ledger_refusal' => 'exceeds_correctable'])
+        ->and(AccountantRefunds::details($task))->toMatchArray(['ledger_refusal' => 'exceeds_correctable'])
+        ->and(array_column(($this->corrections)(), 'source'))->toBe(['manager']);
+});
+
+it('reserves nothing twice for the same task, and reserves once Zoho answers the invoice when the refund comes again', function () {
+    $package = ['refund' => ['export' => 'accountant']];
+    $this->fake->inject(Fault::serverError(), 'GET', '/books/v3/invoices/' . $this->invoiceId, 5);
+    ($this->refund)(azohoRefund(), $package);
+
+    expect(($this->corrections)())->toBe([])
+        ->and(DB::table(AccountantRefunds::TABLE)->value('ledger_state'))->toBeNull();
+
+    $this->fake->state()->faults = [];
+    ($this->refund)(azohoRefund(), $package);
+    ($this->refund)(azohoRefund(), $package);
+
+    expect(($this->corrections)())->toHaveCount(1)
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(1)
+        ->and(DB::table(AccountantRefunds::TABLE)->value('ledger_state'))->toBe(AccountantRefunds::LEDGER_RESERVED);
+});
+
+it('records a credit note of another total than the task reserved by the ledger\'s document_mismatch path once it is approved', function () {
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(), $package);
+    [$reserved] = ($this->corrections)();
+    // Only the first line, 100.00 of 123.00.
+    $invoice = $this->fake->record('invoices', $this->invoiceId);
+    $books = $this->services['clients']->forConnection($this->connection);
+    $books->post('/creditnotes', ['customer_id' => $invoice['customer_id'], 'date' => '2026-12-12', 'invoice_id' => $this->invoiceId, 'reference_number' => 'REFUND-f0c1d2e3-0000-4000-8000-000000000002',
+        'is_inclusive_tax' => true, 'line_items' => [array_intersect_key($invoice['line_items'][0], array_flip(['item_id', 'name', 'quantity', 'rate', 'tax_id']))]]);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+
+    expect(DB::table(AccountantRefunds::TABLE)->value('status'))->toBe(AccountantRefunds::DIFFERS)
+        ->and(($this->corrections)())->toHaveCount(1);
+
+    azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Shipping kept.');
+    [$abandoned, $issued] = ($this->corrections)() + [null, null];
+
+    expect($abandoned)->toMatchObject(['id' => $reserved->id, 'status' => CorrectionRecord::ABANDONED, 'reasonCode' => LedgerCorrections::TOTAL_DIFFERS])
+        ->and($issued)->toMatchObject(['key' => $this->key . '/2', 'status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL, 'actor' => 'manager:7', 'netMinor' => -10000]);
+});
+
+it('frees what a task reserved when it ends with no credit note, with a reason', function () {
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(), $package);
+    $tasks = azohoRefunds($this->services, $this->shop, $package)['accountant'];
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    expect(fn () => $tasks->release($this->connection, $task, ' '))->toThrow(\Elcreator\aZoho\Exceptions\ValidationException::class)
+        ->and($tasks->release($this->connection, $task))->toBeTrue()
+        ->and(($this->corrections)()[0])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => LedgerCorrections::TASK_ENDED])
+        ->and(DB::table(AccountantRefunds::TABLE)->value('ledger_state'))->toBe(AccountantRefunds::LEDGER_RELEASED)
+        ->and($tasks->release($this->connection, $task))->toBeFalse()
+        ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(12300);
+});
+
+it('opens the accountant\'s task without the ledger, reserving nothing', function () {
+    Schema::drop('afina_document_correction_settlements');
+    Schema::drop('afina_document_correction_lines');
+    Schema::drop('afina_document_corrections');
+    $outcome = ($this->refund)(azohoRefund(), ['refund' => ['export' => 'accountant']]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => null]);
+});
+
+it('takes the credit note of a task from Zoho\'s invoice only when the invoice adds up', function () {
+    $line = fn (string $taxId, float $percent, float $total) => ['tax_id' => $taxId, 'tax_percentage' => $percent, 'item_total' => $total];
+    $invoice = ['currency_code' => 'EUR', 'is_inclusive_tax' => false, 'total' => 123.0, 'line_items' => [$line('t23', 23.0, 100.0)], 'taxes' => [['tax_id' => 't23', 'tax_amount' => 23.0]]];
+
+    expect(LedgerCorrections::fromInvoice($invoice, 12300, 'EUR'))->toBe(['23' => [-10000, -2300]])
+        ->and(LedgerCorrections::fromInvoice($invoice, 12301, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice($invoice, 12300, 'CZK'))->toBeNull()
+        // A shipping charge outside the lines.
+        ->and(LedgerCorrections::fromInvoice(['total' => 128.0] + $invoice, 12800, 'EUR'))->toBeNull()
+        // A tax the lines do not tell the rate of.
+        ->and(LedgerCorrections::fromInvoice(['taxes' => [['tax_id' => 'other', 'tax_amount' => 23.0]]] + $invoice, 12300, 'EUR'))->toBeNull()
+        // An untaxed line beside a taxed one is a second rate.
+        ->and(LedgerCorrections::fromInvoice(['total' => 133.0, 'line_items' => [$line('t23', 23.0, 100.0), ['item_total' => 10.0]]] + $invoice, 13300, 'EUR'))
+        ->toBe(['0' => [-1000, 0], '23' => [-10000, -2300]])
+        ->and(LedgerCorrections::fromInvoice(['total' => 133.0, 'line_items' => [$line('t23', 23.0, 100.0), ['item_total' => 10.0]]] + $invoice, 5000, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['line_items' => []] + $invoice, 12300, 'EUR'))->toBeNull();
+});
+
 it('works without the ledger: an older aFina, or one whose migrations have not made its tables', function () {
     $refunds = azohoRefunds($this->services, $this->shop, ['refund' => ['export' => 'auto']])['refunds'];
     Schema::drop('afina_document_correction_settlements');
@@ -465,4 +606,12 @@ function azohoNeedsWithdraw(object $t): void
     if (!method_exists(CorrectionLedger::class, 'withdraw') || !defined(Settlement::class . '::APPLIED')) {
         $t->markTestSkipped('This aFina cannot withdraw a correction or settle an applied credit (ACC-12w, ACC-12s).');
     }
+}
+
+/** The invoice in Zoho with its shipping line at 5%: 100.00 at 23% and 23.00 at 5%, prices with tax. */
+function azohoTwoRates(object $t): void
+{
+    $invoice = &$t->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$t->invoiceId];
+    $invoice['line_items'][1] = array_replace($invoice['line_items'][1], ['tax_id' => '9000000000113', 'tax_name' => 'VAT 5%', 'tax_percentage' => 5]);
+    $invoice['taxes'] = [['tax_id' => '9000000000111', 'tax_name' => 'VAT 23%', 'tax_amount' => 18.7], ['tax_id' => '9000000000113', 'tax_name' => 'VAT 5%', 'tax_amount' => 1.1]];
 }

@@ -47,6 +47,8 @@ final class LedgerCorrections
     public const VOIDED = 'issuer_voided';
     /** A top-up under a refund that settled the correction before, which the ledger cannot add. */
     public const TOP_UP_UNSUPPORTED = 'top_up_unsupported';
+    /** The accountant's task ended with no credit note. */
+    public const TASK_ENDED = 'accountant_task_ended';
     private const MAX_KEYS = 20;
     private const MAX_KEY = 191;
 
@@ -188,6 +190,95 @@ final class LedgerCorrections
         }
 
         return ['id' => $record->id, 'key' => $live];
+    }
+
+    /**
+     * Holds the credit note the accountant is to make, blocked at once: aFina shows it as due by the accountant, not as free
+     * room. One reserved under the key already is only blocked.
+     *
+     * @param array<string, array{0: int, 1: int}> $rates signed tax base and VAT per VAT rate, in minor units
+     * @return string the id of the correction
+     * @throws CorrectionException
+     */
+    public function reserveBlocked(string $originalId, string $key, string $currency, array $rates, string $reason): string
+    {
+        $id = $this->pending($originalId, $key)
+            ?? $this->ledger->reserve(new Correction($originalId, self::SOURCE, $this->liveKey($originalId, $key), $currency, self::lines($rates), reasonCode: $reason))->id;
+        $this->block($id, self::ACCOUNTANT_ISSUES);
+
+        return $id;
+    }
+
+    /**
+     * Tax base and VAT per VAT rate of a credit note for `$amountMinor` of the invoice, below zero, taken from Zoho's invoice:
+     * the whole invoice at each of its rates, or a part of an invoice with a single rate split at that rate. Null for a part
+     * of an invoice with several rates, whose lines are the accountant's choice, and whenever the invoice does not add up:
+     * a tax without a rate, a shipping charge or an adjustment outside the lines, another currency.
+     *
+     * @param array<string, mixed> $invoice Zoho's answer for the invoice
+     * @return array<string, array{0: int, 1: int}>|null
+     */
+    public static function fromInvoice(array $invoice, int $amountMinor, string $currency): ?array
+    {
+        $exponent = CurrencyTable::exponent($currency);
+
+        if ($exponent === null || $amountMinor <= 0 || strtoupper((string) ($invoice['currency_code'] ?? '')) !== strtoupper($currency) || !is_numeric($invoice['total'] ?? null)) {
+            return null;
+        }
+
+        $minor = static fn (mixed $value) => Money::fromDecimalString(Decimal::round(Decimal::of($value), $exponent), $currency)->amount_minor;
+        $rateOf = [];
+        $sums = [];
+
+        foreach ((array) ($invoice['line_items'] ?? []) as $line) {
+            $taxId = is_array($line) ? (string) ($line['tax_id'] ?? '') : '';
+
+            if (!is_array($line) || !is_numeric($line['item_total'] ?? null) || ($taxId !== '' && !is_numeric($line['tax_percentage'] ?? null))) {
+                return null;
+            }
+
+            $rate = $taxId === '' ? '0' : Decimal::of($line['tax_percentage']);
+            $rate = str_contains($rate, '.') ? rtrim(rtrim($rate, '0'), '.') : $rate;
+
+            if (preg_match('/^\d{1,3}(\.\d{1,4})?$/D', $rate) !== 1 || ($taxId !== '' && ($rateOf[$taxId] ??= $rate) !== $rate)) {
+                return null;
+            }
+
+            $sums[$rate] = [($sums[$rate][0] ?? 0) + $minor($line['item_total']), $sums[$rate][1] ?? 0];
+        }
+
+        foreach ((array) ($invoice['taxes'] ?? []) as $tax) {
+            $rate = is_array($tax) ? $rateOf[(string) ($tax['tax_id'] ?? '')] ?? null : null;
+
+            if ($rate === null || !is_numeric($tax['tax_amount'] ?? null)) {
+                return null;
+            }
+
+            $sums[$rate][1] += $minor($tax['tax_amount']);
+        }
+
+        // Zoho's line totals include the tax when its prices do.
+        $inclusive = (bool) ($invoice['is_inclusive_tax'] ?? false);
+        $rates = array_map(static fn (array $s) => [$inclusive ? $s[0] - $s[1] : $s[0], $s[1]], $sums);
+        $total = $minor($invoice['total']);
+
+        if ($rates === [] || array_sum(array_map(static fn (array $r) => $r[0] + $r[1], $rates)) !== $total || $amountMinor > $total) {
+            return null;
+        }
+
+        if ($amountMinor !== $total) {
+            if (count($rates) !== 1) {
+                return null;
+            }
+
+            $rate = (string) array_key_first($rates);
+            $vat = (int) Decimal::round(bcdiv(Decimal::mul((string) $amountMinor, $rate), Decimal::add('100', $rate), Decimal::SCALE), 0);
+            $rates = [$rate => [$amountMinor - $vat, $vat]];
+        }
+
+        ksort($rates);
+
+        return array_map(static fn (array $r) => [-$r[0], -$r[1]], $rates);
     }
 
     /**

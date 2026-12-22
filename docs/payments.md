@@ -125,6 +125,8 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   ledger; with `false` each part waits for a person in aFina.
 - A payment deleted in Zoho is reported as reversed, one taken off the invoice as deallocated, and another amount is reported as
   it is now. aFina keeps the money it recorded and asks the accountant to settle the difference there, instead of aZoho's report.
+- A payment that waits in aFina's review and later fails an import check in Zoho (another customer, another currency, a date ahead) is
+  reported as deallocated, which closes the review so nobody approves it; it opens again when the payment passes the checks.
 - Payments aZoho sends to Zoho are recorded as aFina's own (`ExternalOrigins`), so they are never adopted back, also when they
   are read before aZoho knows their answer. A payment aFina adopted from Zoho is never sent there.
 

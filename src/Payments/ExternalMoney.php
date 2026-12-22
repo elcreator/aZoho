@@ -96,10 +96,10 @@ final class ExternalMoney
      *
      * @return string {@see self::UNKNOWN} when the ledger never had it
      */
-    public function withdraw(Connection $connection, string $paymentId, string $invoiceId, string $how): string
+    public function withdraw(Connection $connection, string $paymentId, string $invoiceId, string $how, ?string $evidence = null): string
     {
         return ($this->ledger)()->withdraw($connection->environment(), $connection->id(), PaymentRows::organization($connection), ExternalMovement::PAYMENT, $paymentId, $invoiceId,
-            $how === self::DEALLOCATED ? ExternalMoneyLedger::DEALLOCATED : ExternalMoneyLedger::REVERSED)->status;
+            $how === self::DEALLOCATED ? ExternalMoneyLedger::DEALLOCATED : ExternalMoneyLedger::REVERSED, $evidence)->status;
     }
 
     /** Binds the invoice to the order as the ledger reads orders; null when the invoice id does not fit a reference. */

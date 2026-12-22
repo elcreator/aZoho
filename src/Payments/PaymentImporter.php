@@ -595,7 +595,18 @@ final class PaymentImporter
         if ($row->money_id !== null && $this->ledger() !== null) {
             $captured = $this->block($connection, $payment, $state) === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
 
-            return is_array($captured) ? $this->captured($connection, $document, $save, $captured, $payment, $state) : $row->status;
+            if (is_array($captured)) {
+                return $this->captured($connection, $document, $save, $captured, $payment, $state);
+            }
+
+            // What Zoho shows no longer passes the checks: the review the ledger holds is closed, so that nobody approves it. It opens again when the payment passes them.
+            if ($row->status === PaymentRows::EXTERNAL && $state['order'] !== null && in_array($flaw = $this->flaw($connection, $payment, $state), ['customer', 'currency', 'date'], true)) {
+                $this->ledger()->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:' . $flaw);
+
+                return $save(['status' => PaymentRows::GONE])->status;
+            }
+
+            return $row->status;
         }
 
         // While it is not known what became of a payment aZoho sends, this one may be it. After a day a person is asked.
@@ -671,11 +682,23 @@ final class PaymentImporter
         return match (true) {
             !$state['complete'] => 'list',
             $state['block'] !== null => $state['block'],
+            default => $this->flaw($connection, $payment, $state) ?? ($state['shop'] === null || $state['invoice_total'] === null ? 'shop_payments' : null),
+        };
+    }
+
+    /**
+     * What is wrong with the payment itself, whatever the rest of the invoice is.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $state
+     */
+    private function flaw(Connection $connection, array $payment, array $state): ?string
+    {
+        return match (true) {
             !$payment['customer'] => 'customer',
             $payment['currency'] === '' || $payment['currency'] !== $state['currency'] || $payment['currency'] !== strtoupper($state['order']->currency) => 'currency',
             $payment['amount'] === null => 'amount',
             $payment['paid_on'] === null || $payment['paid_on'] > $this->clients->clock()->now()->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d') => 'date',
-            $state['shop'] === null || $state['invoice_total'] === null => 'shop_payments',
             default => null,
         };
     }

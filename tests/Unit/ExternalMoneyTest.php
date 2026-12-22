@@ -120,6 +120,39 @@ it('adds up parts by itself, or leaves them to aFina\'s review with `payments.im
         ->and(($this->open)())->toBe([]);
 })->with(['on' => [true], 'off' => [false]]);
 
+it('closes the review of a payment that no longer passes the import checks, and opens it again when it does', function (array $edit) {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'review', 'code' => ExternalMoneyLedger::PARTIAL])->and(($this->row)()->status)->toBe('external');
+
+    $back = array_intersect_key($this->fake->record('customerpayments', $payment), $edit);
+    ($this->edit)('customerpayments', $payment, $edit);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    // Nobody can approve what Zoho no longer shows as a payment of this invoice.
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'deallocated', 'code' => null])->and(($this->row)()->status)->toBe('gone')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toContain('deallocated');
+
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0]->state)->toBe('deallocated');
+
+    ($this->edit)('customerpayments', $payment, $back);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'review', 'code' => ExternalMoneyLedger::PARTIAL])->and(($this->row)()->status)->toBe('external')
+        ->and(($this->captures)())->toBe([]);
+})->with([
+    'date ahead' => [['date' => '2026-12-31']],
+    'other customer' => [['customer_id' => 'other-customer']],
+]);
+
 it('takes over the order a person chose in aFina\'s review on the next read', function () {
     $invoice = ($this->export)();
     ($this->enter)([$invoice => 23.0]);

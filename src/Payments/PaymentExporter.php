@@ -200,6 +200,13 @@ final class PaymentExporter
                     try {
                         return $this->send($client, $connection, $event, $fact, $amount, $invoices, $foreign);
                     } catch (AZohoException $e) {
+                        $status = $e->context['http_status'] ?? null;
+
+                        // Zoho answered that it made nothing, and no earlier request of this payment can still land.
+                        if (!$asked && !$e instanceof InDoubtException && is_int($status) && $status >= 400 && $status < 500) {
+                            ExternalMoney::failed($connection, self::origin($event, $fact));
+                        }
+
                         if (!$asked || $e instanceof InDoubtException) {
                             throw $e;
                         }
@@ -421,13 +428,6 @@ final class PaymentExporter
         try {
             $payment = self::state($client->post('/customerpayments', $payload)->json('payment', []));
         } catch (AZohoException $e) {
-            $status = $e->context['http_status'] ?? null;
-
-            // Zoho answered that it made nothing; without an answer it may have.
-            if (!$e instanceof InDoubtException && is_int($status) && $status >= 400 && $status < 500) {
-                ExternalMoney::failed($connection, self::origin($event, $fact));
-            }
-
             // Zoho refuses the invoice of another customer; one moved since it was read waits for a person like one seen before.
             if (in_array($e->context['http_status'] ?? null, [400, 404, 409, 422], true)) {
                 $this->assertInvoices($connection, array_column($invoices, 'order'));

@@ -417,7 +417,8 @@ final class PaymentImporter
 
         foreach ($listed['complete'] ? $rows : [] as $paymentId => $row) {
             if ($row->origin === PaymentRows::ZOHO && !isset($listed['payments'][$paymentId])) {
-                $this->missing($connection, $document, $row, $gone[(string) $paymentId] ?? null);
+                // One that still names the invoice is read again soon.
+                $this->missing($connection, $document, $row, $gone[(string) $paymentId] ?? null) || $wait[] = self::WAIT_SECONDS;
             }
         }
 
@@ -817,16 +818,19 @@ final class PaymentImporter
             'now' => Minor::text($payment['amount'], $payment['currency'] === '' ? null : $payment['currency']), 'paid_on_now' => $payment['paid_on']]);
     }
 
-    private function missing(Connection $connection, object $document, object $row, ?string $how = null): void
+    /** @return bool false when the ledger has the payment and it is not known yet how it left the invoice */
+    private function missing(Connection $connection, object $document, object $row, ?string $how = null): bool
     {
         if ($row->money_id !== null && ($ledger = $this->ledger()) !== null && in_array($row->status, [PaymentRows::CAPTURED, PaymentRows::EXTERNAL], true)) {
             // aFina's review shows what it changes; without knowing how it left, it is asked again in the next run.
-            if ($how !== null) {
-                $ledger->withdraw($connection, (string) $row->payment_id, (string) $document->zoho_id, $how);
-                $this->rows->update($row, $row->status === PaymentRows::EXTERNAL ? ['status' => PaymentRows::GONE] : ['problem' => 'removed']);
+            if ($how === null) {
+                return $row->problem === 'removed';
             }
 
-            return;
+            $ledger->withdraw($connection, (string) $row->payment_id, (string) $document->zoho_id, $how);
+            $this->rows->update($row, $row->status === PaymentRows::EXTERNAL ? ['status' => PaymentRows::GONE] : ['problem' => 'removed']);
+
+            return true;
         }
 
         if ($row->status === PaymentRows::CAPTURED) {
@@ -835,6 +839,8 @@ final class PaymentImporter
             $this->rows->update($row, ['status' => PaymentRows::GONE]);
             $this->reviews->settled($connection, self::subject((string) $document->zoho_id, (string) $row->payment_id), 'The payment is no longer on the invoice.');
         }
+
+        return true;
     }
 
     /** @param array<string, scalar|null> $details */

@@ -17,6 +17,10 @@ use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
+    if (!class_exists(ExternalMoneyLedger::class)) {
+        $this->markTestSkipped('This aFina has no ledger of external money.');
+    }
+
     azohoBoot();
     $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
     $this->http = azohoHttp($this->fake);
@@ -279,4 +283,40 @@ it('works as before while aFina\'s migrations have not made the ledger\'s tables
 
     expect($this->fake->records('customerpayments'))->toHaveCount(2)->and(($this->captures)('814'))->toBe([12300])
         ->and(($this->row)())->toMatchObject(['status' => 'captured', 'money_id' => null]);
+});
+
+it('keeps the attempt open when Zoho refuses a payment after an earlier request got no answer', function () {
+    $this->fake->inject(\Elcreator\aZoho\Testing\Fault::timeout(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+    $this->fake->inject(\Elcreator\aZoho\Testing\Fault::rateLimited(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+
+    expect(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe(['attempt']);
+});
+
+it('reads a payment of the ledger again soon when the invoice no longer lists it but the payment still names it', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    // The list leaves it out once; the payment itself still names the invoice.
+    $state = 'waiting';
+    $this->http->globalRequestMiddleware(function ($request) use (&$state, $invoice) {
+        $state === 'waiting' && $request->getMethod() === 'GET' && $request->getUri()->getPath() === "/books/v3/invoices/{$invoice}/payments" && $state = 'asked';
+
+        return $request;
+    });
+    $this->http->globalResponseMiddleware(function ($response) use (&$state) {
+        if ($state !== 'asked') {
+            return $response;
+        }
+
+        $state = 'done';
+
+        return new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode(['payments' => []] + json_decode((string) $response->getBody(), true)));
+    });
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->movements)()[0]->state)->toBe('adopted')
+        ->and(DB::table('azoho_documents')->where('zoho_id', $invoice)->value('payments_next_at'))->not->toBeNull();
 });

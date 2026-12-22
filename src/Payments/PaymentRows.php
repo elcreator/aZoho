@@ -36,6 +36,9 @@ final class PaymentRows
     public const HELD = 'held';
     public const CAPTURED = 'captured';
 
+    /** Waits for a person in aFina's review of money recorded in an accounting service. */
+    public const EXTERNAL = 'external';
+
     /** A person said that it is no other money than the shop has. */
     public const DISMISSED = 'dismissed';
 

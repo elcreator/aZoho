@@ -1,0 +1,161 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aZoho\Payments;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\External\AdoptionTarget;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFina\References\ExternalIdentity;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aZoho\Connections\ZohoConnections;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * Payments entered in Zoho, told to aFina's ledger of money recorded in an accounting service (ACC-07), and where the
+ * payments aZoho sends to Zoho came from. The only place that names the kernel's `Finance\External` classes, so an aFina
+ * without them never loads it: make() answers null and the static methods do nothing.
+ *
+ * A payment is one movement per invoice it is applied to: the Zoho payment id with the invoice id as its allocation.
+ * Zoho does not document whether `invoice_payment_id` survives an edit of the payment, and a payment applies to an
+ * invoice once, so the invoice id is the stable allocation.
+ */
+final class ExternalMoney
+{
+    /** What the ledger did, as its AdoptionResult names it. */
+    public const ADOPTED = 'adopted';
+    public const MATCHED = 'matched';
+    public const UNCHANGED = 'unchanged';
+    public const REVIEW = 'review';
+    public const OWN_EXPORT = 'own_export';
+    public const DECLINED = 'declined';
+    public const CHANGED = 'changed';
+    public const UNKNOWN = 'unknown';
+
+    public const REVERSED = 'reversed';
+    public const DEALLOCATED = 'deallocated';
+
+    /**
+     * A reference from the Zoho invoice to its order as Finance names the order (`order` with its source), one per
+     * invoice: aZoho's invoice reference names the order `<source>.order`, which the ledger does not read as that order.
+     */
+    public const BINDING = 'zoho.books.invoice_order';
+
+    private bool $installed = false;
+
+    /** @param \Closure(): ExternalMoneyLedger $ledger the container's, which carries the recognisers of the shop's receipts */
+    private function __construct(private readonly \Closure $ledger, private readonly ExternalReferenceRepository $references)
+    {
+    }
+
+    public static function available(): bool
+    {
+        return class_exists(ExternalMoneyLedger::class);
+    }
+
+    /** @param \Closure(string): object $make resolves a class from the container */
+    public static function make(\Closure $make, ExternalReferenceRepository $references): ?self
+    {
+        return self::available() ? new self(static fn () => $make(ExternalMoneyLedger::class), $references) : null;
+    }
+
+    /** Whether aFina's migrations made the ledger's tables. */
+    public function installed(): bool
+    {
+        return $this->installed = $this->installed || Schema::hasTable(ExternalMoneyLedger::TABLE);
+    }
+
+    /**
+     * Reports a payment applied to one invoice of an order.
+     *
+     * @return array{status: string, state: string, movement: string, payment: ?string, code: ?string}
+     */
+    public function observe(Connection $connection, OrderSnapshot $order, object $document, string $paymentId, Money $money, string $occurredAt, string $method, string $kind,
+        ?string $reference, bool $partialAllowed): array
+    {
+        $invoiceId = (string) $document->zoho_id;
+        $target = new AdoptionTarget(self::order($order), PaymentRows::organization($connection), strtoupper($order->currency), $order->total->amount_minor,
+            $this->bind($connection, $order, $document), mb_strcut((string) $document->zoho_number, 0, 191));
+        $result = ($this->ledger)()->observe(new ExternalMovement(PaymentImporter::SOURCE, $connection->id(), $connection->environment(), PaymentRows::organization($connection),
+            ExternalMovement::PAYMENT, $paymentId, $money, [$target], $invoiceId, partialAllowed: $partialAllowed, occurredAt: $occurredAt, methodCode: $method,
+            ledgerKind: $kind, reference: $reference === null || trim($reference) === '' ? null : mb_strcut(trim($reference), 0, 191)));
+
+        return ['status' => $result->status, 'state' => $result->state, 'movement' => $result->movementId, 'payment' => $result->paymentId, 'code' => $result->code];
+    }
+
+    /**
+     * The payment was deleted in Zoho ({@see self::REVERSED}) or no longer applies to the invoice ({@see self::DEALLOCATED}).
+     *
+     * @return string {@see self::UNKNOWN} when the ledger never had it
+     */
+    public function withdraw(Connection $connection, string $paymentId, string $invoiceId, string $how): string
+    {
+        return ($this->ledger)()->withdraw($connection->environment(), $connection->id(), PaymentRows::organization($connection), ExternalMovement::PAYMENT, $paymentId, $invoiceId,
+            $how === self::DEALLOCATED ? ExternalMoneyLedger::DEALLOCATED : ExternalMoneyLedger::REVERSED)->status;
+    }
+
+    /** Binds the invoice to the order as the ledger reads orders; null when the invoice id does not fit a reference. */
+    private function bind(Connection $connection, OrderSnapshot $order, object $document): ?ExternalIdentity
+    {
+        $invoiceId = (string) $document->zoho_id;
+
+        if ($invoiceId === '' || strlen($invoiceId) > 64) {
+            return null;
+        }
+
+        $this->references->attach(new ReferenceBinding(new ReferenceQuery(ZohoConnections::PROVIDER, self::BINDING, 'order', $order->localId, $connection->id(), $connection->environment(),
+            $order->source, $invoiceId), $invoiceId));
+
+        return new ExternalIdentity(ZohoConnections::PROVIDER, self::BINDING, $invoiceId, $connection->id(), $connection->environment());
+    }
+
+    private static function order(OrderSnapshot $order): OrderIdentity
+    {
+        return new OrderIdentity($order->environment, $order->source, $order->localId);
+    }
+
+    /** Before aZoho sends a captured payment (by its Finance id) to Zoho. */
+    public static function exporting(Connection $connection, string $localRef, OrderSnapshot $order, Money $money): void
+    {
+        if (self::available()) {
+            (new ExternalOrigins())->exporting($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT,
+                self::order($order), $money);
+        }
+    }
+
+    /** Zoho made the payment with this id. */
+    public static function exported(Connection $connection, string $localRef, string $zohoId): void
+    {
+        if (self::available()) {
+            (new ExternalOrigins())->exported($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT, $zohoId);
+        }
+    }
+
+    /** Zoho made nothing for the attempt. */
+    public static function failed(Connection $connection, string $localRef): void
+    {
+        if (self::available()) {
+            (new ExternalOrigins())->failed($connection->environment(), $connection->id(), 'payment', $localRef);
+        }
+    }
+
+    /** False when the Finance payment was adopted from this connection: sending it there again would count it twice. */
+    public static function mayExport(string $connectionId, string $paymentId): bool
+    {
+        return !self::available() || $paymentId === '' || (new ExternalOrigins())->mayExport($connectionId, $paymentId);
+    }
+
+    /** Whether the Finance payment was adopted from this connection, also when a person chose its order in aFina. */
+    public static function adoptedFrom(string $connectionId, string $paymentId): bool
+    {
+        return self::available() && $paymentId !== '' && (new ExternalOrigins())->adoptedFrom($paymentId) === $connectionId;
+    }
+}

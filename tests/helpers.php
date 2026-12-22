@@ -710,15 +710,21 @@ function azohoRefundItem(array $services, Connection $connection): string
     return (string) $services['clients']->forConnection($connection)->post('/items', ['name' => 'Refund', 'rate' => 0])->json('item.item_id');
 }
 
-/** The status check of exported invoices, wired as the provider wires it; it takes payments over only with `$finance`. */
-function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Elcreator\aFina\Finance\Internal\InternalPayments $finance = null): \Elcreator\aZoho\Sync\StatusPoller
+/**
+ * The status check of exported invoices, wired as the provider wires it; it takes payments over only with `$finance`, through aFina's
+ * ledger of external money unless `$ledger` is false (an aFina without it) or a ledger of the test's own.
+ */
+function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Elcreator\aFina\Finance\Internal\InternalPayments $finance = null,
+    bool|\Elcreator\aFina\Finance\External\ExternalMoneyLedger $ledger = true): \Elcreator\aZoho\Sync\StatusPoller
 {
+    $money = $ledger === false || $finance === null ? null : \Elcreator\aZoho\Payments\ExternalMoney::make(static fn () => $ledger === true ? azohoMoneyLedger($finance) : $ledger,
+        new \Elcreator\aFina\References\ExternalReferenceRepository());
     ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package);
     $clock = $services['clients']->clock();
     $importer = new \Elcreator\aZoho\Payments\PaymentImporter(new \Elcreator\aZoho\Payments\PaymentRows($clock), new \Elcreator\aZoho\Review\Reviews($clock), $exporter, $orders,
         $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()),
         static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: 500),
-        azohoPackage($package), $services['logger']);
+        azohoPackage($package), $services['logger'], $money);
 
     ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package);
     $discovery = new \Elcreator\aZoho\Refunds\CreditNoteDiscovery($refunds, $accountant, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
@@ -726,6 +732,18 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
 
     return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $ledger, azohoPackage($package), $services['logger'], $importer, $discovery);
+}
+
+/** aFina's ledger of money recorded in an accounting service over the test's Finance, one per Finance as the container keeps it. */
+function azohoMoneyLedger(\Elcreator\aFina\Finance\Internal\InternalPayments $finance): \Elcreator\aFina\Finance\External\ExternalMoneyLedger
+{
+    static $ledgers;
+    $ledgers ??= new \WeakMap();
+    $registry = new \Elcreator\aFina\Finance\ProviderRegistry();
+    $registry->registerInternalSource(\Elcreator\aZoho\Payments\PaymentImporter::SOURCE);
+
+    return $ledgers[$finance] ??= new \Elcreator\aFina\Finance\External\ExternalMoneyLedger($finance, $registry, new \Elcreator\aFina\Finance\External\ExternalOrigins(),
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aFina\Finance\Payments\PaymentQueries());
 }
 
 /** The acceptance of differences, wired as the provider wires it. */

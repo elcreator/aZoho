@@ -77,6 +77,7 @@ use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
+use Elcreator\aZoho\Payments\ExternalMoney;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Payments\PaymentMethodCodes;
@@ -305,6 +306,7 @@ class aZohoServiceProvider extends ServiceProvider
             static fn (OrderSnapshot $order): array => $app->make(PaymentQueries::class)->forOrder($order->localId, $order->environment, $order->source, limit: PaymentImporter::RECORDS),
             self::package($app),
             $app->bound('log') ? $app->make('log') : null,
+            ExternalMoney::make(static fn (string $class) => $app->make($class), $app->make(ExternalReferenceRepository::class)),
         ));
         $this->app->singleton(RefundExporter::class, static fn ($app) => new RefundExporter(
             $app->make(InvoiceExporter::class),

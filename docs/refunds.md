@@ -189,7 +189,8 @@ since, nothing is guessed.
 
 With an aFina that has the correction ledger (`Documents\Corrections`) and its migrations run, aZoho tells it what each credit note
 changes, apart from the money that settles it. With an older aFina, or before its migrations ran, aZoho works as before and records
-nothing there. Each correction has the source `zoho` and the key `refund/<connection>/<refund>`, so a refund delivered again finds it.
+nothing there. Each correction has the source `zoho` and the key `refund/<connection>/<refund>`, so a refund delivered again finds it;
+a credit note made in Zoho for no task and recorded [later](#recording-older-credit-notes) has `creditnote/<connection>/<credit note>`.
 
 | When | In the ledger |
 | --- | --- |
@@ -233,6 +234,9 @@ Not covered yet:
   ([below](#recording-older-credit-notes)). Until then aFina counts them from their own totals as documents without a correction.
 - **A credit note recorded for no task that a task matches later**: the task's key differs from the one it was recorded under, so the
   ledger refuses it there as `conflict` and aZoho logs that. The correction stands under the credit note's own key.
+- **What settled an older credit note** is not told to the ledger: aZoho does not know the aFina refund of a credit note recorded by
+  the command below, so the ledger shows it as `settlement_due` until a person names it there. A task's credit note is settled by the
+  task's refund, as when it is matched.
 - **Credit notes the status check never found**, such as those the accountant made while `refund.export` was `off`, are not looked at by
   the command below: it knows only aZoho's own credit notes and those the status check found.
 
@@ -253,13 +257,16 @@ Its tax base and VAT per rate come from the credit note's own lines when they ad
 It skips, and counts in its last line: credit notes void, deleted or still a draft in Zoho (`void`, `deleted`, `draft`); one of a task
 that is still open, which is recorded when its comparison fits or is approved (`task_open`); one the status check has not compared yet
 (`unread`: run `azoho:poll` first); one of aZoho whose refund is still being delivered, which records it itself (`in_flight`); one applied
-to several invoices, as what it took from each is not known (`several_invoices`); and one of aZoho that aFina's documents do not hold
-(`no_document`). A refusal of the ledger, such as `exceeds_correctable` when the invoice has no room left for it, is printed for that
-credit note and the run goes on; a later run tries it once more, never in a loop.
+to several invoices, as what it took from each is not known (`several_invoices`); one of aZoho that aFina's documents do not hold
+(`no_document`); and one whose answer from Zoho cannot be read (`unreadable`). A credit note left unlinked while a task of its invoice,
+reference or customer is still open counts as `task_open` too, as it may still be that task's. A refusal of the ledger, such as `exceeds_correctable` when the invoice has no room left for it, is printed for that
+credit note and the run goes on; a later run tries it once more, never in a loop. A credit note for no task stays in aFina's documents
+when the ledger refuses it, and counts from its own total there.
 
 Each credit note it records is read once from Zoho, for its state now; one the ledger holds already is not read again. The run stops
 before the share of the day's budget the status check keeps (three quarters), and says so; run it again with `--apply` to go on after
-the last credit note it looked at. A run that reaches the end starts from the first one next time, and once everything is recorded it
+the last credit note it looked at. When Zoho does not answer, the run stops with the error and the next one goes on with that credit
+note. A dry run always starts from the first and moves nothing, so it reads the same credit notes again each time. A run that reaches the end starts from the first one next time, and once everything is recorded it
 prints `nothing to record`.
 
 ## When a refund waits for you

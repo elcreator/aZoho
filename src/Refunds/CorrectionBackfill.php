@@ -12,6 +12,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\DocumentChange;
 use Elcreator\aFina\Documents\DocumentConflictException;
 use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Documents\DocumentException;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
@@ -55,7 +56,7 @@ final class CorrectionBackfill
     public const MADE_BY_HAND = 'hand';
 
     /** What is skipped, counted by why. */
-    public const SKIPS = ['void', 'deleted', 'draft', 'task_open', 'unread', 'in_flight', 'several_invoices', 'no_document'];
+    public const SKIPS = ['void', 'deleted', 'draft', 'task_open', 'unread', 'in_flight', 'several_invoices', 'no_document', 'unreadable'];
 
     public function __construct(
         private readonly AccountantRefunds $accountant,
@@ -219,9 +220,10 @@ final class CorrectionBackfill
         }
 
         $task = $row->task_id === null ? null : $this->accountant->find((int) $row->task_id);
+        $open = $task === null && array_filter($this->accountant->candidates($connection, $row), static fn (object $t) => in_array($t->status, AccountantRefunds::OPEN, true)) !== [];
 
-        if ($task !== null && !in_array($task->status, [AccountantRefunds::MATCHED, AccountantRefunds::APPROVED], true)) {
-            // Not recorded before the comparison is approved.
+        if ($open || ($task !== null && !in_array($task->status, [AccountantRefunds::MATCHED, AccountantRefunds::APPROVED], true))) {
+            // Not recorded before the comparison is approved; one left unlinked, such as one that fits two tasks, may still be a task's.
             return self::skip($result, 'task_open');
         }
 
@@ -265,15 +267,16 @@ final class CorrectionBackfill
         try {
             $detail = $client->get('/creditnotes/' . rawurlencode($id))->json('creditnote');
         } catch (AZohoException $e) {
-            if (($e->context['http_status'] ?? null) !== 404) {
-                throw $e;
-            }
-
-            return [null, self::skip($result, 'deleted')];
+            return match (true) {
+                ($e->context['http_status'] ?? null) === 404 => [null, self::skip($result, 'deleted')],
+                // One answer that cannot be read must not hold up the rest at every run; a throttle or an outage stops the run.
+                $e instanceof TransientException && $e->errorCode === TransientException::INVALID_RESPONSE => [null, self::skip($result, 'unreadable')],
+                default => throw $e,
+            };
         }
 
         if (!is_array($detail) || (string) ($detail['creditnote_id'] ?? '') !== $id) {
-            throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the credit note.');
+            return [null, self::skip($result, 'unreadable')];
         }
 
         $status = (string) ($detail['status'] ?? '');
@@ -348,6 +351,9 @@ final class CorrectionBackfill
             $done = ['refused' => $e->reason];
         } catch (\InvalidArgumentException) {
             $done = ['refused' => 'invalid'];
+        } catch (DocumentException) {
+            // aFina's documents refused to hold it.
+            $done = ['refused' => 'document_refused'];
         }
 
         $result['notes'][] = $note + (isset($done['refused']) && !isset($done['id']) ? ['outcome' => 'refused', 'reason' => $done['refused']] : ['outcome' => 'recorded']);

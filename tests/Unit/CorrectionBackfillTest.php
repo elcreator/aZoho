@@ -18,6 +18,7 @@ use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\CorrectionsBackfillCommand;
+use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Refunds\AccountantRefunds;
@@ -26,6 +27,7 @@ use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
 use Elcreator\aZoho\Refunds\LedgerCorrections;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -93,6 +95,8 @@ it('records them by the external route with their document, issue day, evidence 
     expect(array_column($result['notes'], 'outcome'))->toBe(['recorded', 'recorded'])
         ->and($position->duties(CorrectionDuty::RECORD))->toBe([])
         ->and($position->documents)->toBe([])
+        // What settled them is not told: the aFina refund of an older credit note is not known to aZoho.
+        ->and(array_map(fn (CorrectionDuty $d) => $d->amountMinor, $position->duties(CorrectionDuty::SETTLE)))->toBe([10000, 2300])
         ->and($byKey[$this->key])->toMatchObject(['status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL, 'documentId' => $document($own)->id,
             'issuedOn' => '2026-12-12', 'actor' => LedgerCorrections::ACTOR, 'reasonCode' => 'refund', 'netMinor' => -10000,
             'evidence' => "Zoho credit note {$number($own)} (id {$own})"])
@@ -171,9 +175,33 @@ it('skips the credit note of a task still open, which waits for its comparison t
     ($this->poll)();
     $result = ($this->run)();
 
+    // One left unlinked, as when it fits two tasks, may still be the open task's.
+    DB::table('azoho_credit_notes')->update(['task_id' => null]);
+    $unlinked = ($this->run)();
+
     expect(DB::table(AccountantRefunds::TABLE)->value('status'))->toBe(AccountantRefunds::DIFFERS)
         ->and($result['notes'])->toBe([])
-        ->and($result['skipped']['task_open'])->toBe(1);
+        ->and($result['skipped']['task_open'])->toBe(1)
+        ->and($unlinked['notes'])->toBe([])
+        ->and($unlinked['skipped']['task_open'])->toBe(1);
+});
+
+it('counts a credit note whose answer cannot be read and goes on, and stops when Zoho does not answer', function () {
+    [$own, $hand] = ($this->seed)();
+    $this->fake->inject(Fault::invalidJson(200), 'GET', '/books/v3/creditnotes/' . $own);
+    $result = ($this->run)();
+
+    expect($result['skipped']['unreadable'])->toBe(1)
+        ->and(array_column($result['notes'], 'outcome', 'creditnote_id'))->toBe([$hand => 'recorded']);
+
+    $this->fake->inject(Fault::serverError(503), 'GET', '/books/v3/creditnotes/' . $own, 5);
+
+    expect(fn () => ($this->run)())->toThrow(AZohoException::class);
+
+    $this->fake->clearFaults();
+
+    // The next run goes on with the one it was reading.
+    expect(($this->run)()['notes'][0])->toMatchArray(['creditnote_id' => $own, 'outcome' => 'recorded']);
 });
 
 it('prints a refusal of the ledger per credit note and goes on with the next', function () {

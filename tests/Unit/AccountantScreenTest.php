@@ -89,8 +89,17 @@ it('lists the refunds left to the accountant and shows the reconciliation of one
         ->toContain('refund-tasks/queue')
         ->and($report)->toContain('Reconciliation of the refund of order 813')->toContain('Left on the credit note')->toContain('23.00')
         ->toContain('refund-tasks/' . $id . '/approve')->toContain('CN-00001')
+        ->toContain('aFina correction ledger')->toContain('reserved for the accountant')
         ->and(($this->html)(['view' => ZohoTab::REFUNDS, 'task' => $id], 8))->toContain('Left on the credit note')->not->toContain('/approve')
         ->and(($this->html)(['view' => ZohoTab::REFUNDS], 7))->not->toContain('refund-tasks/queue');
+});
+
+it('shows on the reconciliation that the ledger refused to reserve the task\'s credit note, and why', function () {
+    ($this->credit)(100.0);
+    $id = (string) ($this->task)()->id;
+    DB::table(AccountantRefunds::TABLE)->where('id', $id)->update(['ledger_state' => AccountantRefunds::LEDGER_REFUSED, 'correction_id' => null, 'ledger_refusal' => 'exceeds_correctable']);
+
+    expect(($this->html)(['view' => ZohoTab::REFUNDS, 'task' => $id]))->toContain('refused (exceeds_correctable); the task stays open');
 });
 
 it('names the refund left to the accountant on the order in the Orders view', function () {
@@ -246,7 +255,8 @@ it('prints the reconciliation of one refund and records its approval from the co
     $id = (string) ($this->task)()->id;
     [$code, $text] = $run(['task' => $id]);
 
-    expect($code)->toBe(0)->and($text)->toContain('Refund task ' . $id . ' of order 813')->toContain('| amount')->toContain('| ok');
+    expect($code)->toBe(0)->and($text)->toContain('Refund task ' . $id . ' of order 813')->toContain('| amount')->toContain('| ok')
+        ->toContain("aFina's correction ledger: reserved.");
 
     [$code, $text] = $run(['task' => $id, '--approve' => true, '--name' => 'Accountant', '--reason' => 'First one checked']);
 

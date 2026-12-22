@@ -456,7 +456,7 @@ it('keeps a refusal of the ledger with the task and shows it there, and the task
     $review = DB::table('azoho_reviews')->where(['code' => 'ZOHO_CREDIT_NOTE_TASK', 'status' => 'open'])->first();
 
     expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and($outcome->receipt[0]['accountant_task'] ?? $outcome->receipt['accountant_task'] ?? null)->toBe((int) $task->id)
+        ->and($outcome->receipt['accountant_task'])->toBe((int) $task->id)
         ->and($task)->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => AccountantRefunds::LEDGER_REFUSED, 'ledger_refusal' => 'exceeds_correctable', 'correction_id' => null])
         ->and(json_decode($review->details, true))->toMatchArray(['ledger_refusal' => 'exceeds_correctable'])
         ->and(AccountantRefunds::details($task))->toMatchArray(['ledger_refusal' => 'exceeds_correctable'])

@@ -269,7 +269,7 @@ final class PaymentImporter
             }
 
             $detail = $this->detail($client, (string) $paymentId);
-            $applied = array_filter(is_array($detail['invoices'] ?? null) ? $detail['invoices'] : [], static fn ($a) => is_array($a) && (string) ($a['invoice_id'] ?? '') === $id);
+            $applied = array_filter($detail['invoices'] ?? [], static fn (array $a) => (string) ($a['invoice_id'] ?? '') === $id);
 
             if ($detail === null || $applied === []) {
                 $gone[(string) $paymentId] = $detail === null ? ExternalMoney::REVERSED : ExternalMoney::DEALLOCATED;
@@ -331,8 +331,10 @@ final class PaymentImporter
             return ($e->context['http_status'] ?? null) === 404 ? null : throw $e;
         }
 
-        return is_array($payment) && (string) ($payment['payment_id'] ?? '') === $paymentId ? $payment
-            : throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the payment.');
+        // Without a valid list of the invoices it applies to, the payment would read as taken off every invoice.
+        return is_array($payment) && (string) ($payment['payment_id'] ?? '') === $paymentId && is_array($payment['invoices'] ?? null)
+            && array_filter($payment['invoices'], static fn ($a) => !is_array($a)) === [] ? $payment
+            : throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered without the payment or the invoices it applies to.');
     }
 
     /**

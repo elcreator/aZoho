@@ -211,6 +211,36 @@ it('withdraws a payment taken off the invoice as deallocated, and counts it agai
         ->and(($this->row)($payment)->problem)->toBeNull();
 });
 
+it('keeps a payment the invoice no longer lists when Zoho answers it without a list of invoices, and reads it again soon', function () {
+    $first = ($this->export)('813');
+    $second = ($this->export)('814');
+    $payment = ($this->enter)([$first => 123.0]);
+    ($this->poll)();
+    $applied = $this->fake->record('customerpayments', $payment)['invoices'][0];
+    ($this->edit)('customerpayments', $payment, ['invoices' => [['invoice_id' => $second, 'amount_applied' => 123.0] + $applied]]);
+    $asked = false;
+    $this->http->globalRequestMiddleware(function ($request) use (&$asked, $payment) {
+        $asked = $request->getMethod() === 'GET' && $request->getUri()->getPath() === "/books/v3/customerpayments/{$payment}";
+
+        return $request;
+    });
+    $this->http->globalResponseMiddleware(function ($response) use (&$asked) {
+        if (!$asked) {
+            return $response;
+        }
+
+        $body = json_decode((string) $response->getBody(), true);
+        unset($body['payment']['invoices']);
+
+        return new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode($body));
+    });
+    ($this->touch)($first);
+    ($this->poll)();
+
+    expect(($this->movements)()[0])->toMatchObject(['allocation_id' => $first, 'state' => 'adopted', 'code' => null])
+        ->and(DB::table('azoho_documents')->where('zoho_id', $first)->value('payments_next_at'))->not->toBeNull();
+});
+
 it('reports another amount to the ledger, which asks the accountant, and nothing when it is back', function () {
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 100.0]);

@@ -112,6 +112,27 @@ If a recorded payment is changed or removed in Zoho, or its invoice deleted, aZo
 as they are: correct the order by hand. The report closes by itself when the payment is in Zoho again as it was. A refund you enter in
 Zoho is not read.
 
+### With aFina's ledger of external money
+
+An aFina that keeps money recorded in an accounting service (`ExternalMoneyLedger`, aFina 0.1.82 and later) decides on a
+payment entered in Zoho itself, after aZoho's own checks above passed or you chose **Real payment**:
+
+- aZoho reports the payment for each invoice it is applied to: the Zoho payment id, the invoice id as its allocation, the
+  amount applied, the day, the reference number and the order of the invoice. aFina adopts it once, when the invoice is bound to
+  that one order and the amount fits what the order still owes. Otherwise it waits in aFina's Reviews under *Money recorded in
+  an accounting service*, where a person counts it for an order or not; aZoho takes that over when it reads the invoice again.
+- A payment that pays a part of what the order owes counts by itself while `payments.import_parts` is `true`, as without the
+  ledger; with `false` each part waits for a person in aFina.
+- A payment deleted in Zoho is reported as reversed, one taken off the invoice as deallocated, and another amount is reported as
+  it is now. aFina keeps the money it recorded and asks the accountant to settle the difference there, instead of aZoho's report.
+- Payments aZoho sends to Zoho are recorded as aFina's own (`ExternalOrigins`), so they are never adopted back, also when they
+  are read before aZoho knows their answer. A payment aFina adopted from Zoho is never sent there.
+
+A payment aZoho recorded from Zoho before the update keeps aZoho's own path: it is never reported to the ledger, so it is not
+counted twice, and its changes in Zoho are aZoho's reports as before. With an older aFina everything works as described above.
+
+Credit notes applied in Zoho and write-offs are not reported to the ledger yet.
+
 ### Settings
 
 `payments.import` is `auto`, `review` (asks about every payment) or `off`. What is entered while it is `off` is not recorded later

@@ -5,6 +5,13 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**Payments entered in Zoho through aFina's ledger of external money.** With an aFina that has it, a payment entered in Zoho that passes
+aZoho's checks is reported to that ledger per invoice instead of being captured by aZoho, so aFina adopts it once or asks a person in its
+Reviews. A payment deleted in Zoho or taken off the invoice is withdrawn there, another amount reported again. Payments aZoho sends are
+recorded as aFina's own and never adopted back; a payment adopted from Zoho is never sent there. Payments aZoho captured before keep their
+own path and are never reported. The new setting `payments.import_parts` (default `true`) keeps adding up parts by themselves. Run the
+migrations. See [Payments](docs/payments.md#with-afinas-ledger-of-external-money).
+
 **Credit notes in aFina's correction ledger.** With an aFina that has it, aZoho reserves each credit note there before it asks Zoho,
 records it once Zoho made it, takes the reservation back when Zoho refuses it, and settles it with the aFina refund that paid it back; a
 credit note the accountant made in Zoho is recorded by the external route. A reservation the ledger refuses sends nothing and parks the

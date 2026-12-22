@@ -56,6 +56,12 @@ final class CreditNoteDocuments
         return array_map('strval', $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereNotIn('status', [self::PENDING, InvoiceDocuments::DELETED])->pluck('zoho_id')->all());
     }
 
+    /** Whether a credit note aZoho made for the invoice was voided or deleted in Zoho since. */
+    public function withdrawn(Connection $connection, string $invoiceId): bool
+    {
+        return $this->rows($connection)->where('parent_zoho_id', $invoiceId)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->exists();
+    }
+
     /** Whether a credit note of the invoice was sent, or is about to be, that Zoho has not confirmed yet. */
     public function pending(Connection $connection, string $invoiceId): bool
     {
@@ -167,11 +173,15 @@ final class CreditNoteDocuments
             + ($creditNote === null ? ['status' => InvoiceDocuments::DELETED] : array_intersect_key($creditNote, ['status' => true, 'total' => true, 'balance' => true])));
     }
 
-    /** The credit note in aFina's registry, linked to the invoice it corrects, its order and its payment. */
-    public function register(Connection $connection, OrderSnapshot $order, ExternalReference $reference, IntegrationEvent $event): void
+    /**
+     * The credit note in aFina's registry, linked to the invoice it corrects, its order and its payment.
+     *
+     * @return string|null aFina's id of the credit note; null without a registry
+     */
+    public function register(Connection $connection, OrderSnapshot $order, ExternalReference $reference, IntegrationEvent $event): ?string
     {
         if ($this->registry === null) {
-            return;
+            return null;
         }
 
         $metadata = $reference->metadata ?? [];
@@ -182,7 +192,7 @@ final class CreditNoteDocuments
         $invoice = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $metadata['invoice_id']);
 
         try {
-            $this->registry->record(new DocumentChange(
+            return $this->registry->record(new DocumentChange(
                 provider: ZohoConnections::PROVIDER,
                 environment: $connection->environment(),
                 kind: LegalDocument::CREDIT_NOTE,
@@ -199,10 +209,12 @@ final class CreditNoteDocuments
                     $event->source_entity_type === 'payment' ? DocumentLink::payment($event->source_entity_id, 'refund') : null,
                 ])),
                 identifiers: (string) $metadata['customer_id'] !== '' ? [InvoiceDocuments::CONTACT_IDENTIFIER => (string) $metadata['customer_id']] : [],
-            ));
+            ))->document->id;
         } catch (DocumentConflictException $e) {
             $this->logger?->warning('aZoho: the credit note differs from the one recorded as issued', ['creditnote_id' => $reference->externalId, 'fields' => $e->fields]);
         }
+
+        return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $reference->externalId)?->id;
     }
 
     public function invoice(Connection $connection, string $invoiceId): \Illuminate\Database\Query\Builder

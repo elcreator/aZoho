@@ -88,6 +88,7 @@ use Elcreator\aZoho\Refunds\CreditNoteBuilder;
 use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
 use Elcreator\aZoho\Refunds\RefundBacklog;
 use Elcreator\aZoho\Refunds\CreditNoteDocuments;
+use Elcreator\aZoho\Refunds\LedgerCorrections;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Review\ZohoReviewSource;
@@ -317,7 +318,10 @@ class aZohoServiceProvider extends ServiceProvider
             // The cancellation of the order waits for a settled credit note.
             static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]),
             $app->make(AccountantRefunds::class),
+            $app->make(LedgerCorrections::class),
         ));
+        // Null with an aFina without the correction ledger: every caller then goes on without it.
+        $this->app->singleton(LedgerCorrections::class, static fn () => LedgerCorrections::make());
         $this->app->singleton(AccountantRefunds::class, static fn ($app) => new AccountantRefunds(
             $app->make(InvoiceExporter::class),
             $app->make(PaymentExporter::class),
@@ -330,6 +334,7 @@ class aZohoServiceProvider extends ServiceProvider
             static fn (string $source, string $order) => $app->make(Parking::class)->wake(['source' => $source, 'entity_type' => 'order', 'entity_id' => $order]),
             $app->bound('log') ? $app->make('log') : null,
             $app->make(ConnectionRepository::class),
+            $app->make(LedgerCorrections::class),
         ));
         // Bound, not left to the container: it gives an optional class that is not bound its default, null, and the
         // Zoho tab would then have no Refunds view.

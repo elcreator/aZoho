@@ -311,7 +311,7 @@ return [
     'refunds_checked' => 'Compared',
     'refunds_not_checked' => 'not yet',
     'refunds_ledger' => 'aFina correction ledger',
-    'refunds_ledger_reserved' => 'reserved for the accountant\'s credit note',
+    'refunds_ledger_reserved' => 'reserved for the accountant\'s credit note when the task opened',
     'refunds_ledger_not_reserved' => 'nothing reserved: the accountant chooses the lines',
     'refunds_ledger_refused' => 'refused (:reason); the task stays open',
     'refunds_ledger_released' => 'reservation released',

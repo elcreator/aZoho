@@ -213,7 +213,7 @@ final class LedgerCorrections
      * Tax base and VAT per VAT rate of a credit note for `$amountMinor` of the invoice, below zero, taken from Zoho's invoice:
      * the whole invoice at each of its rates, or a part of an invoice with a single rate split at that rate. Null for a part
      * of an invoice with several rates, whose lines are the accountant's choice, and whenever the invoice does not add up:
-     * a tax without a rate, a shipping charge or an adjustment outside the lines, another currency.
+     * a tax without a rate, a shipping charge or an adjustment outside the lines, a rate below zero, another currency.
      *
      * @param array<string, mixed> $invoice Zoho's answer for the invoice
      * @return array<string, array{0: int, 1: int}>|null
@@ -262,7 +262,9 @@ final class LedgerCorrections
         $rates = array_map(static fn (array $s) => [$inclusive ? $s[0] - $s[1] : $s[0], $s[1]], $sums);
         $total = $minor($invoice['total']);
 
-        if ($rates === [] || array_sum(array_map(static fn (array $r) => $r[0] + $r[1], $rates)) !== $total || $amountMinor > $total) {
+        $negative = array_filter($rates, static fn (array $r) => $r[0] < 0 || $r[1] < 0) !== [];
+
+        if ($rates === [] || $negative || array_sum(array_map(static fn (array $r) => $r[0] + $r[1], $rates)) !== $total || $amountMinor > $total) {
             return null;
         }
 

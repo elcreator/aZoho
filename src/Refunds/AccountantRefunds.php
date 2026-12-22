@@ -582,6 +582,9 @@ final class AccountantRefunds
             $update = ['ledger_state' => $id === null ? self::LEDGER_NOT_RESERVED : self::LEDGER_RESERVED, 'correction_id' => $id];
         } catch (CorrectionException $e) {
             $update = ['ledger_state' => self::LEDGER_REFUSED, 'ledger_refusal' => mb_substr($e->reason, 0, 64)];
+        } catch (\InvalidArgumentException) {
+            // Amounts of the invoice the ledger cannot take: the accountant's credit note counts from its own total.
+            $update = ['ledger_state' => self::LEDGER_NOT_RESERVED, 'correction_id' => null];
         } catch (AZohoException $e) {
             $this->logger?->warning('aZoho: Zoho did not answer the invoice of a refund task, so nothing is reserved for it', ['task' => (int) $task->id, 'code' => $e->errorCode]);
 

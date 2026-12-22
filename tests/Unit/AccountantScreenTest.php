@@ -89,7 +89,7 @@ it('lists the refunds left to the accountant and shows the reconciliation of one
         ->toContain('refund-tasks/queue')
         ->and($report)->toContain('Reconciliation of the refund of order 813')->toContain('Left on the credit note')->toContain('23.00')
         ->toContain('refund-tasks/' . $id . '/approve')->toContain('CN-00001')
-        ->toContain('aFina correction ledger')->toContain('reserved for the accountant')
+        ->toContain('aFina correction ledger')->toContain('reserved for the accountant')->toContain('when the task opened')
         ->and(($this->html)(['view' => ZohoTab::REFUNDS, 'task' => $id], 8))->toContain('Left on the credit note')->not->toContain('/approve')
         ->and(($this->html)(['view' => ZohoTab::REFUNDS], 7))->not->toContain('refund-tasks/queue');
 });

@@ -541,7 +541,20 @@ it('takes the credit note of a task from Zoho\'s invoice only when the invoice a
         ->and(LedgerCorrections::fromInvoice(['total' => 133.0, 'line_items' => [$line('t23', 23.0, 100.0), ['item_total' => 10.0]]] + $invoice, 13300, 'EUR'))
         ->toBe(['0' => [-1000, 0], '23' => [-10000, -2300]])
         ->and(LedgerCorrections::fromInvoice(['total' => 133.0, 'line_items' => [$line('t23', 23.0, 100.0), ['item_total' => 10.0]]] + $invoice, 5000, 'EUR'))->toBeNull()
-        ->and(LedgerCorrections::fromInvoice(['line_items' => []] + $invoice, 12300, 'EUR'))->toBeNull();
+        ->and(LedgerCorrections::fromInvoice(['line_items' => []] + $invoice, 12300, 'EUR'))->toBeNull()
+        // A discount line below zero at a rate of its own.
+        ->and(LedgerCorrections::fromInvoice(['total' => 113.0, 'line_items' => [$line('t23', 23.0, 100.0), ['item_total' => -10.0]]] + $invoice, 11300, 'EUR'))->toBeNull();
+});
+
+it('opens the accountant\'s task and reserves nothing when the invoice has amounts the ledger cannot take', function () {
+    $invoice = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['invoices'][$this->invoiceId];
+    $invoice['line_items'][0]['item_total'] = 1.0E+20;
+    $invoice['total'] = 1.0E+20;
+    $outcome = ($this->refund)(azohoRefund(), ['refund' => ['export' => 'accountant']]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->corrections)())->toBe([])
+        ->and(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => AccountantRefunds::LEDGER_NOT_RESERVED]);
 });
 
 it('works without the ledger: an older aFina, or one whose migrations have not made its tables', function () {

@@ -666,8 +666,9 @@ it('counts credits applied by hand beside the credit notes that still stand', fu
         'voided, one cent is missing' => [6000, [6000], $replace($void, 63.01), 6000, $exceeds],
         'deleted, the rest is enough' => [6000, [6000], $replace(null, 63.0), 6000, null],
         'deleted, one cent is missing' => [6000, [6000], $replace(null, 63.01), 6000, $exceeds],
-        'voided beside one that stands, the rest is enough' => [9000, [4000, 3000], $replace($void, 33.0), 6000, null],
-        'voided beside one that stands, one cent is missing' => [9000, [4000, 3000], $replace($void, 33.01), 6000, $exceeds],
+        // No more than the voided credit note leaves in aFina's correction ledger, which still counts it.
+        'voided beside one that stands, the rest is enough' => [7000, [4000, 3000], $replace($void, 53.0), 4000, null],
+        'voided beside one that stands, one cent is missing' => [7000, [4000, 3000], $replace($void, 53.01), 4000, $exceeds],
         'partly applied, the rest is enough' => [10000, [6000], fn () => null, 6300, null, true],
         'partly applied, one cent is missing' => [10000, [6000], fn () => null, 6301, $exceeds, true],
         'partly applied beside one by hand, the rest is enough' => [9000, [6000], fn ($t) => azohoHandCredits($t->fake, 36.0), 6000, null, true],

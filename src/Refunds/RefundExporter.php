@@ -629,7 +629,11 @@ final class RefundExporter
         try {
             return $ledger->reserve($original, LedgerCorrections::key($connection->id(), $refund), $currency, $rates, self::reason($refund))['id'];
         } catch (CorrectionException $e) {
-            if ($e->reason === 'exceeds_correctable' && $ledger->withdrawnCover($connection, $original, $this->documents->withdrawn($connection, $invoiceId), $rates)) {
+            $withdrawn = $e->reason === 'exceeds_correctable' ? $this->documents->withdrawn($connection, $invoiceId) : [];
+
+            // Another credit note of aZoho on its way may take the same room unreserved as well.
+            if ($withdrawn !== [] && !$this->documents->together($connection, $invoiceId, $refund)['pending']
+                && $ledger->withdrawnCover($connection, $original, $withdrawn, array_values(array_diff($this->documents->confirmed($connection, $invoiceId), $withdrawn)), $rates)) {
                 // The ledger keeps counting a credit note voided in Zoho after it was recorded; aZoho's own sum above does not.
                 // Unreserved, the credit note then shows in aFina's corrections as one a person has to look at.
                 return null;

@@ -35,6 +35,7 @@ use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\Minor;
 use Elcreator\aZoho\Support\Settings;
 
 /**
@@ -130,6 +131,7 @@ final class PaymentExporter
         if ($payment !== null) {
             // The run that recorded it may have ended before this.
             $this->rows->linked($connection, $payment);
+            ExternalMoney::exported($connection, self::origin($event, $fact), $payment->externalId);
             $this->refresh($connection, array_map(fn (OrderSnapshot $order) => $this->invoices->reference($order, $connection), $orders));
         } else {
             $captured = self::amount($event);
@@ -250,6 +252,7 @@ final class PaymentExporter
         }
 
         $sent = $this->attempt($fact, $connection) ?? [];
+        ExternalMoney::exported($connection, self::origin($event, $fact), (string) $result['zoho_id']);
         $reference = $this->attach($this->query($fact, $connection), (string) $result['zoho_id'],
             array_diff_key($sent, ['customer_id' => true]) + ['number' => (string) ($result['number'] ?? ''), 'adopted' => (bool) ($result['adopted'] ?? false)]);
         $this->rows->linked($connection, $reference);
@@ -410,10 +413,21 @@ final class PaymentExporter
         $sent += $foreign === [] ? [] : ['foreign' => $foreign];
         $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);
         $this->rows->sending($connection, $fact, $sent);
+        $first = $sent['invoices'][0];
+        $order = array_values(array_filter($invoices, static fn (array $row) => $row['reference']->externalId === $first['invoice_id']))[0]['order'];
+        // aFina holds a payment of the same amount seen in Zoho for the order until it knows whether this one was made.
+        ExternalMoney::exporting($connection, self::origin($event, $fact), $order, new Money((int) Minor::of($first['amount_applied'], $amount->currency), $amount->currency));
 
         try {
             $payment = self::state($client->post('/customerpayments', $payload)->json('payment', []));
         } catch (AZohoException $e) {
+            $status = $e->context['http_status'] ?? null;
+
+            // Zoho answered that it made nothing; without an answer it may have.
+            if (!$e instanceof InDoubtException && is_int($status) && $status >= 400 && $status < 500) {
+                ExternalMoney::failed($connection, self::origin($event, $fact));
+            }
+
             // Zoho refuses the invoice of another customer; one moved since it was read waits for a person like one seen before.
             if (in_array($e->context['http_status'] ?? null, [400, 404, 409, 422], true)) {
                 $this->assertInvoices($connection, array_column($invoices, 'order'));
@@ -634,6 +648,14 @@ final class PaymentExporter
      * The identity of the payment (§16.1), at most 64 characters as the reference table takes. Without a fact the
      * event stands for it: a redelivery keeps its id, and two captures may share the provider's reference.
      */
+    /** The Finance payment a Zoho payment is made for, as aFina's origins name it; a share sent later is a payment of its own. */
+    private static function origin(IntegrationEvent $event, string $fact): string
+    {
+        $payment = $event->source_entity_id !== '' ? $event->source_entity_id : 'event-' . $event->event_id;
+
+        return $fact === self::fact($event) ? $payment : $payment . ':' . $fact;
+    }
+
     public static function fact(IntegrationEvent $event): string
     {
         $fact = trim((string) ($event->payload['fact_id'] ?? ''));

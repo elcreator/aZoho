@@ -1,0 +1,269 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aZoho\Payments\ExternalMoney;
+use Elcreator\aZoho\Payments\PaymentImporter;
+use Elcreator\aZoho\Sync\StatusPoller;
+use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    azohoBoot();
+    $this->fake = FakeZohoBooks::seeded()->freeze('2026-12-10T10:00:00Z');
+    $this->http = azohoHttp($this->fake);
+    $this->services = azohoServices($this->fake, $this->http);
+    $this->connection = azohoConnected($this->services, $this->fake);
+    azohoInvoiceMappings($this->connection);
+    $this->shop = azohoShop([azohoSimpleOrder()]);
+    $registry = new ProviderRegistry();
+    $registry->registerInternalSource(PaymentImporter::SOURCE);
+    $this->finance = new InternalPayments($registry, new OutboxPublisher(new SubscriptionRegistry(), 'eu'));
+    $this->legacy = false;
+    $this->poll = function (array $package = [], int $seconds = 120): array {
+        $this->fake->advance($seconds);
+
+        return azohoPoller($this->services, $this->shop, $package, $this->finance, !$this->legacy)->poll(azohoConnections()->get($this->connection->id()));
+    };
+    $this->pay = fn ($event, array $package = []) => azohoDelivery($this->services, $this->shop, $package)->payment($this->connection->id(), $event);
+    $this->export = function (string $order = '813'): string {
+        $this->shop->orders[$order] ??= azohoSimpleOrder(['localId' => $order, 'reference' => 'SK-' . $order]);
+        $id = azohoInvoices($this->services, $this->shop)['exporter']->export($this->shop->orders[$order], $this->connection, 'on_order')['invoice_id'];
+        $this->fake->advance(3600);
+
+        return $id;
+    };
+    $this->enter = function (array $applied, ?float $amount = null, array $o = []): string {
+        $first = $this->fake->record('invoices', (string) array_key_first($applied));
+
+        return (string) $this->services['clients']->forConnection($this->connection)->post('/customerpayments', $o + ['customer_id' => $first['customer_id'], 'payment_mode' => 'Bank Transfer',
+            'amount' => $amount ?? array_sum($applied), 'date' => '2026-12-10', 'reference_number' => 'VS813',
+            'invoices' => array_map(fn ($id, $sum) => ['invoice_id' => (string) $id, 'amount_applied' => $sum], array_keys($applied), $applied)])->json('payment.payment_id');
+    };
+    $this->edit = function (string $kind, string $id, array $values): void {
+        $records = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID][$kind];
+        $records[$id] = $values + $records[$id];
+    };
+    $this->touch = fn (string $invoice) => ($this->edit)('invoices', $invoice, ['last_modified_time' => $this->fake->now()->format('Y-m-d\TH:i:sO')]);
+    $this->captures = fn (string $order = '813'): array => DB::table('afina_payments')->where(['provider' => 'zoho', 'order_local_id' => $order])->orderBy('id')
+        ->pluck('captured_minor')->map(fn ($v) => (int) $v)->all();
+    $this->movements = fn (): array => DB::table(ExternalMoneyLedger::TABLE)->orderBy('id')->get()->all();
+    $this->open = fn (): array => DB::table('azoho_reviews')->where('status', 'open')->pluck('code')->all();
+    $this->row = fn (?string $payment = null): ?object => DB::table('azoho_payments')->where('origin', 'zoho')->when($payment !== null, fn ($q) => $q->where('payment_id', $payment))->first();
+    $this->ledger = fn (): ExternalMoneyLedger => azohoMoneyLedger($this->finance);
+});
+
+it('adopts a payment entered in Zoho once through aFina\'s ledger', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+
+    expect(($this->poll)()['payments'])->toBe(1)->and(($this->poll)()['payments'])->toBe(0);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    [$movement] = ($this->movements)();
+    $finance = DB::table('afina_payments')->first();
+
+    expect(($this->captures)())->toBe([12300])->and(($this->movements)())->toHaveCount(1)
+        ->and($movement)->toMatchObject(['source' => 'zoho', 'kind' => 'payment', 'remote_id' => $payment, 'allocation_id' => $invoice, 'state' => 'adopted',
+            'organization' => (string) $this->connection->config()['organization_id'], 'order_local_type' => 'order', 'order_local_id' => '813', 'payment_uuid' => $finance->uuid])
+        ->and(($this->row)())->toMatchObject(['status' => 'captured', 'money_id' => $movement->uuid, 'finance_payment_id' => $finance->uuid])
+        ->and($finance)->toMatchObject(['provider' => 'zoho', 'order_local_type' => 'order', 'method_code' => 'bank_transfer', 'ledger_kind' => 'final'])
+        ->and(app(ExternalOrigins::class)->adoptedFrom($finance->uuid))->toBe($this->connection->id())
+        ->and(($this->open)())->toBe([]);
+});
+
+it('never reports a payment aZoho captured before the ledger, so it is not counted twice', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 100.0]);
+    $this->legacy = true;
+    ($this->poll)();
+    $this->legacy = false;
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->captures)())->toBe([10000])->and(($this->movements)())->toBe([])->and(($this->row)()->money_id)->toBeNull();
+
+    // Its changes stay aZoho's own questions.
+    ($this->edit)('customerpayments', $payment, ['amount' => 90.0, 'invoices' => [['amount_applied' => 90.0] + $this->fake->record('customerpayments', $payment)['invoices'][0]]]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->open)())->toBe(['ZOHO_PAYMENT_CHANGED'])->and(($this->movements)())->toBe([]);
+});
+
+it('adds up parts by itself, or leaves them to aFina\'s review with `payments.import_parts` off', function (bool $parts) {
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => $parts]];
+    ($this->poll)($package);
+
+    [$movement] = ($this->movements)();
+
+    expect(($this->captures)())->toBe($parts ? [2300] : [])
+        ->and($movement->state)->toBe($parts ? 'adopted' : 'review')
+        ->and($movement->code)->toBe($parts ? null : ExternalMoneyLedger::PARTIAL)
+        ->and($movement->ledger_kind)->toBe('deposit')
+        ->and(($this->row)()->status)->toBe($parts ? 'captured' : 'external')
+        ->and(($this->open)())->toBe([]);
+})->with(['on' => [true], 'off' => [false]]);
+
+it('takes over the order a person chose in aFina\'s review on the next read', function () {
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    [$movement] = ($this->movements)();
+    ($this->ledger)()->decide((int) $movement->id, (int) $movement->revision, ExternalMoneyLedger::ADOPT, 'manager:1', 'bank statement', ['target' => 'scommerce:order:813', 'confirm' => true]);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->captures)())->toBe([2300])
+        ->and(($this->row)())->toMatchObject(['status' => 'captured', 'finance_payment_id' => DB::table('afina_payments')->value('uuid')]);
+});
+
+it('does not skip a refund of a payment a person counted in aFina before aZoho read it again', function () {
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0]);
+    ($this->poll)(['payments' => ['import_parts' => false]]);
+    [$movement] = ($this->movements)();
+    ($this->ledger)()->decide((int) $movement->id, (int) $movement->revision, ExternalMoneyLedger::ADOPT, 'manager:1', '', ['target' => 'scommerce:order:813', 'confirm' => true]);
+    $event = azohoEvent('PaymentRefunded', 'afina', 'payment', (string) DB::table('afina_payments')->value('uuid'), ['provider' => 'zoho', 'provider_ref' => 're_1',
+        'method_code' => 'bank_transfer'] + azohoRefund(2300)->payload);
+    $outcome = azohoDelivery($this->services, $this->shop, ['refund' => ['export' => true]])->refund($this->connection->id(), $event);
+
+    // Not skipped as money Zoho collected: it goes to the credit note, which needs the lines of a part.
+    expect(($this->row)()->status)->toBe('external')->and($outcome->receipt['skipped'] ?? null)->toBeNull()
+        ->and($outcome->code)->toBe('AZOHO_CREDITNOTE_PARTIAL_NEEDS_DECISION');
+});
+
+it('adopts two equal payments each for the order of its invoice', function () {
+    $first = ($this->export)('813');
+    $second = ($this->export)('814');
+    ($this->enter)([$first => 123.0]);
+    ($this->enter)([$second => 123.0]);
+    ($this->poll)();
+
+    expect(($this->captures)('813'))->toBe([12300])->and(($this->captures)('814'))->toBe([12300])
+        ->and(array_column(($this->movements)(), 'state'))->toBe(['adopted', 'adopted']);
+});
+
+it('reports a payment split over two invoices as one movement per invoice', function () {
+    $first = ($this->export)('813');
+    $second = ($this->export)('814');
+    $payment = ($this->enter)([$first => 123.0, $second => 100.0]);
+    ($this->poll)();
+
+    expect(($this->captures)('813'))->toBe([12300])->and(($this->captures)('814'))->toBe([10000])
+        ->and(array_map(fn ($m) => [$m->remote_id, $m->allocation_id, (int) $m->amount_minor], ($this->movements)()))
+        ->toEqualCanonicalizing([[$payment, $first, 12300], [$payment, $second, 10000]]);
+});
+
+it('withdraws a payment deleted in Zoho and leaves Finance to the accountant', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    $finance = DB::table('afina_payments')->get()->all();
+    unset($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'][$payment]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    [$movement] = ($this->movements)();
+
+    expect($movement)->toMatchObject(['state' => 'reversed', 'code' => ExternalMoneyLedger::CASH_REVERSED])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('money_id', $movement->id)->pluck('kind')->all())->toBe(['adopted', 'reversed'])
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($finance)
+        ->and(($this->row)())->toMatchObject(['status' => 'captured', 'problem' => 'removed'])
+        ->and(($this->open)())->toBe([]);
+});
+
+it('withdraws a payment taken off the invoice as deallocated, and counts it again when it comes back', function () {
+    $first = ($this->export)('813');
+    $second = ($this->export)('814');
+    $payment = ($this->enter)([$first => 123.0]);
+    ($this->poll)();
+    $applied = $this->fake->record('customerpayments', $payment)['invoices'][0];
+    ($this->edit)('customerpayments', $payment, ['invoices' => [['invoice_id' => $second, 'amount_applied' => 123.0] + $applied]]);
+    ($this->touch)($first);
+    ($this->poll)();
+
+    expect(($this->movements)()[0])->toMatchObject(['allocation_id' => $first, 'state' => 'deallocated', 'code' => ExternalMoneyLedger::CASH_DEALLOCATED]);
+
+    ($this->edit)('customerpayments', $payment, ['invoices' => [$applied]]);
+    ($this->touch)($first);
+    ($this->poll)();
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])->and(($this->captures)())->toBe([12300])
+        ->and(($this->row)($payment)->problem)->toBeNull();
+});
+
+it('reports another amount to the ledger, which asks the accountant, and nothing when it is back', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 100.0]);
+    ($this->poll)();
+    $row = $this->fake->record('customerpayments', $payment);
+    $change = function (float $sum) use ($payment, $invoice, $row): void {
+        ($this->edit)('customerpayments', $payment, ['amount' => $sum, 'invoices' => [['amount_applied' => $sum] + $row['invoices'][0]]]);
+        ($this->touch)($invoice);
+        ($this->poll)();
+    };
+    $change(90.0);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => ExternalMoneyLedger::CASH_CHANGED, 'amount_minor' => 9000])
+        ->and(($this->captures)())->toBe([10000])->and(($this->open)())->toBe([]);
+
+    $change(100.0);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'amount_minor' => 10000]);
+});
+
+it('drops a payment waiting in aFina\'s review when it is deleted in Zoho', function () {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    unset($this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['customerpayments'][$payment]);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'reversed', 'code' => null])->and(($this->row)()->status)->toBe('gone')->and(($this->captures)())->toBe([]);
+});
+
+it('records where a payment aZoho sends came from, and never sends one adopted from Zoho back', function () {
+    ($this->pay)(azohoCapture());
+    $sent = (string) $this->fake->records('customerpayments')[0]['payment_id'];
+    $origin = DB::table(ExternalOrigins::TABLE)->first();
+
+    expect($origin)->toMatchObject(['origin' => 'afina', 'state' => 'confirmed', 'local_kind' => 'payment', 'local_ref' => azohoCapture()->source_entity_id,
+        'remote_kind' => 'payment', 'remote_id' => $sent, 'order_local_id' => '813', 'amount_minor' => 12300])
+        ->and(app(ExternalOrigins::class)->isOwnExport('live', $this->connection->id(), (string) $this->connection->config()['organization_id'], 'payment', $sent))
+        ->toBeTrue();
+
+    // A shop payment of another order that a person matched in aFina to money already in Zoho, whose provider a policy hides.
+    ($this->export)('814');
+    app(ExternalOrigins::class)->adopted('live', $this->connection->id(), (string) $this->connection->config()['organization_id'], 'b0000000-0000-4000-8000-000000000002', 'payment',
+        '1', new OrderIdentity('live', 'scommerce', '814'), new Money(12300, 'EUR'));
+    $outcome = ($this->pay)(azohoEvent('PaymentCaptured', 'afina', 'payment', 'b0000000-0000-4000-8000-000000000002',
+        ['provider' => null, 'fact_id' => 'f0c1d2e3-0000-4000-8000-000000000009'] + azohoCapture(['814'])->payload));
+
+    expect($this->fake->records('customerpayments'))->toHaveCount(1)->and($outcome->kind)->toBe('succeeded')
+        ->and(ExternalMoney::mayExport($this->connection->id(), 'b0000000-0000-4000-8000-000000000002'))->toBeFalse()
+        ->and(ExternalMoney::mayExport($this->connection->id(), azohoCapture()->source_entity_id))->toBeTrue();
+});
+
+it('marks the attempt failed when Zoho refuses the payment', function () {
+    $this->fake->inject(\Elcreator\aZoho\Testing\Fault::rateLimited(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture());
+
+    expect(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe(['failed'])->and($this->fake->records('customerpayments'))->toBe([]);
+});

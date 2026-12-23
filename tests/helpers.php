@@ -716,7 +716,7 @@ function azohoRefundItem(array $services, Connection $connection): string
  * ledger of external money unless `$ledger` is false (an aFina without it) or a ledger of the test's own.
  */
 function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Elcreator\aFina\Finance\Internal\InternalPayments $finance = null,
-    bool|\Elcreator\aFina\Finance\External\ExternalMoneyLedger $ledger = true): \Elcreator\aZoho\Sync\StatusPoller
+    bool|\Elcreator\aFina\Finance\External\ExternalMoneyLedger $ledger = true, ?\Elcreator\aZoho\Refunds\LedgerCorrections $corrections = null): \Elcreator\aZoho\Sync\StatusPoller
 {
     $money = $ledger === false || $finance === null ? null : \Elcreator\aZoho\Payments\ExternalMoney::make(static fn () => $ledger === true ? azohoMoneyLedger($finance) : $ledger,
         new \Elcreator\aFina\References\ExternalReferenceRepository());
@@ -727,7 +727,7 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
         static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: 500),
         azohoPackage($package), $services['logger'], $money);
 
-    ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package);
+    ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package, corrections: $corrections);
     $discovery = new \Elcreator\aZoho\Refunds\CreditNoteDiscovery($refunds, $accountant, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aZoho\Review\Reviews($clock), $services['logger']);
 

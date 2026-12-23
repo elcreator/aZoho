@@ -508,6 +508,8 @@ final class AccountantRefunds
             return null;
         }
 
+        // A voided one the ledger could not withdraw when its task lost it would keep the room of this one.
+        $this->withdrawVoided($connection, (string) $task->invoice_id);
         $currency = (string) $task->currency;
         $actor = self::actor($task);
         $evidence = LedgerCorrections::evidence((string) ($note->number ?? ''), (string) $note->creditnote_id);
@@ -568,17 +570,53 @@ final class AccountantRefunds
             $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: $reason, source: ZohoConnections::PROVIDER));
         }
 
-        $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
-        $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
+        $this->withdrawVoided($connection, (string) $task->invoice_id, [$document->id]);
+    }
 
-        try {
-            foreach ($original === null ? [] : $ledger->standing($original, [$document->id]) as $id) {
+    /**
+     * Withdraws from aFina's correction ledger what it still counts of the accountant's credit notes of the invoice voided or deleted in
+     * Zoho. One the ledger refuses, or one an older aFina could not withdraw, stays counted: the next credit note recorded for the invoice,
+     * or the next count of its credit notes, tries again.
+     *
+     * @param list<string> $documentIds aFina's ids of more such credit notes
+     */
+    public function withdrawVoided(Connection $connection, string $invoiceId, array $documentIds = []): void
+    {
+        $ledger = $this->ledger?->installed() === true && $this->ledger->withdraws() ? $this->ledger : null;
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
+
+        foreach ($original === null ? [] : $ledger->standing($original, array_values(array_unique(array_merge($documentIds, $this->voided($connection, $invoiceId))))) as $id) {
+            try {
                 $ledger->withdraw($id);
+            } catch (CorrectionException $e) {
+                $this->logger?->warning("aZoho: aFina's correction ledger did not withdraw the credit note voided in Zoho", ['correction_id' => $id, 'reason' => $e->reason]);
             }
-        } catch (CorrectionException $e) {
-            $this->logger?->warning("aZoho: aFina's correction ledger did not withdraw the credit note voided in Zoho", ['creditnote_id' => (string) $task->creditnote_id,
-                'reason' => $e->reason]);
         }
+    }
+
+    /**
+     * aFina's ids of the accountant's credit notes voided or deleted in Zoho that may correct the invoice: made from it, applied to it, or
+     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. The ledger tells which it counts for the invoice.
+     *
+     * @return list<string>
+     */
+    public function voided(Connection $connection, string $invoiceId): array
+    {
+        $customers = DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->whereNotNull('customer_id')->distinct()
+            ->pluck('customer_id')->map('strval')->all();
+        $documents = new DocumentQueries();
+        $ids = [];
+
+        foreach ($this->notes($connection)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)
+            ->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%')->orWhereIn('customer_id', $customers))->orderBy('id')->pluck('creditnote_id') as $id) {
+            $document = $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $id);
+
+            if ($document?->status() === DocumentStatus::CANCELLED) {
+                $ids[] = $document->id;
+            }
+        }
+
+        return $ids;
     }
 
     /**
@@ -586,13 +624,13 @@ final class AccountantRefunds
      * the whole invoice is refunded, or the invoice has a single tax rate; the amounts come from Zoho's invoice. Any other task
      * reserves nothing, as the accountant chooses the lines. A reservation aZoho left under the refund's key before refunds went
      * to the accountant is blocked the same way. A refusal of the ledger is kept with the task and shown with it; the task stays
-     * open. Done once per task: an invoice Zoho did not answer is read again only when the refund is delivered again.
+     * open. Done once per task: an invoice Zoho did not answer is read again only when the refund is delivered again. A task
+     * the credit note poller matched meanwhile reserves nothing: its credit note is recorded from what it says.
      */
     private function reserve(Connection $connection, object $task): void
     {
         $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
-        $open = ($task->ledger_state ?? null) === null && $task->creditnote_id === null && in_array($task->status, self::OPEN, true);
-        $original = $ledger === null || !$open ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
+        $original = $ledger === null || !self::reservable($task) ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
 
         if ($original === null) {
             return;
@@ -600,9 +638,16 @@ final class AccountantRefunds
 
         $key = LedgerCorrections::key($connection->id(), (string) $task->refund_key);
         $currency = (string) $task->currency;
+        $rates = null;
 
         try {
             $rates = $ledger->pending($original, $key) !== null ? [] : $this->rates($connection, $task);
+
+            // Reading Zoho's invoice takes a while: the poller may have matched the task's credit note in the meantime.
+            if (!self::reservable($this->find((int) $task->id))) {
+                return;
+            }
+
             $id = $rates === null ? null : $ledger->reserveBlocked($original, $key, $currency, $rates, 'refund');
             $update = ['ledger_state' => $id === null ? self::LEDGER_NOT_RESERVED : self::LEDGER_RESERVED, 'correction_id' => $id];
         } catch (CorrectionException $e) {
@@ -616,11 +661,32 @@ final class AccountantRefunds
             return;
         }
 
-        DB::table(self::TABLE)->where('id', $task->id)->whereNull('ledger_state')->update($update + ['updated_at' => $this->now()]);
+        // Under the task's lock, which the poller's match waits for, so a task it closed gets no state or question of the reservation.
+        $kept = DB::transaction(function () use ($connection, $task, $update): bool {
+            if (!self::reservable(DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first())) {
+                return false;
+            }
 
-        if (isset($update['ledger_refusal'])) {
-            $this->ask($connection, $this->find((int) $task->id));
+            DB::table(self::TABLE)->where('id', $task->id)->update($update + ['updated_at' => $this->now()]);
+            isset($update['ledger_refusal']) && $this->ask($connection, $this->find((int) $task->id));
+
+            return true;
+        });
+
+        // Matched while the ledger reserved: what this call reserved is taken back unless the match issued it already.
+        if (!$kept && $rates !== [] && ($update['correction_id'] ?? null) !== null) {
+            try {
+                $ledger->abandon($update['correction_id'], LedgerCorrections::TASK_MATCHED);
+            } catch (CorrectionException $e) {
+                $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a task matched meanwhile", ['task' => (int) $task->id, 'reason' => $e->reason]);
+            }
         }
+    }
+
+    /** Whether the task is open with nothing tried in aFina's correction ledger yet. */
+    private static function reservable(?object $task): bool
+    {
+        return $task !== null && ($task->ledger_state ?? null) === null && $task->creditnote_id === null && in_array($task->status, self::OPEN, true);
     }
 
     /**

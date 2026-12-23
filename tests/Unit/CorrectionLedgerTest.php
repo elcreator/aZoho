@@ -326,6 +326,53 @@ it('withdraws the accountant\'s credit note voided in Zoho and records the one m
         ->and($issued->settlements)->toBe([]);
 });
 
+it('withdraws the accountant\'s voided credit note the ledger could not withdraw before the one matched after it is recorded', function () {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn (?LedgerCorrections $ledger = null) => azohoPoller($this->services, $this->shop, $package, corrections: $ledger)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    ($this->void)($first);
+    $this->fake->advance(120);
+    // An aFina that cannot withdraw yet: the voided one keeps counting, the task waits again.
+    $poll(new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), withdraws: false));
+    $kept = array_map(fn ($c) => $c->status, ($this->corrections)());
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    // aFina updated: the replacement is matched and recorded, the voided one withdrawn first.
+    $second = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    $poll();
+    $document = fn (string $id) => (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $this->connection->id(), $this->connection->environment(), $id)->id;
+
+    expect($kept)->toBe([CorrectionRecord::ISSUED])
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null])
+        ->and(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => $second])
+        ->and(array_map(fn ($c) => [$c->documentId, $c->status], ($this->corrections)()))
+        ->toBe([[$document($first), CorrectionRecord::WITHDRAWN], [$document($second), CorrectionRecord::ISSUED]]);
+});
+
+it('withdraws the accountant\'s voided credit note the ledger could not withdraw when the credit notes of its invoice are next counted', function () {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->void)($first);
+    $this->fake->advance(120);
+    $old = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), withdraws: false);
+    azohoPoller($this->services, $this->shop, $package, corrections: $old)->poll(azohoConnections()->get($this->connection->id()));
+    $kept = array_map(fn ($c) => $c->status, ($this->corrections)());
+    azohoRefunds($this->services, $this->shop, $package)['refunds']->credited($this->connection, $this->invoiceId, $this->fake->record('invoices', $this->invoiceId));
+
+    expect($kept)->toBe([CorrectionRecord::ISSUED])
+        ->and(array_map(fn ($c) => [$c->status, $c->withdrawnReason], ($this->corrections)()))->toBe([[CorrectionRecord::WITHDRAWN, LedgerCorrections::VOIDED]]);
+});
+
 it('records a credit note approved with a difference under the name of who approved it', function () {
     $package = ['refund' => ['export' => 'accountant']];
     ($this->refund)(azohoRefund(), $package);
@@ -463,6 +510,52 @@ it('keeps a refusal of the ledger with the task and shows it there, and the task
         ->and(array_column(($this->corrections)(), 'source'))->toBe(['manager']);
 });
 
+it('reserves nothing for a task the credit note poller matched while Zoho\'s invoice was being read', function () {
+    $package = ['refund' => ['export' => 'accountant']];
+    $http = azohoHttp($this->fake);
+    $this->services = azohoServices($this->fake, $http);
+    azohoHandCreditNote($this);
+    $matched = false;
+    // The poller matches the accountant's credit note while the task reads the invoice for its reservation.
+    $http->globalRequestMiddleware(function ($request) use (&$matched, $package) {
+        if (!$matched && $request->getMethod() === 'GET' && str_ends_with($request->getUri()->getPath(), '/invoices/' . $this->invoiceId)
+            && DB::table(AccountantRefunds::TABLE)->whereNull('ledger_state')->exists()) {
+            $matched = true;
+            $this->fake->advance(120);
+            azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+        }
+
+        return $request;
+    });
+    ($this->refund)(azohoRefund(), $package);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    expect($matched)->toBeTrue()
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::MATCHED, 'ledger_refusal' => null])
+        ->and($task->ledger_state)->not->toBe(AccountantRefunds::LEDGER_REFUSED)
+        ->and(DB::table('azoho_reviews')->where(['code' => 'ZOHO_CREDIT_NOTE_TASK', 'status' => 'open'])->count())->toBe(0)
+        ->and(array_map(fn (CorrectionRecord $c) => $c->status, ($this->corrections)()))->toBe([CorrectionRecord::ISSUED]);
+});
+
+it('takes back the reservation of a task the poller matched while the ledger reserved it, and asks nothing', function () {
+    $matched = false;
+    // The poller stores the match while the ledger writes the reservation; it records the credit note after that.
+    DB::listen(function ($query) use (&$matched) {
+        if (!$matched && str_starts_with($query->sql, 'insert into "afina_document_corrections"')) {
+            $matched = true;
+            DB::table(AccountantRefunds::TABLE)->update(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => '9000000099001']);
+        }
+    });
+    ($this->refund)(azohoRefund(), ['refund' => ['export' => 'accountant']]);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    expect($matched)->toBeTrue()
+        ->and($task)->toMatchObject(['ledger_state' => null, 'correction_id' => null, 'ledger_refusal' => null])
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => LedgerCorrections::TASK_MATCHED])
+        ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(12300);
+});
+
 it('reserves nothing twice for the same task, and reserves once Zoho answers the invoice when the refund comes again', function () {
     $package = ['refund' => ['export' => 'accountant']];
     $this->fake->inject(Fault::serverError(), 'GET', '/books/v3/invoices/' . $this->invoiceId, 5);
@@ -555,6 +648,24 @@ it('opens the accountant\'s task and reserves nothing when the invoice has amoun
     expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->corrections)())->toBe([])
         ->and(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => AccountantRefunds::LEDGER_NOT_RESERVED]);
+});
+
+it('takes nothing from Zoho\'s invoice whose taxed lines miss their tax', function () {
+    $line = fn (string $taxId, float $percent, float $total) => ['tax_id' => $taxId, 'tax_percentage' => $percent, 'item_total' => $total];
+    // Tax-inclusive lines add up to the total without a tax breakdown, which would reserve all of it as tax base.
+    $inclusive = ['currency_code' => 'EUR', 'is_inclusive_tax' => true, 'total' => 123.0, 'line_items' => [$line('t23', 23.0, 123.0)], 'taxes' => [['tax_id' => 't23', 'tax_amount' => 23.0]]];
+    $twoTaxes = ['total' => 246.0, 'line_items' => [$line('t23', 23.0, 123.0), $line('u23', 23.0, 123.0)]] + $inclusive;
+
+    expect(LedgerCorrections::fromInvoice($inclusive, 12300, 'EUR'))->toBe(['23' => [-10000, -2300]])
+        ->and(LedgerCorrections::fromInvoice(array_diff_key($inclusive, ['taxes' => 0]), 12300, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['taxes' => []] + $inclusive, 12300, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['taxes' => [['tax_id' => 't23', 'tax_amount' => 0.0]]] + $inclusive, 12300, 'EUR'))->toBeNull()
+        // Two taxes of the same rate, only one of them told.
+        ->and(LedgerCorrections::fromInvoice($twoTaxes, 24600, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['taxes' => [['tax_id' => 't23', 'tax_amount' => 23.0], ['tax_id' => 'u23', 'tax_amount' => 23.0]]] + $twoTaxes, 24600, 'EUR'))
+        ->toBe(['23' => [-20000, -4600]])
+        // A 0 % tax needs no tax told.
+        ->and(LedgerCorrections::fromInvoice(['total' => 100.0, 'line_items' => [$line('t0', 0.0, 100.0)], 'taxes' => []] + $inclusive, 10000, 'EUR'))->toBe(['0' => [-10000, 0]]);
 });
 
 it('works without the ledger: an older aFina, or one whose migrations have not made its tables', function () {

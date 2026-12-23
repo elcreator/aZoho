@@ -184,6 +184,25 @@ it('closes a review of aFina\'s ledger before aZoho holds the payment back for a
         ->and(($this->captures)())->toBe([]);
 })->with($kernels);
 
+it('closes the review of a payment moved to another customer also while the invoice\'s list of payments came back short', function (bool $older) {
+    ($this->older)($older);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    $this->http->globalResponseMiddleware(function ($response) {
+        $body = json_decode((string) $response->getBody(), true);
+
+        return is_array($body) && isset($body['payments']) ? new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'],
+            json_encode(['page_context' => ['has_more_page' => true]] + $body)) : $response;
+    });
+    ($this->edit)('customerpayments', $payment, ['customer_id' => 'other-customer']);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'deallocated', 'code' => null])->and(($this->row)()->status)->toBe('gone');
+})->with($kernels);
+
 it('closes a review of aFina\'s ledger that aZoho\'s row lost track of before it holds the payment back', function () {
     ($this->older)(false);
     $invoice = ($this->export)();
@@ -439,7 +458,8 @@ it('holds every allocation of a payment aZoho sends to two invoices while Zoho\'
     $this->fake->inject(\Elcreator\aZoho\Testing\Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
     ($this->pay)(azohoCapture(['813', '814']));
     $origin = DB::table(ExternalOrigins::TABLE)->first();
-    $parts = fn () => DB::table(ExternalOrigins::ALLOCATIONS)->orderBy('seq')->get(['order_local_id', 'amount_minor'])->map(fn ($p) => [$p->order_local_id, (int) $p->amount_minor])->all();
+    // An aFina before 0.1.84 has no allocations table.
+    $parts = fn () => $older ? [] : DB::table(ExternalOrigins::ALLOCATIONS)->orderBy('seq')->get(['order_local_id', 'amount_minor'])->map(fn ($p) => [$p->order_local_id, (int) $p->amount_minor])->all();
 
     expect($this->fake->records('customerpayments'))->toHaveCount(1)->and($origin)->toMatchObject(['state' => 'attempt', 'order_local_id' => '813', 'amount_minor' => 12300])
         ->and($parts())->toBe($older ? [] : [['813', 12300], ['814', 12300]]);

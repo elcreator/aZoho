@@ -607,17 +607,18 @@ final class PaymentImporter
             }
 
             $standing = $this->ledger()->standing($connection, $payment['id'], (string) $document->zoho_id);
-            $counted = $standing === null || $standing === ExternalMoney::COUNTED;
+            // Counted, or with an aFina that cannot tell, or behind a hold that is no answer of Zoho: as before 0.1.84.
+            $before = $standing === null || $standing === ExternalMoney::COUNTED || !in_array($block, self::FIRM, true);
 
             // What Zoho shows no longer passes the checks: the review the ledger holds is closed, so that nobody approves it. It opens again when the payment passes them.
-            if ($counted && $row->status === PaymentRows::EXTERNAL && $state['order'] !== null && in_array($flaw = $this->flaw($connection, $payment, $state), ['customer', 'currency', 'date'], true)) {
+            if ($before && $row->status === PaymentRows::EXTERNAL && $state['order'] !== null && in_array($flaw = $this->flaw($connection, $payment, $state), ['customer', 'currency', 'date'], true)) {
                 $this->ledger()->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:' . $flaw);
 
                 return $save(['status' => PaymentRows::GONE])->status;
             }
 
-            // An aFina that tells how it holds a movement that never counted: aZoho's own hold below closes its review first.
-            if ($counted || !in_array($block, self::FIRM, true)) {
+            // Otherwise aZoho's own hold below closes the ledger's review first.
+            if ($before) {
                 return $row->status;
             }
         }

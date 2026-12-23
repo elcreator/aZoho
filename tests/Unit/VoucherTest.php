@@ -11,22 +11,25 @@ use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Internal\InternalRefund;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Review\ReviewException;
-use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\PaymentsSubscriber;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Readiness\ReadinessItem;
+use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Review\ZohoReviewSource;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Vouchers\VoucherLines;
+use Elcreator\aZoho\aZohoServiceProvider;
 use Illuminate\Container\Container;
 use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Support\Facades\DB;
@@ -255,6 +258,21 @@ it('sends nothing of an order paid with a card nobody classified until a person 
         ->and(($this->reviews)())->toBe([]);
 });
 
+it('keeps the decision taken in Reviews as a mapping, over one made by hand too', function (?string $before) {
+    $app = Container::getInstance();
+    $app->singleton(ReviewSources::class);
+    DB::connection()->setTransactionManager(new DatabaseTransactionsManager());
+    (new aZohoServiceProvider($app))->register();
+    $card = ($this->card)('unknown', 2000);
+    ($this->deliver)($card);
+    $before === null || ($this->map)(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, $before);
+    $source = $app->make(ReviewSources::class)->get('zoho');
+    $source->resolveWith($source->open(1)[0]->id, 'promotional', 'manager:5', 'The accountant said so.');
+
+    expect((new MappingRepository())->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, $this->id, 'live'))->value)->toBe('promotional')
+        ->and(($this->reviews)())->toBe([]);
+})->with(['none yet' => [null], 'another one' => ['multi_purpose']]);
+
 it('closes the question by itself when the treatment is mapped by hand', function () {
     ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
     $card = ($this->card)('unknown', 2000);
@@ -286,6 +304,44 @@ it('books nothing for a promotional card that is returned, and credits the money
     expect([$card->kind, $card->receipt['skipped'], $none])->toBe([DeliveryOutcome::SUCCEEDED, 'voucher_discount', []])
         ->and($cash->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(array_column(($this->records)('creditnotes'), 'total'))->toEqual([103.0]);
+});
+
+it('sells an order that a promotional card covers in full for nothing', function () {
+    ($this->promotionalItem)();
+    $outcome = ($this->deliver)(($this->card)('promotional', 12300));
+    [$invoice] = ($this->records)('invoices');
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$invoice['total'], $invoice['balance'], $invoice['tax_total']])->toEqual([0.0, 0.0, 0.0])
+        ->and($invoice['status'])->not->toBe('draft')
+        ->and(($this->records)('customerpayments'))->toBe([])
+        ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
+});
+
+it('books a promotional and a multi-purpose card used for one order each in its own way', function () {
+    ($this->promotionalItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, 'multi_purpose', AZOHO_LIABILITY);
+    $events = [($this->card)('promotional', 2000, 'use-1'), ($this->card)('multi_purpose', 10300, 'use-2')];
+
+    expect(array_map(fn ($event) => ($this->deliver)($event)->kind, $events))->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and([($this->records)('invoices')[0]['total'], ($this->records)('invoices')[0]['status']])->toEqual([103.0, 'paid'])
+        ->and(array_column(($this->records)('customerpayments'), 'account_id'))->toBe([AZOHO_LIABILITY]);
+});
+
+it('records no card payment while payments are not exported', function () {
+    $outcome = ($this->deliver)(($this->card)('multi_purpose', 4000), ['payments' => ['export' => false]]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->records)('invoices')[0]['total'])->toEqual(123.0)
+        ->and(($this->records)('customerpayments'))->toBe([]);
+});
+
+it('tells the accountant the account of gift cards for the refund of one', function () {
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, 'multi_purpose', AZOHO_LIABILITY);
+    ($this->deliver)(($this->card)('multi_purpose', 12300));
+    ($this->deliver)(($this->back)(12300, 'use-1'), ['refund' => ['export' => 'accountant']]);
+
+    expect(DB::table(AccountantRefunds::TABLE)->pluck('account_id')->all())->toBe([AZOHO_LIABILITY])->and(($this->records)('creditnotes'))->toBe([]);
 });
 
 it('leaves a partial refund of an invoice with gift card lines to a person', function () {

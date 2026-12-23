@@ -221,13 +221,19 @@ settled by the same refund depends on aFina:
   settlement. After aFina is updated, `azoho:corrections:backfill {connection} --apply` settles the replacement of a matched or approved
   task.
 
+**More of the same aFina refund.** When the accountant refunds more from a credit note settled before by that refund, such as the rest
+of an approved difference, what happens to the rest depends on aFina:
+
+- **0.1.85 or later:** the difference is a settlement of its own, under the ref `<refund id>#after-<minor units settled before it>`,
+  recorded once however often or by how many workers it is tried. All settlements of the refund count together, never above the credit
+  note. When the difference is more than the refund has left, the ledger refuses it (`refund_exhausted`) and it stays outstanding.
+- **0.1.84 or earlier:** the ledger keeps the first amount, and the rest stays outstanding there. aZoho logs `top_up_unsupported`. After
+  aFina is updated, `azoho:corrections:backfill {connection} --apply` settles the rest for a matched or approved task.
+
 Not covered yet:
 
 - **With an aFina whose ledger cannot withdraw a correction** (before 0.1.84), a credit note voided in Zoho keeps counting there. A credit
   note of the same invoice that needs its room is never sent unreserved: it waits under `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`.
-- **A top-up under the same aFina refund**: when the accountant refunds more from a credit note settled before by that refund, such as
-  the rest of an approved difference, the ledger keeps the first amount, and the rest stays outstanding there. aZoho logs
-  `top_up_unsupported`.
 - **A voided credit note opened again in Zoho**, aZoho's or the accountant's, stays cancelled in aFina and withdrawn from the ledger, which cannot count it again. The
   next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for
@@ -273,7 +279,7 @@ to several invoices, aZoho's own included, as what it took from each is not know
 (`no_document`); and one whose answer from Zoho cannot be read (`unreadable`). A credit note left unlinked while a task of its invoice,
 reference or customer is still open counts as `task_open` too, as it may still be that task's. A refusal of the ledger, such as `exceeds_correctable` when the invoice has no room left for it, is printed for that
 credit note and the run goes on; a later run tries it once more, never in a loop.
-A task's credit note the ledger records but whose settlement by the task's aFina refund it refuses, such as `refund_unknown`, is printed
+A task's credit note the ledger records but whose settlement by the task's aFina refund, or by more of it, it refuses, such as `refund_unknown`, is printed
 as recorded with its settlement refused; a later run records it again, which settles it. A credit note for no task stays in aFina's documents
 when the ledger refuses it, and counts from its own total there.
 

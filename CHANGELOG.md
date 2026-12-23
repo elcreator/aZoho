@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**More of the same aFina refund.** With aFina 0.1.85, when your accountant refunds more from a credit note the same aFina refund
+settled before, such as the rest of an approved difference, aZoho settles the difference in aFina's correction ledger too, once.
+With an older aFina it stays outstanding (`top_up_unsupported`), as before; after an update,
+`azoho:corrections:backfill {connection} --apply` settles it for a matched or approved task. See
+[Refunds](docs/refunds.md#afinas-correction-ledger).
+
 **A withdrawn credit note and aFina's refund.** With aFina 0.1.85 a withdrawn correction no longer holds its refund, so the credit
 note your accountant makes in place of one voided in Zoho is settled by the same refund. With aFina 0.1.84 the refund stays with the
 withdrawn one, as before; after an update, `azoho:corrections:backfill {connection} --apply` settles the replacement of a matched or

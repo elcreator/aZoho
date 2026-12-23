@@ -45,7 +45,7 @@ final class LedgerCorrections
     public const ACCOUNTANT_ISSUES = 'accountant_issues';
     /** The credit note was voided or deleted in Zoho: one reason for both, as the ledger refuses a second reason. */
     public const VOIDED = 'issuer_voided';
-    /** A top-up under a refund that settled the correction before, which the ledger cannot add. */
+    /** A top-up under a refund that settled the correction before, which the ledger of an aFina before 0.1.85 cannot add. */
     public const TOP_UP_UNSUPPORTED = 'top_up_unsupported';
     /** The accountant's task ended with no credit note. */
     public const TASK_ENDED = 'accountant_task_ended';
@@ -53,11 +53,17 @@ final class LedgerCorrections
     public const TASK_MATCHED = 'accountant_task_matched';
     private const MAX_KEYS = 20;
     private const MAX_KEY = 191;
+    /** How often a settlement is worked out again after another worker recorded one meanwhile. */
+    private const SETTLE_TRIES = 3;
 
     private bool $installed = false;
 
-    /** @param bool|null $withdraws whether the ledger can take an issued correction back; null asks the ledger */
-    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries, private readonly ?bool $withdraws = null)
+    /**
+     * @param bool|null $withdraws whether the ledger can take an issued correction back; null asks the ledger
+     * @param bool|null $topsUp whether the ledger takes more of a refund that settled the correction before; null asks the ledger
+     */
+    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries, private readonly ?bool $withdraws = null,
+        private readonly ?bool $topsUp = null)
     {
     }
 
@@ -122,15 +128,15 @@ final class LedgerCorrections
     }
 
     /**
-     * Whether the issued correction of the document under `$key`, or one of its next keys, has room left and holds no settlement by the
-     * aFina refund yet.
+     * Whether the issued correction of the document under `$key`, or one of its next keys, has room left and holds less than `$amountMinor`
+     * settled by the aFina refund. With a ledger that takes no top-up, only when it holds none.
      */
-    public function unsettledBy(string $originalId, string $key, string $documentId, string $refundId): bool
+    public function unsettledBy(string $originalId, string $key, string $documentId, string $refundId, int $amountMinor): bool
     {
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
             if ($r->documentId === $documentId && $r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
                 && $r->status === CorrectionRecord::ISSUED && $r->settledMinor() < abs($r->netMinor)
-                && array_filter($r->settlements, static fn ($s) => $s->kind === Settlement::REFUND && $s->ref === $refundId) === []) {
+                && (($held = self::settledBy($r, $refundId)[0]) === 0 || ($held < $amountMinor && $this->topsUp()))) {
                 return true;
             }
         }
@@ -163,6 +169,12 @@ final class LedgerCorrections
     public function withdraws(): bool
     {
         return $this->withdraws ?? method_exists($this->ledger, 'withdraw');
+    }
+
+    /** Whether this aFina's ledger takes more of a refund under the ref `<refund id>#<tag>` (ACC-12y). */
+    public function topsUp(): bool
+    {
+        return $this->topsUp ?? method_exists(Settlement::class, 'refundId');
     }
 
     /**
@@ -419,34 +431,61 @@ final class LedgerCorrections
     }
 
     /**
-     * Names the aFina refund that paid the credit note back, for at most what is left to settle. The same refund again
-     * returns its settlement; null when nothing is left. The ledger keys a settlement by its refund and keeps its amount, so
-     * a later top-up under the same refund cannot be added there (a kernel gap): it stays outstanding, refused as
-     * `top_up_unsupported`.
+     * Names the aFina refund that paid the credit note back, for `$amountMinor` in all and at most what is left to settle.
+     * The same refund again returns its settlement; null when nothing is left. More of the same refund later, a top-up, is
+     * recorded as a settlement of its own for the difference; with an aFina whose ledger cannot, it stays outstanding,
+     * refused as `top_up_unsupported`.
      *
+     * @return string|null the refund's last settlement
      * @throws CorrectionException
      */
     public function settle(string $id, string $refundId, int $amountMinor, string $currency, ?string $day, string $actor = self::ACTOR): ?string
     {
-        $record = $this->queries->find($id) ?? throw new CorrectionException('correction_unknown', "No correction {$id}.");
+        for ($try = 1; ; $try++) {
+            $record = $this->queries->find($id) ?? throw new CorrectionException('correction_unknown', "No correction {$id}.");
+            [$held, $last] = self::settledBy($record, $refundId);
+            $amount = min($amountMinor - $held, abs($record->netMinor) - $record->settledMinor());
 
-        foreach ($record->settlements as $settlement) {
-            if ($settlement->kind === Settlement::REFUND && $settlement->ref === $refundId) {
-                if ($amountMinor > $settlement->amountMinor && $record->status === CorrectionRecord::ISSUED && $record->settledMinor() < abs($record->netMinor)) {
-                    throw new CorrectionException(self::TOP_UP_UNSUPPORTED, "Correction {$id} holds refund {$refundId} for {$settlement->amountMinor}; the ledger cannot raise it.");
+            if ($record->status !== CorrectionRecord::ISSUED || $amount <= 0) {
+                return $last;
+            }
+
+            if ($last !== null && !$this->topsUp()) {
+                throw new CorrectionException(self::TOP_UP_UNSUPPORTED, "Correction {$id} holds refund {$refundId} for {$held}; the ledger cannot raise it.");
+            }
+
+            // Tagged by the total it adds to: two workers that read the same total take the same ref, so only one of them adds to it.
+            $ref = $last === null ? $refundId : $refundId . '#after-' . $held;
+
+            try {
+                return $this->ledger->settle($id, new Settlement(Settlement::REFUND, $ref, $amount, $currency, $day, actor: $actor))->id;
+            } catch (CorrectionException $e) {
+                // Another worker settled some of it since it was read: only what is still missing is recorded.
+                if ($try >= self::SETTLE_TRIES || !in_array($e->reason, ['conflict', 'exceeds_settleable'], true)) {
+                    throw $e;
                 }
+            }
+        }
+    }
 
-                return $settlement->id;
+    /**
+     * What the aFina refund settled of the correction, its top-ups included, and the last of those settlements.
+     *
+     * @return array{0: int, 1: string|null}
+     */
+    private static function settledBy(CorrectionRecord $record, string $refundId): array
+    {
+        $held = 0;
+        $last = null;
+
+        foreach ($record->settlements as $s) {
+            if ($s->kind === Settlement::REFUND && ($s->ref === $refundId || str_starts_with($s->ref, $refundId . '#'))) {
+                $held += $s->amountMinor;
+                $last = $s->id;
             }
         }
 
-        $amount = min($amountMinor, abs($record->netMinor) - $record->settledMinor());
-
-        if ($record->status !== CorrectionRecord::ISSUED || $amount <= 0) {
-            return null;
-        }
-
-        return $this->ledger->settle($id, new Settlement(Settlement::REFUND, $refundId, $amount, $currency, $day, actor: $actor))->id;
+        return [$held, $last];
     }
 
     /**

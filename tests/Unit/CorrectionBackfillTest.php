@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\Corrections\Correction;
 use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
 use Elcreator\aFina\Documents\Corrections\CorrectionLine;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
+use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\DocumentQueries;
@@ -467,6 +468,29 @@ it('settles, on a later run, the replacement of a voided credit note that an aFi
     expect($withdrawn->status)->toBe(CorrectionRecord::WITHDRAWN)
         ->and($settled->id)->toBe($replacement->id)
         ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $settled->settlements))->toBe([[Settlement::REFUND, $refundId, 12300]]);
+});
+
+it('settles, on a later run, the top-up an aFina that takes none left outstanding', function () {
+    if (!method_exists(Settlement::class, 'refundId')) {
+        $this->markTestSkipped('This aFina takes no top-up under the same refund (before ACC-12y).');
+    }
+
+    $refundId = azohoBackfillAfinaRefund($this->connection);
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);
+    azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    ($this->poll)();
+    // What such an aFina left: only the first 100.00 of the 123.00 the credit note gave back.
+    DB::table('afina_document_correction_settlements')->update(['amount_minor' => 10000]);
+    [$correction] = ($this->position)()->corrections;
+    $waits = fn (?bool $topsUp) => (new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), topsUp: $topsUp))
+        ->unsettledBy($this->original, $this->key, $correction->documentId, $refundId, 12300);
+
+    expect($waits(false))->toBeFalse()->and($waits(null))->toBeTrue();
+
+    ($this->run)();
+
+    expect(array_map(fn ($s) => [$s->ref, $s->amountMinor], ($this->position)()->corrections[0]->settlements))->toBe([[$refundId, 10000], [$refundId . '#after-10000', 2300]])
+        ->and(($this->run)()['notes'])->toBe([]);
 });
 
 /** As before aZoho used aFina's correction ledger: the credit notes stand in aFina's documents with no correction. */

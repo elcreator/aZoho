@@ -518,14 +518,11 @@ final class AccountantRefunds
         try {
             $id = $ledger->record($original, LedgerCorrections::key($connection->id(), (string) $task->refund_key), $currency, $documentId, $issuedOn, 'refund', [],
                 $evidence, $actor)['id'];
-            $exponent = CurrencyTable::exponent($currency);
             $refundId = $task->afina_refund_id ?? null;
-            // What the credit note gave back, which an approved difference may leave below the refund; never more than the refund.
-            $refunded = is_numeric($note->refunded ?? null) ? Decimal::of($note->refunded) : '0';
-            $settled = Decimal::cmp($refunded, Decimal::of($task->returned)) < 0 ? $refunded : Decimal::of($task->returned);
+            $settled = self::settledMinor($task, $note);
 
-            if (is_string($refundId) && $refundId !== '' && $exponent !== null && Decimal::cmp($settled, '0') > 0) {
-                $ledger->settle($id, $refundId, Money::fromDecimalString(Decimal::round($settled, $exponent), $currency)->amount_minor, $currency,
+            if (is_string($refundId) && $refundId !== '' && $settled > 0) {
+                $ledger->settle($id, $refundId, $settled, $currency,
                     $task->refunded_on === null ? null : substr((string) $task->refunded_on, 0, 10));
             }
         } catch (CorrectionException|\InvalidArgumentException $e) {
@@ -537,6 +534,20 @@ final class AccountantRefunds
         }
 
         return ['id' => $id];
+    }
+
+    /**
+     * What the credit note gave back of the task's refund, in minor units: an approved difference may leave it below the refund;
+     * never more than the refund. 0 when it is not known.
+     */
+    public static function settledMinor(object $task, object $note): int
+    {
+        $exponent = CurrencyTable::exponent((string) $task->currency);
+        $refunded = is_numeric($note->refunded ?? null) ? Decimal::of($note->refunded) : '0';
+        $settled = Decimal::cmp($refunded, Decimal::of($task->returned)) < 0 ? $refunded : Decimal::of($task->returned);
+
+        return $exponent === null || Decimal::cmp($settled, '0') <= 0 ? 0
+            : Money::fromDecimalString(Decimal::round($settled, $exponent), (string) $task->currency)->amount_minor;
     }
 
     /**

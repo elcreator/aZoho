@@ -327,6 +327,27 @@ it('withdraws the accountant\'s credit note voided in Zoho and records the one m
         ->and($issued->settlements)->toBe([]);
 });
 
+it('withdraws the accountant\'s credit note voided or deleted in Zoho after it stopped fitting its task, when no task holds it', function (bool $deleted) {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn () => azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $id = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    // As when the credit note changed while open: the task lets it go, the document and the correction stay.
+    DB::table(AccountantRefunds::TABLE)->update(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null]);
+    DB::table('azoho_credit_notes')->update(['task_id' => null]);
+    ($this->void)($id, $deleted);
+    DB::table('azoho_credit_notes')->update(['state' => 'due']);
+    $this->fake->advance(120);
+    $poll();
+    $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $this->connection->id(), $this->connection->environment(), $id);
+
+    expect($document->status())->toBe(DocumentStatus::CANCELLED)
+        ->and(array_map(fn ($c) => [$c->status, $c->withdrawnReason], ($this->corrections)()))->toBe([[CorrectionRecord::WITHDRAWN, LedgerCorrections::VOIDED]]);
+})->with([[false], [true]]);
+
 it('withdraws the accountant\'s voided credit note the ledger could not withdraw before the one matched after it is recorded', function () {
     azohoNeedsWithdraw($this);
     $package = ['refund' => ['export' => 'accountant']];

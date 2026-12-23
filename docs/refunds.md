@@ -4,8 +4,8 @@ Back to the [README](../README.md). See also [Payments](payments.md), [Invoices]
 [Mappings](mappings.md) and [Configuration](configuration.md#refunds).
 
 A refund aFina records becomes a credit note in Zoho Books that corrects the invoice of its order. aZoho never gives
-money back itself: it only records a refund that happened. aFina reports the refunds of payments it took. A refund
-entered in sCommerce for money aFina did not take makes no event, so make its credit note in Zoho by hand.
+money back itself: it only records a refund that happened. aFina reports the refunds of payments it took and, from 0.1.85 on,
+the returns a person records in sCommerce of [money the shop received itself](#returns-recorded-in-the-shop).
 
 > **Off by default.** `refund.export` is `off`. Credit notes were checked against aZoho's own fake of Zoho Books only, never
 > against a real organization. Start with `accountant` ([below](#your-accountant-makes-the-credit-notes)): your accountant makes the
@@ -19,6 +19,23 @@ entered in sCommerce for money aFina did not take makes no event, so make its cr
 | `auto` (`true` means the same) | becomes a credit note aZoho makes, as described from [Set it up first](#set-it-up-first) on |
 
 Any other value counts as `off`.
+
+### Returns recorded in the shop
+
+Cash or a transfer that was given back and recorded in sCommerce reaches aZoho with aFina 0.1.85 or later. It is handled like
+any other refund, by the same `refund.export` and `refund.partial_mode`, with the payment mode and account mapped for the
+method of the receipt. aZoho only records it: no payment provider is called and nobody is asked to pay the customer again.
+
+- Its reference in Zoho is `ledger:` and the number of the refund row in the shop's payments, as nobody else has an id of it.
+- Each part is a refund of its own. One delivered again finds its credit note or its task.
+- A return of a receipt Zoho does not know, such as one recorded while `payments.export` was off, waits like a refund of any payment Zoho
+  does not show: under `AZOHO_POLICY_REFUND_UNPAID`, or `AZOHO_REFUND_INVOICE_MISSING` while the order has no invoice. With
+  `accountant` an order that has an invoice gets a task.
+- aFina reports no return that is more than one receipt still holds, none of a receipt it did not count, and none the shop
+  records for a payment aFina took, whose refund the payment provider reports. Make the credit note of the first two in Zoho by hand if the
+  money went back.
+- With an older aFina a return in the shop makes no event: make its credit note in Zoho by hand. Should aFina
+  still report one after an update, aZoho treats that credit note as [one that may already cover the refund](#never-twice).
 
 ## Your accountant makes the credit notes
 

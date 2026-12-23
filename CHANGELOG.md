@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**Returns recorded in the shop.** With aFina 0.1.85 a return of cash or a transfer that a person records in sCommerce corrects the
+invoice like a refund of a gateway payment: a credit note, a task for the accountant or a wait for a decision, by the same settings,
+once for each return, settled in aFina's correction ledger by that refund. aZoho needed no change for it; tests now cover it with
+the events aFina stores, and the documentation no longer says that such a return has to be entered in Zoho by hand. See
+[Refunds](docs/refunds.md#returns-recorded-in-the-shop).
+
 **More of the same aFina refund.** With aFina 0.1.85, when your accountant refunds more from a credit note the same aFina refund
 settled before, such as the rest of an approved difference, aZoho settles the difference in aFina's correction ledger too, once.
 With an older aFina it stays outstanding (`top_up_unsupported`), as before; after an update,

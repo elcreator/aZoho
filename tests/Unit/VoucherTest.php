@@ -72,9 +72,9 @@ beforeEach(function () {
     ($this->consume)();
     $this->view = fn (string $event): IntegrationEvent => Container::getInstance()->make(Minimiser::class)
         ->project((new EventStore())->find($event), PaymentsSubscriber::consumer($this->id))->event;
-    $this->capture = fn (int $minor, ?CaptureTreatment $treatment, string $ref, string $method = 'giftcard'): IntegrationEvent => ($this->view)(DB::transaction(fn () => $this->finance->capture(new InternalCapture(
+    $this->capture = fn (int $minor, ?CaptureTreatment $treatment, string $ref, string $method = 'giftcard', string $orderType = 'order'): IntegrationEvent => ($this->view)(DB::transaction(fn () => $this->finance->capture(new InternalCapture(
         source: $treatment === null && $method !== 'giftcard' ? 'scommerce' : 'giftcard', reference: $ref, money: new Money($minor, 'EUR'), environment: 'live', ledgerKind: 'deposit',
-        commerceSource: 'scommerce', orderLocalId: '813', methodCode: $method, occurredAt: '2026-12-09T12:00:00.000Z', treatment: $treatment)))->eventId);
+        commerceSource: 'scommerce', orderLocalId: '813', methodCode: $method, orderLocalType: $orderType, occurredAt: '2026-12-09T12:00:00.000Z', treatment: $treatment)))->eventId);
     $this->card = fn (string $kind, int $minor, string $ref = 'use-1'): IntegrationEvent => ($this->capture)($minor,
         new CaptureTreatment(['promotional' => 'discount', 'unknown' => 'review'][$kind] ?? 'payment', $kind, 'movement-' . $ref), $ref);
     $this->cash = fn (int $minor, string $ref = 'cash-1'): IntegrationEvent => ($this->capture)($minor, null, $ref, 'cash');
@@ -138,6 +138,16 @@ it('makes a promotional card a discount on the invoice and no payment, whichever
         ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse()
         ->and(DB::table(ReconciliationQueries::RECORDS)->whereNotNull('review_code')->count())->toBe(0);
 })->with(['the card first' => true, 'the money first' => false]);
+
+it('ignores a card that paid a record of another type with the same id', function (string $kind) {
+    ($this->promotionalItem)();
+    ($this->capture)(2000, new CaptureTreatment($kind === 'unknown' ? 'review' : 'discount', $kind, 'movement-other'), 'other', orderType: 'subscription');
+    $outcome = ($this->deliver)(($this->cash)(12300));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->extra)())->toBe([])
+        ->and([($this->records)('invoices')[0]['total'], ($this->records)('invoices')[0]['status']])->toEqual([123.0, 'paid']);
+})->with(['promotional', 'unknown']);
 
 it('waits for the item of the discount line', function () {
     $outcome = ($this->deliver)(($this->card)('promotional', 2000));

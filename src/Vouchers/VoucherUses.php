@@ -8,6 +8,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
@@ -50,7 +51,7 @@ final class VoucherUses
         }
 
         // Only a payment source inside the shop, which has no connection, gives a treatment.
-        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $connection->environment(), $order->source, limit: PaymentQueries::MAX_LIMIT),
+        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $connection->environment(), $order->source, OrderIdentity::of($order)->localType, PaymentQueries::MAX_LIMIT),
             static fn (PaymentRecord $payment) => $payment->connectionId === '' && $payment->capturedMinor > $payment->refundedMinor);
         $captures = $this->captures($connection, array_values(array_map(static fn (PaymentRecord $payment) => $payment->id, $payments)));
         $uses = $unknown = [];

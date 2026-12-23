@@ -70,6 +70,7 @@ class CorrectionsBackfillCommand extends Command
         return $what . match ($note['outcome']) {
             'recorded' => ": recorded under {$note['key']}.",
             'refused' => ": the ledger refused it ({$note['reason']}).",
+            'unsettled' => ": recorded under {$note['key']}, but the ledger refused its settlement ({$note['reason']}); a later run tries it again.",
             default => ": to record under {$note['key']}.",
         };
     }
@@ -80,7 +81,8 @@ class CorrectionsBackfillCommand extends Command
         $count = static fn (string $outcome): int => count(array_filter($result['notes'], static fn (array $n) => $n['outcome'] === $outcome));
         $text = match (true) {
             $result['notes'] === [] => 'nothing to record.',
-            $apply => $count('recorded') . ' recorded, ' . $count('refused') . ' refused by the ledger.',
+            $apply => $count('recorded') . ' recorded, ' . $count('refused') . ' refused by the ledger'
+                . ($count('unsettled') > 0 ? ', ' . $count('unsettled') . ' recorded with their settlement refused.' : '.'),
             default => $count('listed') . ' to record; nothing was written. Add --apply to record them.',
         };
         $skipped = array_filter($result['skipped']);

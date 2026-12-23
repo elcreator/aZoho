@@ -150,6 +150,30 @@ it('records the accountant\'s credit note of a task matched before, as the match
         ->and($correction->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId]);
 });
 
+it('reports a task\'s credit note whose settlement the ledger refused, and settles it on a later run', function () {
+    // The task names an aFina refund the kernel does not hold yet: the ledger refuses to settle by it.
+    $refundId = 'b1c2d3e4-0000-4000-8000-000000000009';
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);
+    $id = azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    ($this->poll)();
+    azohoBackfillForget();
+    [, $output] = azohoBackfillCommand($this, ['connection' => $this->connection->id(), '--apply' => true]);
+    [$correction] = ($this->position)()->corrections;
+
+    expect($output)->toContain("recorded under {$this->key}, but the ledger refused its settlement (refund_unknown)")
+        ->and($output)->toContain('0 recorded, 0 refused by the ledger, 1 recorded with their settlement refused.')
+        ->and($correction)->toMatchObject(['key' => $this->key, 'status' => CorrectionRecord::ISSUED, 'settlements' => []]);
+
+    azohoBackfillAfinaRefund($this->connection);
+    $result = ($this->run)();
+    [$correction] = ($this->position)()->corrections;
+
+    expect((object) $result['notes'][0])->toMatchObject(['creditnote_id' => $id, 'outcome' => 'recorded'])
+        ->and($correction->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId, 'amountMinor' => 12300])
+        ->and(($this->position)()->corrections)->toHaveCount(1)
+        ->and(($this->run)()['notes'])->toBe([]);
+});
+
 it('leaves a task\'s credit note changed in Zoho since its comparison to the status check, which records it as Zoho has it now', function () {
     $refundId = azohoBackfillAfinaRefund($this->connection);
     ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);

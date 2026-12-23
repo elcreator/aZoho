@@ -72,7 +72,7 @@ final class CorrectionBackfill
     /**
      * @param (\Closure(): bool)|null $goOn asked before each request to Zoho; false ends the run
      * @return array{ledger: bool, notes: list<array<string, string>>, skipped: array<string, int>, stopped: string|null} `notes`: the credit
-     *     notes to record, each with its `outcome` (`listed`, `recorded`, `refused` with a `reason`); `stopped`: why the run ended early
+     *     notes to record, each with its `outcome` (`listed`, `recorded`, `refused` or `unsettled` with a `reason`); `stopped`: why the run ended early
      * @throws AZohoException when Zoho does not answer; with `$apply`, the next run goes on with the credit note it was reading
      */
     public function run(Connection $connection, bool $apply, ?\Closure $goOn = null): array
@@ -206,7 +206,7 @@ final class CorrectionBackfill
         $original = LedgerCorrections::original($connection, $invoices[0]);
         $document = $this->document($connection, $id);
 
-        if ($document !== null && $this->ledger->holds($original, $document->id)) {
+        if ($document !== null && $this->ledger->holds($original, $document->id) && !$this->unsettled($original, $document->id, $row)) {
             return $result;
         }
 
@@ -259,6 +259,20 @@ final class CorrectionBackfill
             return $documentId === null ? null : ['id' => $this->ledger->backfill($original, $key, $note['currency'], $documentId, self::day($detail), self::REASON,
                 self::rates($detail), LedgerCorrections::evidence($note['number'], $id), 'accountant')];
         });
+    }
+
+    /**
+     * Whether the held credit note of a closed task still waits for the task's aFina refund to settle it, as after a refusal of the
+     * ledger: it is recorded again then, which settles it.
+     */
+    private function unsettled(string $original, string $documentId, object $row): bool
+    {
+        $task = $row->task_id === null ? null : $this->accountant->find((int) $row->task_id);
+        $refundId = $task?->afina_refund_id ?? null;
+
+        return $task !== null && in_array($task->status, [AccountantRefunds::MATCHED, AccountantRefunds::APPROVED], true)
+            && is_string($refundId) && $refundId !== '' && is_numeric($row->refunded ?? null) && Decimal::cmp(Decimal::of($row->refunded), '0') > 0
+            && Decimal::cmp(Decimal::of($task->returned), '0') > 0 && $this->ledger->unsettledBy($original, $documentId, $refundId);
     }
 
     /**
@@ -365,7 +379,12 @@ final class CorrectionBackfill
             $done = ['refused' => 'document_refused'];
         }
 
-        $result['notes'][] = $note + (isset($done['refused']) && !isset($done['id']) ? ['outcome' => 'refused', 'reason' => $done['refused']] : ['outcome' => 'recorded']);
+        $result['notes'][] = $note + match (true) {
+            !isset($done['refused']) => ['outcome' => 'recorded'],
+            // Recorded, but the ledger refused the refund that settles it: a later run tries the settlement again.
+            isset($done['id']) => ['outcome' => 'unsettled', 'reason' => $done['refused']],
+            default => ['outcome' => 'refused', 'reason' => $done['refused']],
+        };
 
         return $result;
     }

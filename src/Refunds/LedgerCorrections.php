@@ -121,6 +121,19 @@ final class LedgerCorrections
         return false;
     }
 
+    /** Whether the issued correction of the document has room left and holds no settlement by the aFina refund yet. */
+    public function unsettledBy(string $originalId, string $documentId, string $refundId): bool
+    {
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->documentId === $documentId && $r->status === CorrectionRecord::ISSUED && $r->settledMinor() < abs($r->netMinor)
+                && array_filter($r->settlements, static fn ($s) => $s->kind === Settlement::REFUND && $s->ref === $refundId) === []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Records a credit note found in Zoho with no correction by the external route, under the first free key of `$key`:
      * with its tax base and VAT per rate when they are known, else from its document's own total.

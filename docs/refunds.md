@@ -263,10 +263,13 @@ it was compared, which `--apply` hands back to the status check to compare and r
 to several invoices, as what it took from each is not known (`several_invoices`); one of aZoho that aFina's documents do not hold
 (`no_document`); and one whose answer from Zoho cannot be read (`unreadable`). A credit note left unlinked while a task of its invoice,
 reference or customer is still open counts as `task_open` too, as it may still be that task's. A refusal of the ledger, such as `exceeds_correctable` when the invoice has no room left for it, is printed for that
-credit note and the run goes on; a later run tries it once more, never in a loop. A credit note for no task stays in aFina's documents
+credit note and the run goes on; a later run tries it once more, never in a loop.
+A task's credit note the ledger records but whose settlement by the task's aFina refund it refuses, such as `refund_unknown`, is printed
+as recorded with its settlement refused; a later run records it again, which settles it. A credit note for no task stays in aFina's documents
 when the ledger refuses it, and counts from its own total there.
 
-Each credit note it records is read once from Zoho, for its state now; one the ledger holds already is not read again. The run stops
+Each credit note it records is read once from Zoho, for its state now; one the ledger holds already is not read again, unless it is a task's still waiting for that
+settlement. The run stops
 before the share of the day's budget the status check keeps (three quarters), and says so; run it again with `--apply` to go on after
 the last credit note it looked at. When Zoho does not answer, the run stops with the error and the next one goes on with that credit
 note. A dry run always starts from the first and moves nothing, so it reads the same credit notes again each time. A run that reaches the end starts from the first one next time, and once everything is recorded it

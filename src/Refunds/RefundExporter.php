@@ -6,6 +6,7 @@ namespace Elcreator\aZoho\Refunds;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\CurrencyTable;
@@ -462,7 +463,7 @@ final class RefundExporter
 
         $captured = $kept = '0';
         $discounts = OrderVouchers::applied($this->invoices->reference($order, $connection)?->metadata)->discounts();
-        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: PaymentQueries::MAX_LIMIT), static fn ($payment) => $payment->capturedMinor > 0 && !in_array($payment->id, $discounts, true));
+        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, OrderIdentity::of($order)->localType, PaymentQueries::MAX_LIMIT), static fn ($payment) => $payment->capturedMinor > 0 && !in_array($payment->id, $discounts, true));
 
         // Without a payment of its own, e.g. when one paid several orders, only the shop's status tells. No other one proves
         // that nothing is held: even "pending" or "failed" contradicts the money that was paid and returned here.

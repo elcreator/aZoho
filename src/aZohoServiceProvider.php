@@ -14,6 +14,7 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
@@ -308,7 +309,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(ExternalReferenceRepository::class),
             $app->make(ZohoOperations::class),
             static fn (): ?InternalPayments => self::finance($app),
-            static fn (OrderSnapshot $order): array => $app->make(PaymentQueries::class)->forOrder($order->localId, $order->environment, $order->source, limit: PaymentImporter::RECORDS),
+            static fn (OrderSnapshot $order): array => $app->make(PaymentQueries::class)->forOrder($order->localId, $order->environment, $order->source, OrderIdentity::of($order)->localType, PaymentImporter::RECORDS),
             self::package($app),
             $app->bound('log') ? $app->make('log') : null,
             ExternalMoney::make(static fn (string $class) => $app->make($class), $app->make(ExternalReferenceRepository::class)),

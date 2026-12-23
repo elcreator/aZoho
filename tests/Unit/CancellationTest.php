@@ -542,6 +542,14 @@ it('credits the unpaid rest when the payments of the shop agree', function () {
     expect(($this->run)(($this->cancel)(['paymentStatus' => 7]))->receipt['cancelled'])->toBe('credit_note');
 });
 
+it('credits the unpaid rest whatever was paid for a record of another type with the same id', function () {
+    azohoRefundedBefore($this);
+    azohoShopPayment(5000, 5000);
+    azohoShopPayment(7300, 0, 'subscription');
+
+    expect(($this->run)(($this->cancel)(['paymentStatus' => 7]))->receipt['cancelled'] ?? null)->toBe('credit_note');
+});
+
 it('credits the unpaid rest as one line when refunds without lines are', function () {
     $package = ['refund' => ['partial_mode' => 'single_line']];
     azohoMapping(Elcreator\aZoho\Mappings\MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection), $this->connection->id());

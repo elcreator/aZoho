@@ -214,6 +214,7 @@ final class RefundExporter
      *
      * @param array<string, mixed> $invoice as Zoho has it now
      * @return bool|null null while a credit note aZoho made is not settled
+     * @throws PolicyException CREDITS_UNCLEAR for a voided credit note opened again in Zoho, which aFina holds as cancelled
      */
     public function credited(Connection $connection, string $invoiceId, array $invoice): ?bool
     {
@@ -232,6 +233,7 @@ final class RefundExporter
                 continue;
             }
 
+            $this->assertNotReopened($connection, $id, $creditNote, 'Zoho invoice ' . ($invoice['invoice_number'] ?? $invoiceId), $invoiceId);
             $metadata = array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, [$id], $connection->id(), $connection->environment()))[0]->metadata ?? [];
 
             if (($metadata['settled'] ?? false) !== true || $creditNote['status'] === InvoiceDocuments::DRAFT || Decimal::cmp($creditNote['balance'], '0') !== 0) {
@@ -524,12 +526,7 @@ final class RefundExporter
                 continue;
             }
 
-            // Cancelled in aFina's documents when it was voided, and withdrawn from its correction ledger: neither counts it now.
-            if ($this->documents->cancelled($connection, $id)) {
-                throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho credit note {$creditNote['number']} of {$label} was voided and opened again; aFina holds it as cancelled.",
-                    ['invoice_id' => $invoiceId, 'creditnote_id' => $id]);
-            }
-
+            $this->assertNotReopened($connection, $id, $creditNote, $label, $invoiceId);
             $own = (string) ($recorded[$id]['applied'] ?? '0');
 
             // Less used than recorded: its application or refund was undone in Zoho, so `applied` no longer tells what is on the invoice.
@@ -638,7 +635,7 @@ final class RefundExporter
         try {
             // A credit note of the invoice voided in Zoho is taken back in the same lock; an aFina that cannot keeps counting it,
             // so a credit note that needs its room is refused below and waits.
-            $voided = $ledger->standing($original, $this->documents->voided($connection, $invoiceId));
+            $voided = $ledger->standing($original, $this->voided($connection, $invoiceId));
 
             return $ledger->reserve($original, LedgerCorrections::key($connection->id(), $refund), $currency, $rates, self::reason($refund), $voided)['id'];
         } catch (CorrectionException $e) {
@@ -655,7 +652,22 @@ final class RefundExporter
     }
 
     /**
-     * Takes back in aFina's correction ledger aZoho's credit notes of the invoice voided or deleted in Zoho, once each. A
+     * A credit note voided in Zoho was cancelled in aFina's documents and withdrawn from its correction ledger: neither
+     * counts it now, so one Zoho shows open again holds what depends on it.
+     *
+     * @param array<string, mixed> $creditNote
+     * @throws PolicyException
+     */
+    private function assertNotReopened(Connection $connection, string $id, array $creditNote, string $label, string $invoiceId): void
+    {
+        if ($this->documents->cancelled($connection, $id)) {
+            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho credit note {$creditNote['number']} of {$label} was voided and opened again; aFina holds it as cancelled.",
+                ['invoice_id' => $invoiceId, 'creditnote_id' => $id]);
+        }
+    }
+
+    /**
+     * Takes back in aFina's correction ledger the credit notes of the invoice voided or deleted in Zoho, once each. A
      * refusal leaves them counted; the next credit note of the invoice tries again.
      */
     private function withdrawVoided(Connection $connection, string $invoiceId): void
@@ -663,12 +675,23 @@ final class RefundExporter
         $ledger = $this->ledger();
         $original = $ledger?->withdraws() ? LedgerCorrections::original($connection, $invoiceId) : null;
 
-        foreach ($original === null ? [] : $ledger->standing($original, $this->documents->voided($connection, $invoiceId)) as $id) {
+        foreach ($original === null ? [] : $ledger->standing($original, $this->voided($connection, $invoiceId)) as $id) {
             try {
                 $ledger->withdraw($id);
             } catch (CorrectionException) {
             }
         }
+    }
+
+    /**
+     * aFina's ids of the credit notes of the invoice voided or deleted in Zoho: aZoho's, and the accountant's an older aFina could not
+     * withdraw when they were lost.
+     *
+     * @return list<string>
+     */
+    private function voided(Connection $connection, string $invoiceId): array
+    {
+        return array_values(array_unique(array_merge($this->documents->voided($connection, $invoiceId), $this->accountant?->voided($connection, $invoiceId) ?? [])));
     }
 
     /** Records the credit note Zoho made in aFina's correction ledger, once; a refusal is kept with it and never stops the refund. */

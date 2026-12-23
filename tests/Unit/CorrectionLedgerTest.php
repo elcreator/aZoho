@@ -326,6 +326,53 @@ it('withdraws the accountant\'s credit note voided in Zoho and records the one m
         ->and($issued->settlements)->toBe([]);
 });
 
+it('withdraws the accountant\'s voided credit note the ledger could not withdraw before the one matched after it is recorded', function () {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn (?LedgerCorrections $ledger = null) => azohoPoller($this->services, $this->shop, $package, corrections: $ledger)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    ($this->void)($first);
+    $this->fake->advance(120);
+    // An aFina that cannot withdraw yet: the voided one keeps counting, the task waits again.
+    $poll(new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), withdraws: false));
+    $kept = array_map(fn ($c) => $c->status, ($this->corrections)());
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    // aFina updated: the replacement is matched and recorded, the voided one withdrawn first.
+    $second = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    $poll();
+    $document = fn (string $id) => (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $this->connection->id(), $this->connection->environment(), $id)->id;
+
+    expect($kept)->toBe([CorrectionRecord::ISSUED])
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::WAITING, 'creditnote_id' => null])
+        ->and(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => $second])
+        ->and(array_map(fn ($c) => [$c->documentId, $c->status], ($this->corrections)()))
+        ->toBe([[$document($first), CorrectionRecord::WITHDRAWN], [$document($second), CorrectionRecord::ISSUED]]);
+});
+
+it('withdraws the accountant\'s voided credit note the ledger could not withdraw when the credit notes of its invoice are next counted', function () {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->void)($first);
+    $this->fake->advance(120);
+    $old = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), withdraws: false);
+    azohoPoller($this->services, $this->shop, $package, corrections: $old)->poll(azohoConnections()->get($this->connection->id()));
+    $kept = array_map(fn ($c) => $c->status, ($this->corrections)());
+    azohoRefunds($this->services, $this->shop, $package)['refunds']->credited($this->connection, $this->invoiceId, $this->fake->record('invoices', $this->invoiceId));
+
+    expect($kept)->toBe([CorrectionRecord::ISSUED])
+        ->and(array_map(fn ($c) => [$c->status, $c->withdrawnReason], ($this->corrections)()))->toBe([[CorrectionRecord::WITHDRAWN, LedgerCorrections::VOIDED]]);
+});
+
 it('records a credit note approved with a difference under the name of who approved it', function () {
     $package = ['refund' => ['export' => 'accountant']];
     ($this->refund)(azohoRefund(), $package);

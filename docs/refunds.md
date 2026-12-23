@@ -206,7 +206,7 @@ nothing there. Each correction has the source `zoho` and the key `refund/<connec
 | `refund.export` became `accountant` while a credit note aZoho reserved was not finished | blocked (`accountant_issues`): it stays due until the accountant's credit note is found |
 | a task ends with no credit note (nothing ends one yet, see below) | the reservation is to be taken back (`accountant_task_ended`, or the reason given) |
 | the accountant's credit note fits the refund, or a person approved it | the task's reservation, if any, is issued with it; one of another total is taken back (`issued_total_differs`) and the credit note recorded with its own total under the next key. Issued by the external route: the actor is `accountant`, or `manager:<id>` of who approved it; the evidence names the credit note in Zoho; settled by the aFina refund of the task, for what the credit note gave back as money and at most the refund |
-| the accountant's credit note of a task is voided or deleted in Zoho | cancelled in aFina's documents and withdrawn (`issuer_voided`); a credit note found for the task after it is recorded under the next key (`…/2`) |
+| the accountant's credit note of a task is voided or deleted in Zoho | cancelled in aFina's documents and withdrawn (`issuer_voided`); a credit note found for the task after it is recorded under the next key (`…/2`). A withdrawal the ledger refused, or one an older aFina could not make, is tried again before the next credit note of the invoice is recorded or reserved, and when its credit notes are next counted |
 
 A refusal of the ledger after the credit note was made never stops the refund: the receipt of the delivery shows `correction_error` or
 `correction_settlement_error`, and aFina shows the credit note among the corrections a person has to look at.
@@ -221,7 +221,7 @@ Not covered yet:
 - **A withdrawn credit note keeps what settled it**: aFina's refund stays allocated to it, and the ledger asks a person where that money
   belongs (`withdrawn_settled`). Until then, the credit note recorded in its place is not settled by the same refund.
 - **A voided credit note opened again in Zoho** stays cancelled in aFina and withdrawn from the ledger, which cannot count it again. The
-  next credit note of that invoice waits under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
+  next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for
   the task is not recorded in the ledger until the first is voided or deleted.
 - **Nothing ends a task without a credit note yet**: a task cannot be dismissed, and aFina tells aZoho of no refund taken back. Until
@@ -229,6 +229,8 @@ Not covered yet:
 - **A task's reservation is tried once**, when the task opens. If Zoho does not answer its invoice then, it is tried again only when the
   refund is delivered again. A task opened again because its credit note was voided reserves nothing new: the next credit note is
   recorded from its own total.
+- **A replacement matched while the voided one could not be withdrawn yet**: the ledger refused to record it, and the task stays matched.
+  Once the voided one is withdrawn, the replacement is recorded only when it changes in Zoho and is read again.
 - Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina
   counts them from their own totals as documents without a correction.
 

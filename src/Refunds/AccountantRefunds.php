@@ -662,8 +662,11 @@ final class AccountantRefunds
 
         // Under the task's lock, which the poller's match waits for, so a task it closed gets no state or question of the reservation.
         $kept = DB::transaction(function () use ($connection, $task, $update): bool {
-            if (!self::reservable(DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first())) {
-                return false;
+            $locked = DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first();
+
+            if (!self::reservable($locked)) {
+                // A concurrent delivery of the refund stored the same reservation: it is the task's, so it is kept.
+                return ($update['correction_id'] ?? null) !== null && (string) ($locked->correction_id ?? '') === $update['correction_id'];
             }
 
             DB::table(self::TABLE)->where('id', $task->id)->update($update + ['updated_at' => $this->now()]);
@@ -672,7 +675,8 @@ final class AccountantRefunds
             return true;
         });
 
-        // Matched while the ledger reserved: what this call reserved is taken back unless the match issued it already.
+        // Matched while the ledger reserved: what this call reserved is taken back unless the match issued it already
+        // or the task refers to it.
         if (!$kept && $rates !== [] && ($update['correction_id'] ?? null) !== null) {
             try {
                 $ledger->abandon($update['correction_id'], LedgerCorrections::TASK_MATCHED);

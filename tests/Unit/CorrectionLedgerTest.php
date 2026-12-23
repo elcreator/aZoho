@@ -612,6 +612,27 @@ it('takes back the reservation of a task the poller matched while the ledger res
         ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(12300);
 });
 
+it('keeps the reservation a concurrent delivery of the same refund stored for the task first', function () {
+    $stored = false;
+    // Another delivery of the refund gets the same reservation from the ledger and stores it with the task first.
+    DB::listen(function ($query) use (&$stored) {
+        if (!$stored && str_starts_with($query->sql, 'insert into "afina_document_corrections"')) {
+            $stored = true;
+            DB::table(AccountantRefunds::TABLE)->update(['ledger_state' => AccountantRefunds::LEDGER_RESERVED,
+                'correction_id' => DB::table('afina_document_corrections')->orderByDesc('id')->value('uuid')]);
+        }
+    });
+    ($this->refund)(azohoRefund(), ['refund' => ['export' => 'accountant']]);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+    [$reserved] = ($this->corrections)();
+
+    expect($stored)->toBeTrue()
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => AccountantRefunds::LEDGER_RESERVED, 'correction_id' => $reserved->id])
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and($reserved->status)->toBe(CorrectionRecord::PENDING)
+        ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(0);
+});
+
 it('reserves nothing twice for the same task, and reserves once Zoho answers the invoice when the refund comes again', function () {
     $package = ['refund' => ['export' => 'accountant']];
     $this->fake->inject(Fault::serverError(), 'GET', '/books/v3/invoices/' . $this->invoiceId, 5);

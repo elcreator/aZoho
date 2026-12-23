@@ -37,6 +37,10 @@ mapping. `payments.export = false` keeps aZoho from recording payments at all.
 With aFina 0.1.85 or later and a gift card package that says how each card is treated (aVoucher), aZoho books the use of a card by
 that treatment. A gift card payment without a treatment, and every one with an older aFina, is an ordinary payment as before.
 
+So is a card payment from before the connection existed, whatever its treatment: aZoho got no event of it and cannot read the
+treatment. An invoice made later has no line for the card, and nobody is asked. The payment itself is not sent either. If the card was
+promotional or single-purpose, correct that invoice in Zoho with your accountant.
+
 | Treatment | On the invoice | Payment in Zoho | What to map |
 | --- | --- | --- | --- |
 | Multi-purpose card, customer credit | nothing: the order is taxed as usual | yes, to the account of gift cards | `azoho.voucher_account` |
@@ -83,6 +87,14 @@ If your site has its own minimisation policy in aFina for the consumer `azoho/<c
 `/treatment/voucher_treatment` and `/treatment/movement_ref` in it. Without the first two every such card is unknown and waits
 for a person; the readiness check of the connection says so.
 
+### A card in another currency than the order
+
+A card payment with a treatment, known or decided, whose currency is not the one of the order stops the order with the same
+`AZOHO_POLICY_VOUCHER_TREATMENT`: aZoho does not convert the amount. The message says that the treatment is not known, but no decision
+and no `azoho.voucher_treatment` mapping clears it, and Reviews asks nothing when the treatment is known. Compare the currency
+of the payment with the one of the order. If they differ, make the invoice and its payments in Zoho by hand with your accountant and ignore the waiting
+deliveries of the order and its payments.
+
 ### Refunds
 
 The return of a promotional card books nothing: nobody paid the discount. The money paid for the rest is credited as usual. With
@@ -101,7 +113,7 @@ It is parked in aFina's Deliveries with the reason:
 | --- | --- |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED` | a mapping is missing |
 | `AZOHO_VOUCHER_ACCOUNT_UNMAPPED`, `AZOHO_VOUCHER_ITEM_UNMAPPED`, `AZOHO_VOUCHER_TAX_UNMAPPED` | a mapping for [gift cards](#gift-cards-used-to-pay) is missing |
-| `AZOHO_POLICY_VOUCHER_TREATMENT` | a gift card paid the order and nobody has decided how it is treated |
+| `AZOHO_POLICY_VOUCHER_TREATMENT` | a gift card paid the order and nobody has decided how it is treated, or it paid in [another currency](#a-card-in-another-currency-than-the-order) than the order |
 | `AZOHO_POLICY_VOUCHER_INVOICED` | a gift card that changes the invoice was used after it was issued |
 | `AZOHO_POLICY_VOUCHER_UNPLACED` | the lines of a gift card cannot be told: several taxes fit, the card paid more than the lines cost, or the mapped tax is not 0 % |
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |

@@ -206,6 +206,8 @@ Not covered yet:
   next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for
   the task is not recorded in the ledger until the first is voided or deleted.
+- **A replacement matched while the voided one could not be withdrawn yet**: the ledger refused to record it, and the task stays matched.
+  Once the voided one is withdrawn, the replacement is recorded only when it changes in Zoho and is read again.
 - Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina
   counts them from their own totals as documents without a correction.
 

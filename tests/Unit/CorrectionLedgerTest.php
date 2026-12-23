@@ -510,6 +510,52 @@ it('keeps a refusal of the ledger with the task and shows it there, and the task
         ->and(array_column(($this->corrections)(), 'source'))->toBe(['manager']);
 });
 
+it('reserves nothing for a task the credit note poller matched while Zoho\'s invoice was being read', function () {
+    $package = ['refund' => ['export' => 'accountant']];
+    $http = azohoHttp($this->fake);
+    $this->services = azohoServices($this->fake, $http);
+    azohoHandCreditNote($this);
+    $matched = false;
+    // The poller matches the accountant's credit note while the task reads the invoice for its reservation.
+    $http->globalRequestMiddleware(function ($request) use (&$matched, $package) {
+        if (!$matched && $request->getMethod() === 'GET' && str_ends_with($request->getUri()->getPath(), '/invoices/' . $this->invoiceId)
+            && DB::table(AccountantRefunds::TABLE)->whereNull('ledger_state')->exists()) {
+            $matched = true;
+            $this->fake->advance(120);
+            azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+        }
+
+        return $request;
+    });
+    ($this->refund)(azohoRefund(), $package);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    expect($matched)->toBeTrue()
+        ->and($task)->toMatchObject(['status' => AccountantRefunds::MATCHED, 'ledger_refusal' => null])
+        ->and($task->ledger_state)->not->toBe(AccountantRefunds::LEDGER_REFUSED)
+        ->and(DB::table('azoho_reviews')->where(['code' => 'ZOHO_CREDIT_NOTE_TASK', 'status' => 'open'])->count())->toBe(0)
+        ->and(array_map(fn (CorrectionRecord $c) => $c->status, ($this->corrections)()))->toBe([CorrectionRecord::ISSUED]);
+});
+
+it('takes back the reservation of a task the poller matched while the ledger reserved it, and asks nothing', function () {
+    $matched = false;
+    // The poller stores the match while the ledger writes the reservation; it records the credit note after that.
+    DB::listen(function ($query) use (&$matched) {
+        if (!$matched && str_starts_with($query->sql, 'insert into "afina_document_corrections"')) {
+            $matched = true;
+            DB::table(AccountantRefunds::TABLE)->update(['status' => AccountantRefunds::MATCHED, 'creditnote_id' => '9000000099001']);
+        }
+    });
+    ($this->refund)(azohoRefund(), ['refund' => ['export' => 'accountant']]);
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    expect($matched)->toBeTrue()
+        ->and($task)->toMatchObject(['ledger_state' => null, 'correction_id' => null, 'ledger_refusal' => null])
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => LedgerCorrections::TASK_MATCHED])
+        ->and((new CorrectionQueries())->position($this->original)->remainingMinor)->toBe(12300);
+});
+
 it('reserves nothing twice for the same task, and reserves once Zoho answers the invoice when the refund comes again', function () {
     $package = ['refund' => ['export' => 'accountant']];
     $this->fake->inject(Fault::serverError(), 'GET', '/books/v3/invoices/' . $this->invoiceId, 5);

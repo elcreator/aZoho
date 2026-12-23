@@ -49,6 +49,8 @@ final class LedgerCorrections
     public const TOP_UP_UNSUPPORTED = 'top_up_unsupported';
     /** The accountant's task ended with no credit note. */
     public const TASK_ENDED = 'accountant_task_ended';
+    /** The accountant's credit note was matched while the task's reservation was made: it is recorded from what it says. */
+    public const TASK_MATCHED = 'accountant_task_matched';
     private const MAX_KEYS = 20;
     private const MAX_KEY = 191;
 

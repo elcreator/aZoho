@@ -694,7 +694,7 @@ final class InvoiceExporter
         $metadata = $reference->metadata ?? [];
         $hash = self::hash($order);
         $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), null, (string) ($metadata['date'] ?? '') ?: null, $this->key($order, $connection, 'invoice.create'),
-            $this->vouchers()->ofOrder($order, $connection));
+            $this->assertVouchersKnown($order, $this->vouchers()->ofOrder($order, $connection)));
         $written = $draft->vouchers === [] ? $hash : hash('sha256', $hash . json_encode($draft->vouchers, JSON_THROW_ON_ERROR));
         $payload = array_diff_key($draft->payload, ['invoice_number' => true]);
         $client = $this->clients->forConnection($connection);

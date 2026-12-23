@@ -267,6 +267,25 @@ it('adds no lines for a single-purpose card that paid only goods without tax', f
     'a card sold with 0 %' => [['SK|*|b2c|shipping' => '9000000000114'], AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000114']],
 ]);
 
+it('rewrites no draft while the treatment of a card is not known', function () {
+    ($this->promotionalItem)();
+    $package = ['invoice' => ['create_as_draft_only' => true, 'trigger' => 'on_order']];
+    azohoDelivery($this->services, $this->shop, $package)->order($this->id, azohoOrderEvent('OrderCreated'));
+    $card = ($this->card)('unknown', 2000);
+    ($this->deliver)($card, $package);
+    $this->shop = azohoShop([azohoSimpleOrder(['revision' => 2, 'lines' => [azohoLine(['quantity' => '2'])], 'total' => new Money(22300, 'EUR')])]);
+    $change = fn (): DeliveryOutcome => azohoDelivery($this->services, $this->shop, $package)->order($this->id, azohoOrderEvent());
+    $waits = $change();
+    $before = ($this->records)('invoices')[0]['total'];
+    ($this->map)(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, 'promotional');
+    $done = $change();
+
+    expect([$waits->kind, $waits->code, $before])->toEqual([DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_TREATMENT', 123.0])
+        ->and($done->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->records)('invoices')[0]['total'])->toEqual(203.0)
+        ->and(($this->extra)())->toEqual([['Promotional gift card', -20.0, '9000000000111']]);
+});
+
 it('sends nothing of an order paid with a card nobody classified until a person decides in Reviews', function () {
     ($this->promotionalItem)();
     $card = ($this->card)('unknown', 2000);

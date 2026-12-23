@@ -496,6 +496,8 @@ final class AccountantRefunds
             return;
         }
 
+        // A voided one the ledger could not withdraw when its task lost it would keep the room of this one.
+        $this->withdrawVoided($connection, (string) $task->invoice_id);
         $currency = (string) $task->currency;
         $actor = $task->status === self::APPROVED && $task->approved_by !== null ? 'manager:' . $task->approved_by : 'accountant';
         $evidence = mb_substr('Zoho credit note ' . ((string) ($note->number ?? '') ?: (string) $note->creditnote_id) . ' (id ' . $note->creditnote_id . ')', 0, 191);
@@ -534,17 +536,53 @@ final class AccountantRefunds
             $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: $reason, source: ZohoConnections::PROVIDER));
         }
 
-        $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
-        $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
+        $this->withdrawVoided($connection, (string) $task->invoice_id, [$document->id]);
+    }
 
-        try {
-            foreach ($original === null ? [] : $ledger->standing($original, [$document->id]) as $id) {
+    /**
+     * Withdraws from aFina's correction ledger what it still counts of the accountant's credit notes of the invoice voided or deleted in
+     * Zoho. One the ledger refuses, or one an older aFina could not withdraw, stays counted: the next credit note recorded for the invoice,
+     * or the next count of its credit notes, tries again.
+     *
+     * @param list<string> $documentIds aFina's ids of more such credit notes
+     */
+    public function withdrawVoided(Connection $connection, string $invoiceId, array $documentIds = []): void
+    {
+        $ledger = $this->ledger?->installed() === true && $this->ledger->withdraws() ? $this->ledger : null;
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
+
+        foreach ($original === null ? [] : $ledger->standing($original, array_values(array_unique(array_merge($documentIds, $this->voided($connection, $invoiceId))))) as $id) {
+            try {
                 $ledger->withdraw($id);
+            } catch (CorrectionException $e) {
+                $this->logger?->warning("aZoho: aFina's correction ledger did not withdraw the credit note voided in Zoho", ['correction_id' => $id, 'reason' => $e->reason]);
             }
-        } catch (CorrectionException $e) {
-            $this->logger?->warning("aZoho: aFina's correction ledger did not withdraw the credit note voided in Zoho", ['creditnote_id' => (string) $task->creditnote_id,
-                'reason' => $e->reason]);
         }
+    }
+
+    /**
+     * aFina's ids of the accountant's credit notes voided or deleted in Zoho that may correct the invoice: made from it, applied to it, or
+     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. The ledger tells which it counts for the invoice.
+     *
+     * @return list<string>
+     */
+    public function voided(Connection $connection, string $invoiceId): array
+    {
+        $customers = DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->whereNotNull('customer_id')->distinct()
+            ->pluck('customer_id')->map('strval')->all();
+        $documents = new DocumentQueries();
+        $ids = [];
+
+        foreach ($this->notes($connection)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)
+            ->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%')->orWhereIn('customer_id', $customers))->orderBy('id')->pluck('creditnote_id') as $id) {
+            $document = $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $id);
+
+            if ($document?->status() === DocumentStatus::CANCELLED) {
+                $ids[] = $document->id;
+            }
+        }
+
+        return $ids;
     }
 
     /**

@@ -635,7 +635,7 @@ final class RefundExporter
         try {
             // A credit note of the invoice voided in Zoho is taken back in the same lock; an aFina that cannot keeps counting it,
             // so a credit note that needs its room is refused below and waits.
-            $voided = $ledger->standing($original, $this->documents->voided($connection, $invoiceId));
+            $voided = $ledger->standing($original, $this->voided($connection, $invoiceId));
 
             return $ledger->reserve($original, LedgerCorrections::key($connection->id(), $refund), $currency, $rates, self::reason($refund), $voided)['id'];
         } catch (CorrectionException $e) {
@@ -667,7 +667,7 @@ final class RefundExporter
     }
 
     /**
-     * Takes back in aFina's correction ledger aZoho's credit notes of the invoice voided or deleted in Zoho, once each. A
+     * Takes back in aFina's correction ledger the credit notes of the invoice voided or deleted in Zoho, once each. A
      * refusal leaves them counted; the next credit note of the invoice tries again.
      */
     private function withdrawVoided(Connection $connection, string $invoiceId): void
@@ -675,12 +675,23 @@ final class RefundExporter
         $ledger = $this->ledger();
         $original = $ledger?->withdraws() ? LedgerCorrections::original($connection, $invoiceId) : null;
 
-        foreach ($original === null ? [] : $ledger->standing($original, $this->documents->voided($connection, $invoiceId)) as $id) {
+        foreach ($original === null ? [] : $ledger->standing($original, $this->voided($connection, $invoiceId)) as $id) {
             try {
                 $ledger->withdraw($id);
             } catch (CorrectionException) {
             }
         }
+    }
+
+    /**
+     * aFina's ids of the credit notes of the invoice voided or deleted in Zoho: aZoho's, and the accountant's an older aFina could not
+     * withdraw when they were lost.
+     *
+     * @return list<string>
+     */
+    private function voided(Connection $connection, string $invoiceId): array
+    {
+        return array_values(array_unique(array_merge($this->documents->voided($connection, $invoiceId), $this->accountant?->voided($connection, $invoiceId) ?? [])));
     }
 
     /** Records the credit note Zoho made in aFina's correction ledger, once; a refusal is kept with it and never stops the refund. */

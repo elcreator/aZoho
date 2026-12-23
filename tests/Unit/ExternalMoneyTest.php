@@ -63,7 +63,18 @@ beforeEach(function () {
     $this->open = fn (): array => DB::table('azoho_reviews')->where('status', 'open')->pluck('code')->all();
     $this->row = fn (?string $payment = null): ?object => DB::table('azoho_payments')->where('origin', 'zoho')->when($payment !== null, fn ($q) => $q->where('payment_id', $payment))->first();
     $this->ledger = fn (): ExternalMoneyLedger => azohoMoneyLedger($this->finance);
+    $this->older = function (bool $older): void {
+        ExternalMoney::olderKernel($older);
+
+        if (!$older && !ExternalMoney::current()) {
+            $this->markTestSkipped('This aFina has no ledger calls of 0.1.84.');
+        }
+    };
 });
+
+afterEach(fn () => ExternalMoney::olderKernel(false));
+
+$kernels = ['aFina 0.1.84' => [false], 'older aFina' => [true]];
 
 it('adopts a payment entered in Zoho once through aFina\'s ledger', function () {
     $invoice = ($this->export)();
@@ -120,7 +131,8 @@ it('adds up parts by itself, or leaves them to aFina\'s review with `payments.im
         ->and(($this->open)())->toBe([]);
 })->with(['on' => [true], 'off' => [false]]);
 
-it('closes the review of a payment that no longer passes the import checks, and opens it again when it does', function (array $edit) {
+it('closes the review of a payment that no longer passes the import checks, and opens it again when it does', function (array $edit, bool $older) {
+    ($this->older)($older);
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 23.0]);
     $package = ['payments' => ['import_parts' => false]];
@@ -133,25 +145,99 @@ it('closes the review of a payment that no longer passes the import checks, and 
     ($this->touch)($invoice);
     ($this->poll)($package);
 
-    // Nobody can approve what Zoho no longer shows as a payment of this invoice.
-    expect(($this->movements)()[0])->toMatchObject(['state' => 'deallocated', 'code' => null])->and(($this->row)()->status)->toBe('gone')
-        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toContain('deallocated');
+    // Nobody can approve what Zoho no longer shows as a payment of this invoice; aZoho asks about it itself, an older aFina leaves it.
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'deallocated', 'code' => null])->and(($this->row)()->status)->toBe($older ? 'gone' : 'held')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toContain('deallocated')
+        ->and(($this->open)())->toBe($older ? [] : ['ZOHO_PAYMENT_DECISION']);
 
     ($this->touch)($invoice);
     ($this->poll)($package);
 
-    expect(($this->movements)()[0]->state)->toBe('deallocated');
+    expect(($this->movements)()[0]->state)->toBe('deallocated')->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'deallocated')->count())->toBe(1)
+        ->and(($this->open)())->toBe($older ? [] : ['ZOHO_PAYMENT_DECISION']);
 
     ($this->edit)('customerpayments', $payment, $back);
     ($this->touch)($invoice);
     ($this->poll)($package);
 
     expect(($this->movements)()[0])->toMatchObject(['state' => 'review', 'code' => ExternalMoneyLedger::PARTIAL])->and(($this->row)()->status)->toBe('external')
-        ->and(($this->captures)())->toBe([]);
+        ->and(($this->captures)())->toBe([])->and(($this->open)())->toBe([]);
 })->with([
     'date ahead' => [['date' => '2026-12-31']],
     'other customer' => [['customer_id' => 'other-customer']],
-]);
+])->with($kernels);
+
+it('closes a review of aFina\'s ledger before aZoho holds the payment back for a cancelled order', function (bool $older) {
+    ($this->older)($older);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 0]);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    // An older aFina cannot be asked how it holds the payment, so its review stays open as before.
+    expect(($this->movements)()[0])->toMatchObject($older ? ['state' => 'review', 'code' => ExternalMoneyLedger::PARTIAL] : ['state' => 'deallocated', 'code' => null])
+        ->and(($this->row)()->status)->toBe($older ? 'external' : 'held')
+        ->and(($this->open)())->toBe($older ? [] : ['ZOHO_PAYMENT_DECISION'])
+        ->and(($this->captures)())->toBe([]);
+})->with($kernels);
+
+it('closes the review of a payment moved to another customer also while the invoice\'s list of payments came back short', function (bool $older) {
+    ($this->older)($older);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    $this->http->globalResponseMiddleware(function ($response) {
+        $body = json_decode((string) $response->getBody(), true);
+
+        return is_array($body) && isset($body['payments']) ? new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'],
+            json_encode(['page_context' => ['has_more_page' => true]] + $body)) : $response;
+    });
+    ($this->edit)('customerpayments', $payment, ['customer_id' => 'other-customer']);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'deallocated', 'code' => null])->and(($this->row)()->status)->toBe('gone');
+})->with($kernels);
+
+it('closes a review of aFina\'s ledger that aZoho\'s row lost track of before it holds the payment back', function () {
+    ($this->older)(false);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0]);
+    $package = ['payments' => ['import_parts' => false]];
+    ($this->poll)($package);
+    DB::table('azoho_payments')->where('payment_id', $payment)->update(['money_id' => null, 'status' => 'waiting']);
+    ($this->edit)('customerpayments', $payment, ['customer_id' => 'other-customer']);
+    ($this->touch)($invoice);
+    ($this->poll)($package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'deallocated', 'code' => null])->and(($this->row)()->status)->toBe('held')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'deallocated')->value('evidence'))->toBe('zoho:customer');
+});
+
+it('binds a payment to the invoice reference itself, and keeps the alias references written before', function () {
+    $invoice = ($this->export)('813');
+    $second = ($this->export)('814');
+    $aliases = fn (): int => DB::table('afina_external_refs')->where('entity_type', ExternalMoney::BINDING)->count();
+    ExternalMoney::olderKernel(true);
+    $payment = ($this->enter)([$invoice => 100.0]);
+    ($this->poll)();
+
+    expect($aliases())->toBe(1)->and(($this->movements)()[0]->state)->toBe('adopted');
+
+    ($this->older)(false);
+    ($this->enter)([$second => 123.0]);
+    ($this->edit)('customerpayments', $payment, ['amount' => 90.0, 'invoices' => [['amount_applied' => 90.0] + $this->fake->record('customerpayments', $payment)['invoices'][0]]]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect($aliases())->toBe(1)->and(array_column(($this->movements)(), 'state'))->toBe(['adopted', 'adopted'])
+        ->and(($this->movements)()[0]->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(($this->captures)('814'))->toBe([12300]);
+});
 
 it('takes over the order a person chose in aFina\'s review on the next read', function () {
     $invoice = ($this->export)();
@@ -349,7 +435,8 @@ it('marks the attempt failed when Zoho refuses the payment', function () {
     expect(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe(['failed'])->and($this->fake->records('customerpayments'))->toBe([]);
 });
 
-it('works as before while aFina\'s migrations have not made the ledger\'s tables', function () {
+it('works as before while aFina\'s migrations have not made the ledger\'s tables', function (bool $older) {
+    ($this->older)($older);
     Illuminate\Support\Facades\Schema::drop(ExternalMoneyLedger::EVENTS);
     Illuminate\Support\Facades\Schema::drop(ExternalMoneyLedger::TABLE);
     Illuminate\Support\Facades\Schema::drop(ExternalOrigins::TABLE);
@@ -362,7 +449,82 @@ it('works as before while aFina\'s migrations have not made the ledger\'s tables
         ->and(($this->row)())->toMatchObject(['status' => 'captured', 'money_id' => null])
         ->and(ExternalMoney::mayExport($this->connection->id(), azohoCapture()->source_entity_id))->toBeTrue()
         ->and(ExternalMoney::adoptedFrom($this->connection->id(), azohoCapture()->source_entity_id))->toBeFalse();
+})->with($kernels);
+
+it('holds every allocation of a payment aZoho sends to two invoices while Zoho\'s answer is lost', function (bool $older) {
+    ($this->older)($older);
+    ($this->export)('813');
+    ($this->export)('814');
+    $this->fake->inject(\Elcreator\aZoho\Testing\Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture(['813', '814']));
+    $origin = DB::table(ExternalOrigins::TABLE)->first();
+    // An aFina before 0.1.84 has no allocations table.
+    $parts = fn () => $older ? [] : DB::table(ExternalOrigins::ALLOCATIONS)->orderBy('seq')->get(['order_local_id', 'amount_minor'])->map(fn ($p) => [$p->order_local_id, (int) $p->amount_minor])->all();
+
+    expect($this->fake->records('customerpayments'))->toHaveCount(1)->and($origin)->toMatchObject(['state' => 'attempt', 'order_local_id' => '813', 'amount_minor' => 12300])
+        ->and($parts())->toBe($older ? [] : [['813', 12300], ['814', 12300]]);
+
+    // The ledger holds money of each order of the payment that may be this one; an older aFina only that of the first.
+    $held = fn (string $order): bool => app(ExternalOrigins::class)->openAttempt('live', $this->connection->id(), (string) $this->connection->config()['organization_id'], 'payment',
+        [new OrderIdentity('live', 'scommerce', $order)], new Money(12300, 'EUR'));
+
+    expect($held('813'))->toBeTrue()->and($held('814'))->toBe(!$older);
+})->with($kernels);
+
+it('holds the first allocation as before while aFina\'s migrations have not made the allocations table', function () {
+    ($this->older)(false);
+    ($this->export)('814');
+    Illuminate\Support\Facades\Schema::drop(ExternalOrigins::ALLOCATIONS);
+    $this->fake->inject(\Elcreator\aZoho\Testing\Fault::timeoutAfterWrite(), 'POST', '/books/v3/customerpayments');
+    ($this->pay)(azohoCapture(['813', '814']));
+
+    expect($this->fake->records('customerpayments'))->toHaveCount(1)
+        ->and(DB::table(ExternalOrigins::TABLE)->first())->toMatchObject(['state' => 'attempt', 'order_local_id' => '813', 'amount_minor' => 12300]);
 });
+
+it('reports an adopted payment moved to another customer in Zoho as taken off the invoice, and Finance keeps it', function (bool $older) {
+    ($this->older)($older);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    $finance = DB::table('afina_payments')->get()->all();
+    $customer = $this->fake->record('customerpayments', $payment)['customer_id'];
+    ($this->edit)('customerpayments', $payment, ['customer_id' => 'other-customer']);
+    ($this->touch)($invoice);
+    ($this->poll)();
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->movements)()[0])->toMatchObject($older ? ['state' => 'adopted', 'code' => null] : ['state' => 'deallocated', 'code' => ExternalMoneyLedger::CASH_DEALLOCATED])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toBe($older ? ['adopted'] : ['adopted', 'deallocated'])
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($finance)->and(($this->row)()->status)->toBe('captured');
+
+    ($this->edit)('customerpayments', $payment, ['customer_id' => $customer]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])->and(DB::table('afina_payments')->get()->all())->toEqual($finance);
+})->with($kernels);
+
+it('asks about an adopted payment whose day changed in Zoho, as aFina\'s ledger cannot be told of it, and Finance keeps it', function (bool $older) {
+    ($this->older)($older);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    $finance = DB::table('afina_payments')->get()->all();
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-08']);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->open)())->toBe($older ? [] : ['ZOHO_PAYMENT_CHANGED'])->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($finance)->and(($this->row)()->problem)->toBe($older ? null : 'day:2026-12-08');
+
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-10']);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull();
+})->with($kernels);
 
 it('keeps the attempt open when Zoho refuses a payment after an earlier request got no answer', function () {
     $this->fake->inject(\Elcreator\aZoho\Testing\Fault::timeout(), 'POST', '/books/v3/customerpayments');

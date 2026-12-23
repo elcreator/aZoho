@@ -72,6 +72,12 @@ final class PaymentImporter
     /** Starts the stored reason of a payment that cannot be recorded. */
     public const BLOCK = 'block:';
 
+    /**
+     * Holds for what Zoho shows of the payment or the order it is for, which a person in aFina's review must not
+     * overrule. A list that came back short or shop payments not known yet are no such answer.
+     */
+    private const FIRM = ['customer', 'currency', 'date', 'order'];
+
     /** Changed invoices looked at in one run; most need no request. */
     private const LOOKS = 500;
 
@@ -593,20 +599,28 @@ final class PaymentImporter
 
         // aFina's review decides on a payment the ledger has; aZoho only tells it what Zoho shows now.
         if ($row->money_id !== null && $this->ledger() !== null) {
-            $captured = $this->block($connection, $payment, $state) === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
+            $block = $this->block($connection, $payment, $state);
+            $captured = $block === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
 
             if (is_array($captured)) {
                 return $this->captured($connection, $document, $save, $captured, $payment, $state);
             }
 
+            $standing = $this->ledger()->standing($connection, $payment['id'], (string) $document->zoho_id);
+            // Counted, or with an aFina that cannot tell, or behind a hold that is no answer of Zoho: as before 0.1.84.
+            $before = $standing === null || $standing === ExternalMoney::COUNTED || !in_array($block, self::FIRM, true);
+
             // What Zoho shows no longer passes the checks: the review the ledger holds is closed, so that nobody approves it. It opens again when the payment passes them.
-            if ($row->status === PaymentRows::EXTERNAL && $state['order'] !== null && in_array($flaw = $this->flaw($connection, $payment, $state), ['customer', 'currency', 'date'], true)) {
+            if ($before && $row->status === PaymentRows::EXTERNAL && $state['order'] !== null && in_array($flaw = $this->flaw($connection, $payment, $state), ['customer', 'currency', 'date'], true)) {
                 $this->ledger()->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:' . $flaw);
 
                 return $save(['status' => PaymentRows::GONE])->status;
             }
 
-            return $row->status;
+            // Otherwise aZoho's own hold below closes the ledger's review first.
+            if ($before) {
+                return $row->status;
+            }
         }
 
         // While it is not known what became of a payment aZoho sends, this one may be it. After a day a person is asked.
@@ -632,6 +646,7 @@ final class PaymentImporter
             [$block, $note] = ['finance', $captured];
         }
 
+        $this->release($connection, $document, $payment, $block);
         $save(['status' => PaymentRows::HELD, 'doubts' => json_encode($block !== null ? [self::BLOCK . $block] : [$as, ...$doubts])]);
         $this->reviews->raise($connection, Reviews::PAYMENT_DECISION, self::subject((string) $document->zoho_id, $payment['id']), self::details($document, $payment) + [
             'shop_has' => $state['kept'] === null ? null : Minor::text($state['kept'] + $state['imported'], $state['currency']),
@@ -669,6 +684,21 @@ final class PaymentImporter
         }
 
         return $status;
+    }
+
+    /**
+     * Before aZoho holds a payment back for what Zoho shows: a review of aFina's ledger that waits for it is closed as
+     * the payment taken off the invoice, so nobody adopts it there. It opens again when the payment passes the checks.
+     *
+     * @param array<string, mixed> $payment
+     */
+    private function release(Connection $connection, object $document, array $payment, ?string $block): void
+    {
+        $invoiceId = (string) $document->zoho_id;
+
+        if (in_array($block, self::FIRM, true) && ($ledger = $this->ledger()) !== null && $ledger->standing($connection, $payment['id'], $invoiceId) === ExternalMoney::WAITS) {
+            $ledger->withdraw($connection, $payment['id'], $invoiceId, ExternalMoney::DEALLOCATED, 'zoho:' . $block);
+        }
     }
 
     /**
@@ -811,6 +841,9 @@ final class PaymentImporter
 
     /**
      * Tells the ledger what Zoho shows now of a payment it has adopted: another amount is its change, the same one nothing.
+     * With aFina 0.1.84 or later, another customer than the invoice's is the payment taken off the invoice, which the
+     * ledger asks the accountant about, and another day is aZoho's own question, as the ledger cannot be told of it.
+     * Finance keeps the payment as it was recorded either way.
      *
      * @param array<string, mixed> $payment
      * @param array<string, mixed> $state
@@ -818,18 +851,34 @@ final class PaymentImporter
      */
     private function reported(Connection $connection, object $document, object $row, array $payment, array $state): bool
     {
-        if ($row->money_id === null || $this->ledger() === null || $payment['amount'] === null || $payment['currency'] !== (string) $row->currency || $payment['paid_on'] === null
-            || $state['order'] === null) {
+        if ($row->money_id === null || ($ledger = $this->ledger()) === null || $payment['amount'] === null || $payment['currency'] !== (string) $row->currency
+            || $payment['paid_on'] === null || $state['order'] === null) {
             return false;
+        }
+
+        $current = ExternalMoney::current();
+
+        if ($current && !$payment['customer']) {
+            $ledger->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:customer');
+
+            return true;
         }
 
         $result = $this->capture($connection, $document, $payment, (string) $row->method_code, $state);
 
-        if (is_array($result) && $row->problem !== null) {
+        if (!is_array($result)) {
+            return false;
+        }
+
+        $day = $payment['paid_on'] === substr((string) $row->paid_on, 0, 10) ? null : 'day:' . $payment['paid_on'];
+
+        if ($current && ($day !== null || $row->problem !== null)) {
+            $this->problem($connection, $document, $row, $day, $day === null ? [] : ['now' => Minor::text($payment['amount'], $payment['currency']), 'paid_on_now' => $payment['paid_on']]);
+        } elseif ($row->problem !== null) {
             $this->rows->update($row, ['problem' => null]);
         }
 
-        return is_array($result);
+        return true;
     }
 
     /** A letter before each id: aFina takes bare digits of this length for a card number when their check digit fits. */

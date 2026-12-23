@@ -420,10 +420,10 @@ final class PaymentExporter
         $sent += $foreign === [] ? [] : ['foreign' => $foreign];
         $this->attach($this->query($fact, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $fact), $sent);
         $this->rows->sending($connection, $fact, $sent);
-        $first = $sent['invoices'][0];
-        $order = array_values(array_filter($invoices, static fn (array $row) => $row['reference']->externalId === $first['invoice_id']))[0]['order'];
-        // aFina holds a payment of the same amount seen in Zoho for the order until it knows whether this one was made.
-        ExternalMoney::exporting($connection, self::origin($event, $fact), $order, new Money((int) Minor::of($first['amount_applied'], $amount->currency), $amount->currency));
+        $orders = array_column(array_map(static fn (array $row) => [$row['reference']->externalId, $row['order']], $invoices), 1, 0);
+        // aFina holds a payment of the same amount seen in Zoho for each order until it knows whether this one was made.
+        ExternalMoney::exporting($connection, self::origin($event, $fact), array_map(static fn (array $applied) => [$orders[$applied['invoice_id']],
+            new Money((int) Minor::of($applied['amount_applied'], $amount->currency), $amount->currency)], $sent['invoices']));
 
         try {
             $payment = self::state($client->post('/customerpayments', $payload)->json('payment', []));

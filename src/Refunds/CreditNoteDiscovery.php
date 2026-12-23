@@ -229,7 +229,7 @@ final class CreditNoteDiscovery
 
         if ($detail === null) {
             $this->accountant->notes($connection)->where('id', $note->id)->update(['status' => InvoiceDocuments::DELETED, 'task_id' => null, 'updated_at' => $this->now()]);
-            $linked === null || $this->accountant->lost($connection, $linked, AccountantRefunds::LOST_GONE);
+            $linked === null ? $this->accountant->voidedUnlinked($connection, $note, 'deleted') : $this->accountant->lost($connection, $linked, AccountantRefunds::LOST_GONE);
             $this->reviews->settled($connection, self::subject($id), 'The credit note was deleted in Zoho.');
 
             return 0;
@@ -247,7 +247,7 @@ final class CreditNoteDiscovery
 
         if (in_array($note->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
             $this->accountant->notes($connection)->where('id', $note->id)->update(['task_id' => null]);
-            $linked === null || $this->accountant->lost($connection, $linked, AccountantRefunds::LOST_VOID);
+            $linked === null ? $this->accountant->voidedUnlinked($connection, $note, 'void') : $this->accountant->lost($connection, $linked, AccountantRefunds::LOST_VOID);
             $this->reviews->settled($connection, self::subject($id), 'The credit note was voided in Zoho.');
 
             return 0;

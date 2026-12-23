@@ -5,6 +5,16 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**aFina 0.1.84's ledger calls for Zoho payments.** With aFina 0.1.84 or later a payment entered in Zoho binds to the invoice
+reference itself, so no `zoho.books.invoice_order` reference is written any more (the rows written before stay). Before aZoho holds
+a payment back for another customer, currency or day, or for a cancelled order, it asks the ledger how it holds it, and closes a
+review that waits there, so nobody adopts the money in aFina; aZoho's own review opens instead. A payment aZoho sends to several
+invoices holds money of each order while Zoho's answer is missing, not only of the first (the first only while aFina's migrations
+have not made the allocations table). A counted payment moved to another customer in Zoho is reported as taken off the invoice,
+and one whose day changed opens aZoho's *A recorded payment was changed in Zoho*, as aFina's ledger cannot be told of a day;
+Finance keeps the payment either way. With an older aFina everything works as before.
+See [Payments](docs/payments.md#with-afinas-ledger-of-external-money).
+
 **Older credit notes in aFina's correction ledger.** `azoho:corrections:backfill {connection}` lists the credit notes of exported
 invoices that the ledger holds no correction for, made before aZoho used it or by the accountant for no task, and with `--apply` records
 each by the external route: aZoho's own under its refund's key, a matched task's as the match does, one for no task under a key of its

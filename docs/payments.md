@@ -127,8 +127,20 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   it is now. aFina keeps the money it recorded and asks the accountant to settle the difference there, instead of aZoho's report.
 - A payment that waits in aFina's review and later fails an import check in Zoho (another customer, another currency, a date ahead) is
   reported as deallocated, which closes the review so nobody approves it; it opens again when the payment passes the checks.
+  With aFina 0.1.84 or later aZoho first asks the ledger how it holds the payment, also when its order was cancelled or deleted
+  since: a review that waits there is closed this way, and aZoho asks you about the payment in its own review instead. A list of
+  the invoice's payments that came back short, or shop payments not known yet, never close it.
+- With aFina 0.1.84 or later, a counted payment that Zoho moves to another customer is reported as taken off the invoice: aFina
+  keeps the payment and asks the accountant (*an adopted payment was taken off its invoice*), and it counts again when the customer is
+  back. aFina's ledger cannot be told of another day, so aZoho asks you about it itself (*A recorded payment was changed in
+  Zoho*); the question closes when the day is back. Finance keeps the payment as recorded either way.
 - Payments aZoho sends to Zoho are recorded as aFina's own (`ExternalOrigins`), so they are never adopted back, also when they
-  are read before aZoho knows their answer. A payment aFina adopted from Zoho is never sent there.
+  are read before aZoho knows their answer. A payment applied to several invoices is recorded with each invoice's order and
+  amount, so aFina holds each part while Zoho's answer is missing (aFina 0.1.84 or later and its migrations run; before, the
+  first part only, and aZoho's own wait covers the others). A payment aFina adopted from Zoho is never sent there.
+- aFina 0.1.84 and later read the invoice reference of an order (`zoho.books.invoice` to `<source>.order`) as that order.
+  Before, aZoho wrote a second reference per invoice (`zoho.books.invoice_order`) for it; those rows stay and are not read any
+  more. A payment on an invoice whose order has no live invoice reference waits in aFina's review instead of counting itself.
 
 A payment aZoho recorded from Zoho before the update keeps aZoho's own path: it is never reported to the ledger, so it is not
 counted twice, and its changes in Zoho are aZoho's reports as before. With an older aFina everything works as described above.

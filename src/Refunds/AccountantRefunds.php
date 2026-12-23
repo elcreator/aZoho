@@ -534,8 +534,24 @@ final class AccountantRefunds
     /** Cancels the task's credit note in aFina's documents and withdraws its correction; a refusal of the ledger is logged. */
     private function withdraw(Connection $connection, object $task, string $reason): void
     {
-        $document = $task->creditnote_id === null ? null
-            : (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $task->creditnote_id);
+        $this->cancelNote($connection, $task->creditnote_id === null ? null : (string) $task->creditnote_id, (string) $task->invoice_id, $reason);
+    }
+
+    /**
+     * Withdraws a credit note voided or deleted in Zoho that no task holds: one that stopped fitting its task while open was recorded
+     * for it, and nothing else would cancel it now.
+     */
+    public function voidedUnlinked(Connection $connection, object $note, string $reason): void
+    {
+        foreach (self::invoicesOf($note) ?: [''] as $invoiceId) {
+            $this->cancelNote($connection, (string) $note->creditnote_id, $invoiceId, $reason);
+        }
+    }
+
+    private function cancelNote(Connection $connection, ?string $creditNoteId, string $invoiceId, string $reason): void
+    {
+        $document = $creditNoteId === null
+            ? null : (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $creditNoteId);
 
         if ($document === null) {
             return;
@@ -545,7 +561,7 @@ final class AccountantRefunds
             $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: $reason, source: ZohoConnections::PROVIDER));
         }
 
-        $this->withdrawVoided($connection, (string) $task->invoice_id, [$document->id]);
+        $invoiceId === '' || $this->withdrawVoided($connection, $invoiceId, [$document->id]);
     }
 
     /**

@@ -10,6 +10,7 @@ use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\SCommerce\OrderIngest;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
@@ -548,6 +549,24 @@ it('credits the unpaid rest whatever was paid for a record of another type with 
     azohoShopPayment(7300, 0, 'subscription');
 
     expect(($this->run)(($this->cancel)(['paymentStatus' => 7]))->receipt['cancelled'] ?? null)->toBe('credit_note');
+});
+
+it('leaves the unpaid rest to a person when the payment that was kept is behind a full page of failed attempts', function () {
+    azohoRefundedBefore($this);
+    azohoShopPayment(5000, 4999);
+    $failed = array_map(static fn (int $i) => ['uuid' => IntegrationEvent::newId(), 'connection_id' => 'shop', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce',
+        'order_local_type' => 'order', 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => 7300, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'failed',
+        'create_operation_key' => "failed-{$i}"], range(1, PaymentQueries::MAX_LIMIT));
+
+    foreach (array_chunk($failed, 40) as $rows) {
+        DB::table('afina_payments')->insert($rows);
+    }
+
+    $outcome = ($this->run)(($this->cancel)(['paymentStatus' => 6]));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'])
+        ->and($outcome->error)->toContain('keeps some of it')
+        ->and(($this->credits)())->toHaveCount(1);
 });
 
 it('credits the unpaid rest as one line when refunds without lines are', function () {

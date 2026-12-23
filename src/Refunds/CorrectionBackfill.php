@@ -234,8 +234,9 @@ final class CorrectionBackfill
             return $result;
         }
 
-        if ($task !== null && CreditNoteDiscovery::changed($row, $detail)) {
-            // Changed in Zoho since the status check compared it with the task: it compares it again, and records it when it still fits.
+        if (CreditNoteDiscovery::changed($row, $detail)) {
+            // Changed in Zoho since the status check read it, so its invoices and task may be others now: the status check reads it again;
+            // a task's it records when it still fits, one for no task a later run.
             $apply && $this->accountant->notes($connection)->where('id', $row->id)->update(['state' => CreditNoteDiscovery::DUE,
                 'updated_at' => Carbon::instance($this->clients->clock()->now())->setTimezone('UTC')->format('Y-m-d H:i:s')]);
 

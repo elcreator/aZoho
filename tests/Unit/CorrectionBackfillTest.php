@@ -215,6 +215,30 @@ it('leaves a task\'s credit note changed in Zoho since its comparison to the sta
         ->and(($this->run)()['notes'])->toBe([]);
 });
 
+it('leaves a credit note for no task changed in Zoho since the status check read it to the status check, and records it as Zoho has it then', function () {
+    [, $hand] = ($this->seed)();
+    // Applied in Zoho to a second invoice as well since: what it took from each is not known.
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$hand]['invoices_credited'] = [
+        ['invoice_id' => $this->invoiceId, 'amount_applied' => 10.0], ['invoice_id' => '9000000000999', 'amount_applied' => 13.0]];
+    $listed = ($this->run)(false);
+    $state = DB::table('azoho_credit_notes')->where('creditnote_id', $hand)->value('state');
+    $result = ($this->run)();
+
+    expect(array_column($listed['notes'], 'creditnote_id'))->not->toContain($hand)
+        ->and($state)->toBe(CreditNoteDiscovery::READ)
+        ->and(array_column($result['notes'], 'creditnote_id'))->not->toContain($hand)
+        ->and($result['skipped']['unread'])->toBe(1)
+        ->and(DB::table('azoho_credit_notes')->where('creditnote_id', $hand)->value('state'))->toBe(CreditNoteDiscovery::DUE)
+        ->and(array_map(fn ($c) => $c->key, ($this->position)()->corrections))->not->toContain(LedgerCorrections::creditNoteKey($this->connection->id(), $hand));
+
+    ($this->poll)();
+    $again = ($this->run)();
+
+    expect(array_column($again['notes'], 'creditnote_id'))->not->toContain($hand)
+        ->and($again['skipped']['several_invoices'])->toBe(1)
+        ->and(array_map(fn ($c) => $c->key, ($this->position)()->corrections))->not->toContain(LedgerCorrections::creditNoteKey($this->connection->id(), $hand));
+});
+
 it('skips void, deleted and draft credit notes, those of an open task and those the status check has not read, and counts them', function () {
     [$own, $hand] = ($this->seed)();
     $notes = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'];

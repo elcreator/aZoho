@@ -51,7 +51,7 @@ final class VoucherUses
         }
 
         // Only a payment source inside the shop, which has no connection, gives a treatment.
-        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $connection->environment(), $order->source, OrderIdentity::of($order)->localType, PaymentQueries::MAX_LIMIT),
+        $payments = array_filter($this->payments($order, $connection),
             static fn (PaymentRecord $payment) => $payment->connectionId === '' && $payment->capturedMinor > $payment->refundedMinor);
         $captures = $this->captures($connection, array_values(array_map(static fn (PaymentRecord $payment) => $payment->id, $payments)));
         $uses = $unknown = [];
@@ -110,6 +110,27 @@ final class VoucherUses
         $decided = $this->mappings->exact(MappingDomains::VOUCHER_TREATMENT, $payment, $connection->id(), $connection->environment());
 
         return in_array($decided, self::DECISIONS, true) ? $decided : self::UNKNOWN;
+    }
+
+    /** @return array<string, PaymentRecord> every payment of the order by id, newest first */
+    private function payments(OrderSnapshot $order, Connection $connection): array
+    {
+        $queries = new PaymentQueries();
+        $type = OrderIdentity::of($order)->localType;
+        $payments = [];
+
+        for ($offset = 0; ; $offset += PaymentQueries::MAX_LIMIT) {
+            $page = $queries->forOrder($order->localId, $connection->environment(), $order->source, $type, PaymentQueries::MAX_LIMIT, $offset);
+
+            foreach ($page as $payment) {
+                // By id: a payment created meanwhile shifts the pages, and none may count twice.
+                $payments[$payment->id] = $payment;
+            }
+
+            if (count($page) < PaymentQueries::MAX_LIMIT) {
+                return $payments;
+            }
+        }
     }
 
     /**

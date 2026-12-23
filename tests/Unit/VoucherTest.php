@@ -10,6 +10,7 @@ use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Internal\InternalRefund;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
@@ -148,6 +149,24 @@ it('ignores a card that paid a record of another type with the same id', functio
         ->and(($this->extra)())->toBe([])
         ->and([($this->records)('invoices')[0]['total'], ($this->records)('invoices')[0]['status']])->toEqual([123.0, 'paid']);
 })->with(['promotional', 'unknown']);
+
+it('finds a card behind more failed attempts than one page of payments holds', function () {
+    ($this->promotionalItem)();
+    ($this->card)('promotional', 2000);
+    $failed = array_map(fn (int $i) => ['uuid' => IntegrationEvent::newId(), 'connection_id' => 'shop', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce',
+        'order_local_type' => 'order', 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => 10300, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'failed',
+        'create_operation_key' => "failed-{$i}"], range(1, PaymentQueries::MAX_LIMIT));
+
+    foreach (array_chunk($failed, 40) as $rows) {
+        DB::table('afina_payments')->insert($rows);
+    }
+
+    $outcome = ($this->deliver)(($this->cash)(10300));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->extra)())->toEqual([['Promotional gift card', -20.0, '9000000000111']])
+        ->and([($this->records)('invoices')[0]['total'], ($this->records)('invoices')[0]['status']])->toEqual([103.0, 'paid']);
+});
 
 it('waits for the item of the discount line', function () {
     $outcome = ($this->deliver)(($this->card)('promotional', 2000));

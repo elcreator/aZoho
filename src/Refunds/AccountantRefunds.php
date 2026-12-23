@@ -577,17 +577,41 @@ final class AccountantRefunds
      */
     public function voided(Connection $connection, string $invoiceId): array
     {
+        return array_values($this->cancelledOf($connection, $invoiceId, true));
+    }
+
+    /**
+     * Zoho's ids of the accountant's credit notes of the invoice that aFina holds as cancelled, voided or open when last read, but not
+     * deleted: one opened again since is counted neither in aFina's documents nor in its correction ledger. One of the customer of its
+     * refunds counts only when aFina linked it to the invoice.
+     *
+     * @return list<string>
+     */
+    public function cancelled(Connection $connection, string $invoiceId): array
+    {
+        return array_keys($this->cancelledOf($connection, $invoiceId, false));
+    }
+
+    /** @return array<string, string> aFina's ids of the cancelled ones by Zoho's */
+    private function cancelledOf(Connection $connection, string $invoiceId, bool $lost): array
+    {
         $customers = DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->whereNotNull('customer_id')->distinct()
             ->pluck('customer_id')->map('strval')->all();
         $documents = new DocumentQueries();
+        $notes = $lost ? $this->notes($connection)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            : $this->notes($connection)->where('status', '!=', InvoiceDocuments::DELETED);
+        $invoice = $lost ? null : $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $invoiceId)?->id;
         $ids = [];
 
-        foreach ($this->notes($connection)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)
-            ->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%')->orWhereIn('customer_id', $customers))->orderBy('id')->pluck('creditnote_id') as $id) {
-            $document = $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $id);
+        foreach ($notes->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%')
+            ->orWhereIn('customer_id', $customers))->orderBy('id')->get(['creditnote_id', 'invoice_id', 'applied']) as $note) {
+            $document = $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $note->creditnote_id);
+            // The ledger tells which voided ones it counts for the invoice; nothing tells it of one opened again.
+            $of = $lost || in_array($invoiceId, self::invoicesOf($note), true)
+                || ($invoice !== null && in_array($invoice, array_map(static fn (DocumentLink $link) => $link->id, $document?->linksOf(DocumentLink::DOCUMENT) ?? []), true));
 
-            if ($document?->status() === DocumentStatus::CANCELLED) {
-                $ids[] = $document->id;
+            if ($of && $document?->status() === DocumentStatus::CANCELLED) {
+                $ids[(string) $note->creditnote_id] = $document->id;
             }
         }
 

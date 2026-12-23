@@ -12,11 +12,14 @@ use Elcreator\aFina\Finance\External\AdoptionTarget;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFina\Finance\External\MovementState;
+use Elcreator\aFina\Finance\External\OriginAllocation;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Routing\ConnectionRouter;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -43,13 +46,21 @@ final class ExternalMoney
     public const REVERSED = 'reversed';
     public const DEALLOCATED = 'deallocated';
 
+    /** How the ledger holds a movement, {@see self::standing()}. */
+    public const WAITS = 'waits';
+    public const COUNTED = 'counted';
+    public const IDLE = 'idle';
+
     /**
      * A reference from the Zoho invoice to its order as Finance names the order (`order` with its source), one per
-     * invoice: aZoho's invoice reference names the order `<source>.order`, which the ledger does not read as that order.
+     * invoice, written before aFina 0.1.84: its ledger did not read the invoice reference's `<source>.order` as that
+     * order. Rows written then stay; a newer aFina binds the invoice reference itself.
      */
     public const BINDING = 'zoho.books.invoice_order';
 
     private bool $installed = false;
+
+    private static ?bool $current = null;
 
     /** @param \Closure(): ExternalMoneyLedger $ledger the container's, which carries the recognisers of the shop's receipts */
     private function __construct(private readonly \Closure $ledger, private readonly ExternalReferenceRepository $references)
@@ -65,6 +76,21 @@ final class ExternalMoney
     public static function make(\Closure $make, ExternalReferenceRepository $references): ?self
     {
         return self::available() ? new self(static fn () => $make(ExternalMoneyLedger::class), $references) : null;
+    }
+
+    /**
+     * Whether aFina has the ledger calls of 0.1.84: find(), the `<source>.order` binding, an export to several orders
+     * and origins that check their own table. Older ones keep the alias binding and aZoho's own checks.
+     */
+    public static function current(): bool
+    {
+        return self::$current ??= class_exists(MovementState::class) && class_exists(OriginAllocation::class) && method_exists(ExternalMoneyLedger::class, 'find');
+    }
+
+    /** @internal for tests: act as with an aFina before 0.1.84 (true), or as the installed one (false). */
+    public static function olderKernel(bool $older): void
+    {
+        self::$current = $older ? false : null;
     }
 
     /** Whether aFina's migrations made the ledger's tables. */
@@ -102,6 +128,26 @@ final class ExternalMoney
             $how === self::DEALLOCATED ? ExternalMoneyLedger::DEALLOCATED : ExternalMoneyLedger::REVERSED, $evidence)->status;
     }
 
+    /**
+     * How the ledger holds the movement of a payment on an invoice: {@see self::WAITS} while a person may decide it in
+     * its review, {@see self::COUNTED} once it counts or counted for an order, {@see self::IDLE} otherwise (never seen,
+     * declined, aZoho's own, or withdrawn before it counted). Null with an aFina before 0.1.84, which cannot tell.
+     */
+    public function standing(Connection $connection, string $paymentId, string $invoiceId): ?string
+    {
+        if (!self::current()) {
+            return null;
+        }
+
+        $state = ($this->ledger)()->find($connection->environment(), $connection->id(), PaymentRows::organization($connection), ExternalMovement::PAYMENT, $paymentId, $invoiceId);
+
+        return match (true) {
+            $state?->state === ExternalMoneyLedger::REVIEW => self::WAITS,
+            $state?->order !== null => self::COUNTED,
+            default => self::IDLE,
+        };
+    }
+
     /** Binds the invoice to the order as the ledger reads orders; null when the invoice id does not fit a reference. */
     private function bind(Connection $connection, OrderSnapshot $order, object $document): ?ExternalIdentity
     {
@@ -109,6 +155,11 @@ final class ExternalMoney
 
         if ($invoiceId === '' || strlen($invoiceId) > 64) {
             return null;
+        }
+
+        // The invoice reference names its order `<source>.order`, which this aFina reads as that source's order.
+        if (self::current()) {
+            return new ExternalIdentity(ZohoConnections::PROVIDER, ConnectionRouter::INVOICE_ENTITY, $invoiceId, $connection->id(), $connection->environment());
         }
 
         $this->references->attach(new ReferenceBinding(new ReferenceQuery(ZohoConnections::PROVIDER, self::BINDING, 'order', $order->localId, $connection->id(), $connection->environment(),
@@ -122,13 +173,24 @@ final class ExternalMoney
         return new OrderIdentity($order->environment, $order->source, $order->localId);
     }
 
-    /** Before aZoho sends a captured payment (by its Finance id) to Zoho. */
-    public static function exporting(Connection $connection, string $localRef, OrderSnapshot $order, Money $money): void
+    /**
+     * Before aZoho sends a captured payment (by its Finance id) to Zoho: the order and amount of each invoice it is
+     * applied to. An aFina before 0.1.84, or one whose migrations have not made the allocations table yet, holds the
+     * first one only.
+     *
+     * @param non-empty-list<array{OrderSnapshot, Money}> $parts
+     */
+    public static function exporting(Connection $connection, string $localRef, array $parts): void
     {
-        if (($origins = self::origins()) !== null) {
-            $origins->exporting($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT,
-                self::order($order), $money);
+        if (($origins = self::origins()) === null) {
+            return;
         }
+
+        // aFina throws for several parts without the allocations table or beyond its limit; one is held as before then.
+        $several = self::current() && count($parts) > 1 && count($parts) <= ExternalOrigins::MAX_ALLOCATIONS && Schema::hasTable(ExternalOrigins::ALLOCATIONS);
+        [$order, $money] = $parts[0];
+        $origins->exporting($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT,
+            $several ? array_map(static fn (array $part) => new OriginAllocation(self::order($part[0]), $part[1]), $parts) : self::order($order), $several ? null : $money);
     }
 
     /** Zoho made the payment with this id. */
@@ -147,10 +209,10 @@ final class ExternalMoney
         }
     }
 
-    /** aFina's origins once its migrations made their table; it records nothing before. */
+    /** aFina's origins; one before 0.1.84 only once its migrations made their table, as it does not check it itself. */
     private static function origins(): ?ExternalOrigins
     {
-        return self::available() && Schema::hasTable(ExternalOrigins::TABLE) ? new ExternalOrigins() : null;
+        return self::available() && (self::current() || Schema::hasTable(ExternalOrigins::TABLE)) ? new ExternalOrigins() : null;
     }
 
     /** False when the Finance payment was adopted from this connection: sending it there again would count it twice. */

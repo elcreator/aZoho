@@ -404,6 +404,31 @@ it('holds the credit notes of an invoice whose accountant\'s voided credit note 
         ->and(($this->creditNotesSent)())->toBe(1);
 })->with(['read again' => true, 'not read yet' => false]);
 
+it('does not hold another invoice of the customer by the accountant\'s credit note opened again in Zoho', function () {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn () => azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    $status = $this->fake->record('creditnotes', $first)['status'];
+    ($this->void)($first);
+    $this->fake->advance(120);
+    $poll();
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$first]['status'] = $status;
+    // A refund of the same customer from an invoice aFina does not hold.
+    $task = (array) DB::table(AccountantRefunds::TABLE)->first();
+    unset($task['id']);
+    DB::table(AccountantRefunds::TABLE)->insert(['invoice_id' => '9000000777777', 'refund_key' => 'other', 'status' => AccountantRefunds::WAITING, 'creditnote_id' => null] + $task);
+    // Known by its customer only: aFina's link to the invoice still tells it is one of this invoice.
+    DB::table('azoho_credit_notes')->where('creditnote_id', $first)->update(['invoice_id' => null, 'applied' => null]);
+    $refunds = azohoRefunds($this->services, $this->shop, $package)['refunds'];
+
+    expect($refunds->credited($this->connection, '9000000777777', ['total' => '50.00', 'credits_applied' => '0']))->toBeFalse()
+        ->and(fn () => $refunds->credited($this->connection, $this->invoiceId, $this->fake->record('invoices', $this->invoiceId)))->toThrow(PolicyException::class, 'opened again');
+});
+
 it('records a credit note approved with a difference under the name of who approved it', function () {
     $package = ['refund' => ['export' => 'accountant']];
     ($this->refund)(azohoRefund(), $package);

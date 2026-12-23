@@ -9,7 +9,8 @@ All notable changes to this package are recorded here. The format follows
 invoices that the ledger holds no correction for, made before aZoho used it or by the accountant for no task, and with `--apply` records
 each by the external route: aZoho's own under its refund's key, a matched task's as the match does, one for no task under a key of its
 own. Void, deleted and draft credit notes, and those still waiting for a task or the status check, are skipped and counted; a refusal of
-the ledger is printed per credit note. It reads Zoho within the status check's share of the day's budget and goes on where it stopped.
+the ledger is printed per credit note. A task's credit note changed in Zoho since its comparison is left to the status check, which
+compares it again and records it as Zoho has it now. It reads Zoho within the status check's share of the day's budget and goes on where it stopped.
 See [Refunds](docs/refunds.md#recording-older-credit-notes).
 
 **An accountant's task reserves its credit note.** With `refund.export=accountant`, a task for a refund of the whole invoice, or of an

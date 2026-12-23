@@ -4,6 +4,7 @@
 
 namespace Elcreator\aZoho\Refunds;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Checkpoints\Checkpoint;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
@@ -231,6 +232,14 @@ final class CorrectionBackfill
 
         if ($detail === null) {
             return $result;
+        }
+
+        if ($task !== null && CreditNoteDiscovery::changed($row, $detail)) {
+            // Changed in Zoho since the status check compared it with the task: it compares it again, and records it when it still fits.
+            $apply && $this->accountant->notes($connection)->where('id', $row->id)->update(['state' => CreditNoteDiscovery::DUE,
+                'updated_at' => Carbon::instance($this->clients->clock()->now())->setTimezone('UTC')->format('Y-m-d H:i:s')]);
+
+            return self::skip($result, 'unread');
         }
 
         $key = $task === null ? LedgerCorrections::creditNoteKey($connection->id(), $id) : LedgerCorrections::key($connection->id(), (string) $task->refund_key);

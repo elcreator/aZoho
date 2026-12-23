@@ -367,6 +367,31 @@ final class CreditNoteDiscovery
         ];
     }
 
+    /**
+     * Whether the credit note Zoho answered now differs from what the status check stored and compared, so it must be compared again.
+     *
+     * @param array<string, mixed> $detail
+     */
+    public static function changed(object $note, array $detail): bool
+    {
+        $applied = CreditNoteReconciler::applied($detail);
+        $now = self::state($detail) + ['invoice_id' => self::id($detail['invoice_id'] ?? null),
+            'applied' => $applied === [] ? null : json_encode($applied, JSON_THROW_ON_ERROR)];
+
+        foreach ($now as $column => $value) {
+            $stored = $note->{$column} ?? null;
+            $same = in_array($column, ['total', 'balance'], true) && $value !== null && is_numeric($stored)
+                ? Decimal::cmp($value, Decimal::of($stored)) === 0
+                : (string) $stored === (string) $value;
+
+            if (!$same) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static function subject(string $creditNoteId): string
     {
         return 'creditnote:' . $creditNoteId;

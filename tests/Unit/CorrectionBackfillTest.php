@@ -150,6 +150,31 @@ it('records the accountant\'s credit note of a task matched before, as the match
         ->and($correction->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId]);
 });
 
+it('leaves a task\'s credit note changed in Zoho since its comparison to the status check, which records it as Zoho has it now', function () {
+    $refundId = azohoBackfillAfinaRefund($this->connection);
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);
+    $id = azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    ($this->poll)();
+    azohoBackfillForget();
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$id]['date'] = '2026-12-14';
+    $listed = ($this->run)(false);
+    $state = DB::table('azoho_credit_notes')->where('creditnote_id', $id)->value('state');
+    $result = ($this->run)();
+
+    expect($listed['notes'])->toBe([])
+        ->and($state)->toBe(CreditNoteDiscovery::READ)
+        ->and($result['notes'])->toBe([])
+        ->and($result['skipped']['unread'])->toBe(1)
+        ->and(($this->position)()->corrections)->toBe([])
+        ->and(DB::table('azoho_credit_notes')->where('creditnote_id', $id)->value('state'))->toBe(CreditNoteDiscovery::DUE);
+
+    ($this->poll)();
+    [$correction] = ($this->position)()->corrections;
+
+    expect($correction)->toMatchObject(['key' => $this->key, 'issuedOn' => '2026-12-14'])
+        ->and(($this->run)()['notes'])->toBe([]);
+});
+
 it('skips void, deleted and draft credit notes, those of an open task and those the status check has not read, and counts them', function () {
     [$own, $hand] = ($this->seed)();
     $notes = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'];

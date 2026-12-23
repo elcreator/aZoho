@@ -495,21 +495,24 @@ final class AccountantRefunds
      * Records the credit note the accountant made in Zoho in aFina's correction ledger by the external route, under the
      * key aZoho would have used for the refund, so a reservation it left issues with it; then names the aFina refund that
      * paid it back. A refusal of the ledger is logged and changes nothing of the task.
+     *
+     * @return array{id?: string, refused?: string}|null the correction, or the ledger's reason to refuse it; null with no
+     *     ledger or document to record it with
      */
-    private function correct(Connection $connection, object $task, object $note, ?string $documentId): void
+    private function correct(Connection $connection, object $task, object $note, ?string $documentId): ?array
     {
         $ledger = $documentId === null || $this->ledger?->installed() !== true ? null : $this->ledger;
         $original = $ledger === null ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
 
         if ($original === null) {
-            return;
+            return null;
         }
 
         // A voided one the ledger could not withdraw when its task lost it would keep the room of this one.
         $this->withdrawVoided($connection, (string) $task->invoice_id);
         $currency = (string) $task->currency;
-        $actor = $task->status === self::APPROVED && $task->approved_by !== null ? 'manager:' . $task->approved_by : 'accountant';
-        $evidence = mb_substr('Zoho credit note ' . ((string) ($note->number ?? '') ?: (string) $note->creditnote_id) . ' (id ' . $note->creditnote_id . ')', 0, 191);
+        $actor = self::actor($task);
+        $evidence = LedgerCorrections::evidence((string) ($note->number ?? ''), (string) $note->creditnote_id);
         $issuedOn = is_string($note->issued_on ?? null) && $note->issued_on !== '' ? substr($note->issued_on, 0, 10) : null;
 
         try {
@@ -526,9 +529,31 @@ final class AccountantRefunds
                     $task->refunded_on === null ? null : substr((string) $task->refunded_on, 0, 10));
             }
         } catch (CorrectionException|\InvalidArgumentException $e) {
+            $reason = $e instanceof CorrectionException ? $e->reason : 'invalid';
             $this->logger?->warning("aZoho: aFina's correction ledger refused the credit note made in Zoho", ['creditnote_id' => (string) $note->creditnote_id,
-                'reason' => $e instanceof CorrectionException ? $e->reason : 'invalid']);
+                'reason' => $reason]);
+
+            return isset($id) ? ['id' => $id, 'refused' => $reason] : ['refused' => $reason];
         }
+
+        return ['id' => $id];
+    }
+
+    /**
+     * Records the credit note of a closed task in aFina's documents and its correction ledger, as when it was matched: for one
+     * matched before aZoho used the ledger.
+     *
+     * @return array{id?: string, refused?: string}|null as {@see self::correct()}
+     */
+    public function recordMatched(Connection $connection, object $task, object $note): ?array
+    {
+        return $this->correct($connection, $task, $note, $this->register($connection, $task, $note));
+    }
+
+    /** Who made the task's credit note, as the correction ledger names them: `manager:<id>` of who approved it, else `accountant`. */
+    public static function actor(object $task): string
+    {
+        return $task->status === self::APPROVED && $task->approved_by !== null ? 'manager:' . $task->approved_by : 'accountant';
     }
 
     /** Cancels the task's credit note in aFina's documents and withdraws its correction; a refusal of the ledger is logged. */

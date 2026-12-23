@@ -95,6 +95,64 @@ final class LedgerCorrections
         return strlen($key) <= self::MAX_KEY - 4 ? $key : 'refund/' . hash('sha256', $connectionId . "\n" . $refund);
     }
 
+    /** The key of the correction of a credit note made in Zoho for no task of aZoho: one per credit note. */
+    public static function creditNoteKey(string $connectionId, string $creditNoteId): string
+    {
+        $key = 'creditnote/' . $connectionId . '/' . $creditNoteId;
+
+        return strlen($key) <= self::MAX_KEY - 4 ? $key : 'creditnote/' . hash('sha256', $connectionId . "\n" . $creditNoteId);
+    }
+
+    /** What names a credit note made outside the API as the evidence of its correction. */
+    public static function evidence(?string $number, string $creditNoteId): string
+    {
+        return mb_substr('Zoho credit note ' . (($number ?? '') !== '' ? $number : $creditNoteId) . ' (id ' . $creditNoteId . ')', 0, 191);
+    }
+
+    /** Whether a correction of the invoice, of any source and state, holds aFina's document `$documentId`. */
+    public function holds(string $originalId, string $documentId): bool
+    {
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->documentId === $documentId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the issued correction of the document under `$key`, or one of its next keys, has room left and holds no settlement by the
+     * aFina refund yet.
+     */
+    public function unsettledBy(string $originalId, string $key, string $documentId, string $refundId): bool
+    {
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->documentId === $documentId && $r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
+                && $r->status === CorrectionRecord::ISSUED && $r->settledMinor() < abs($r->netMinor)
+                && array_filter($r->settlements, static fn ($s) => $s->kind === Settlement::REFUND && $s->ref === $refundId) === []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Records a credit note found in Zoho with no correction by the external route, under the first free key of `$key`:
+     * with its tax base and VAT per rate when they are known, else from its document's own total.
+     *
+     * @param array<string, array{0: int, 1: int}>|null $rates
+     * @return string the id of the correction
+     * @throws CorrectionException
+     */
+    public function backfill(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $reason, ?array $rates, string $evidence,
+        string $actor): string
+    {
+        return $this->ledger->record(new Correction($originalId, self::SOURCE, $this->liveKey($originalId, $key), $currency, $rates === null ? [] : self::lines($rates),
+            documentId: $documentId, issuedOn: $issuedOn, route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $reason))->id;
+    }
+
     /** aFina's id of the Zoho invoice the credit note corrects; null while aFina does not hold it. */
     public static function original(Connection $connection, string $invoiceId): ?string
     {

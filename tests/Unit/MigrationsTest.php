@@ -235,6 +235,23 @@ it('adds and drops the column :dataset of an invoice without touching its row', 
     'exported_total' => ['2026_12_19_100007_documents_exported_total', 'exported_total'],
 ]);
 
+it('adds and drops the taxes of a credit note found in Zoho without touching its row', function () {
+    (require azohoPath('database/migrations/2026_12_21_100011_create_azoho_refund_tasks.php'))->up();
+    DB::table('azoho_credit_notes')->insert(['connection_id' => '00000000-0000-4000-8000-000000000001', 'environment' => 'live', 'creditnote_id' => '460000000000009',
+        'status' => 'open', 'state' => 'read', 'created_at' => '2026-12-21 10:00:00', 'updated_at' => '2026-12-21 10:00:00']);
+    $migration = require azohoPath('database/migrations/2026_12_23_100011_credit_notes_taxes.php');
+    $migration->up();
+    $migration->up();
+
+    expect(DB::table('azoho_credit_notes')->first())->toMatchObject(['taxes' => null, 'creditnote_id' => '460000000000009']);
+
+    $migration->down();
+    $migration->down();
+
+    expect(Schema::hasColumn('azoho_credit_notes', 'taxes'))->toBeFalse()
+        ->and(DB::table('azoho_credit_notes')->count())->toBe(1);
+});
+
 it('adds and drops the invoice of a credit note found in Zoho without touching its row', function () {
     (require azohoPath('database/migrations/2026_12_21_100011_create_azoho_refund_tasks.php'))->up();
     DB::table('azoho_credit_notes')->insert(['connection_id' => '00000000-0000-4000-8000-000000000001', 'environment' => 'live', 'creditnote_id' => '460000000000009',

@@ -212,6 +212,15 @@ a credit note made in Zoho for no task and recorded [later](#recording-older-cre
 A refusal of the ledger after the credit note was made never stops the refund: the receipt of the delivery shows `correction_error` or
 `correction_settlement_error`, and aFina shows the credit note among the corrections a person has to look at.
 
+**A withdrawn credit note and aFina's refund.** The withdrawn correction keeps the record of what settled it, and the ledger asks a
+person where that money belongs (`withdrawn_settled`). Whether the credit note your accountant makes in its place for the same task is
+settled by the same refund depends on aFina:
+
+- **0.1.85 or later:** yes. The withdrawn correction no longer holds the refund.
+- **0.1.84:** no. The refund stays allocated to the withdrawn correction, so the ledger refuses, and shows the replacement as due for
+  settlement. After aFina is updated, `azoho:corrections:backfill {connection} --apply` settles the replacement of a matched or approved
+  task.
+
 Not covered yet:
 
 - **With an aFina whose ledger cannot withdraw a correction** (before 0.1.84), a credit note voided in Zoho keeps counting there. A credit
@@ -219,8 +228,6 @@ Not covered yet:
 - **A top-up under the same aFina refund**: when the accountant refunds more from a credit note settled before by that refund, such as
   the rest of an approved difference, the ledger keeps the first amount, and the rest stays outstanding there. aZoho logs
   `top_up_unsupported`.
-- **A withdrawn credit note keeps what settled it**: aFina's refund stays allocated to it, and the ledger asks a person where that money
-  belongs (`withdrawn_settled`). Until then, the credit note recorded in its place is not settled by the same refund.
 - **A voided credit note opened again in Zoho**, aZoho's or the accountant's, stays cancelled in aFina and withdrawn from the ledger, which cannot count it again. The
   next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for

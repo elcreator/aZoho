@@ -443,6 +443,32 @@ function azohoBackfillHandNote(object $t, ?int $line, string $reference = ''): s
     return $id;
 }
 
+it('settles, on a later run, the replacement of a voided credit note that an aFina keeping the refund left unsettled', function () {
+    if (!method_exists(Settlement::class, 'refundId')) {
+        $this->markTestSkipped('This aFina keeps the refund with the withdrawn correction (before ACC-12y).');
+    }
+
+    $refundId = azohoBackfillAfinaRefund($this->connection);
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);
+    $first = azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    $this->fake->advance(120);
+    ($this->poll)();
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$first]['status'] = 'void';
+    azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    $this->fake->advance(120);
+    ($this->poll)();
+    ($this->poll)();
+    [, $replacement] = ($this->position)()->corrections;
+    // What such an aFina left: the replacement recorded, its settlement refused.
+    DB::table('afina_document_correction_settlements')->where('correction_id', DB::table('afina_document_corrections')->max('id'))->delete();
+    ($this->run)();
+    [$withdrawn, $settled] = ($this->position)()->corrections;
+
+    expect($withdrawn->status)->toBe(CorrectionRecord::WITHDRAWN)
+        ->and($settled->id)->toBe($replacement->id)
+        ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $settled->settlements))->toBe([[Settlement::REFUND, $refundId, 12300]]);
+});
+
 /** As before aZoho used aFina's correction ledger: the credit notes stand in aFina's documents with no correction. */
 function azohoBackfillForget(): void
 {

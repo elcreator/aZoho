@@ -174,6 +174,22 @@ it('reports a task\'s credit note whose settlement the ledger refused, and settl
         ->and(($this->run)()['notes'])->toBe([]);
 });
 
+it('does not retry a task\'s credit note held under its own key, which the task\'s key cannot take', function () {
+    $refundId = azohoBackfillAfinaRefund($this->connection);
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);
+    $id = azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    ($this->poll)();
+    azohoBackfillForget();
+    // Recorded for no task before the task matched it: unsettled, and under the credit note's own key.
+    $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $this->connection->id(), $this->connection->environment(), $id)->id;
+    LedgerCorrections::make()->backfill($this->original, LedgerCorrections::creditNoteKey($this->connection->id(), $id), 'EUR', $document, '2026-12-12',
+        CorrectionBackfill::REASON, null, LedgerCorrections::evidence(null, $id), 'accountant');
+    $reads = ($this->reads)();
+
+    expect(($this->run)()['notes'])->toBe([])
+        ->and(($this->reads)())->toBe($reads);
+});
+
 it('leaves a task\'s credit note changed in Zoho since its comparison to the status check, which records it as Zoho has it now', function () {
     $refundId = azohoBackfillAfinaRefund($this->connection);
     ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);

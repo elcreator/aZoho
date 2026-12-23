@@ -121,11 +121,15 @@ final class LedgerCorrections
         return false;
     }
 
-    /** Whether the issued correction of the document has room left and holds no settlement by the aFina refund yet. */
-    public function unsettledBy(string $originalId, string $documentId, string $refundId): bool
+    /**
+     * Whether the issued correction of the document under `$key`, or one of its next keys, has room left and holds no settlement by the
+     * aFina refund yet.
+     */
+    public function unsettledBy(string $originalId, string $key, string $documentId, string $refundId): bool
     {
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->documentId === $documentId && $r->status === CorrectionRecord::ISSUED && $r->settledMinor() < abs($r->netMinor)
+            if ($r->documentId === $documentId && $r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
+                && $r->status === CorrectionRecord::ISSUED && $r->settledMinor() < abs($r->netMinor)
                 && array_filter($r->settlements, static fn ($s) => $s->kind === Settlement::REFUND && $s->ref === $refundId) === []) {
                 return true;
             }

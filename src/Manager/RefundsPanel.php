@@ -83,6 +83,18 @@ final class RefundsPanel
             . self::pager($page, count($rows) > self::PAGE, $ui);
     }
 
+    /** What the task holds in aFina's correction ledger, with the ledger's reason when it refused. */
+    private static function ledger(object $task): string
+    {
+        return match ($task->ledger_state ?? null) {
+            AccountantRefunds::LEDGER_RESERVED => self::t('refunds_ledger_reserved'),
+            AccountantRefunds::LEDGER_NOT_RESERVED => self::t('refunds_ledger_not_reserved'),
+            AccountantRefunds::LEDGER_REFUSED => self::t('refunds_ledger_refused', ['reason' => (string) $task->ledger_refusal]),
+            AccountantRefunds::LEDGER_RELEASED => self::t('refunds_ledger_released'),
+            default => self::t('refunds_ledger_none'),
+        };
+    }
+
     /** @return array{0: list<string>, 1: bool} */
     private static function row(?Connection $connection, object $task, bool $named, Ui $ui): array
     {
@@ -114,6 +126,7 @@ final class RefundsPanel
                 [self::t('refunds_method'), self::e(implode(' / ', array_filter([(string) $task->method_code, (string) $task->payment_mode, (string) $task->account_id])))],
                 [self::t('refunds_reference'), self::e((string) $task->reference) . ($task->provider_ref === null ? '' : ' · ' . self::e((string) $task->provider_ref))],
                 [self::t('refunds_checked'), $task->checked_at === null ? self::t('refunds_not_checked') : self::e($ui->time($task->checked_at . ' UTC'))],
+                [self::t('refunds_ledger'), self::ledger($task)],
             ]);
         $report = json_decode((string) ($task->report ?? ''), true);
 

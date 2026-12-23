@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**An accountant's task reserves its credit note.** With `refund.export=accountant`, a task for a refund of the whole invoice, or of an
+invoice with a single tax rate, reserves its credit note in aFina's correction ledger when it opens, with the tax base and VAT of the
+invoice in Zoho, blocked as `accountant_issues`; the accountant's credit note then issues that reservation. Other tasks reserve nothing.
+A refusal of the ledger is kept with the task and shown on its reconciliation and review; the task opens all the same. See
+[Refunds](docs/refunds.md#what-a-task-holds-in-afinas-correction-ledger).
+
 **Voided credit notes leave aFina's correction ledger.** With aFina 0.1.84, a credit note voided or deleted in Zoho, of aZoho or of the
 accountant, is cancelled in aFina's documents and withdrawn from the correction ledger once (`issuer_voided`). The next credit note of the
 invoice is reserved in the same lock, so a replacement larger than the voided one no longer waits when the ledger has room, and a credit

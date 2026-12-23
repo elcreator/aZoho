@@ -193,6 +193,7 @@ Read for the accountant's credit notes (`refund.export` = `accountant`); nothing
 | `GET /creditnotes/{id}` has `invoices_credited[].invoice_id` and `amount_applied`, and `invoice_id` of the invoice it was made from | to verify | Without them the credit note fits a refund by its reference, or by customer and amount when only one refund fits |
 | `GET /creditnotes/{id}/refunds` lists `amount`, `date`, `refund_mode` and `from_account_id` | to verify | A missing mode or account is not compared, never taken as equal |
 | `taxes[]` of a credit note and an invoice have `tax_id` or `tax_name` and `tax_amount`, and `line_items[].tax_percentage` tells the rate | to verify | A rate it cannot tell is keyed by the tax name |
+| An invoice's `line_items[].item_total` includes the tax when `is_inclusive_tax` is true, and its line totals and `taxes[].tax_amount` add up to `total` | to verify | An accountant's task reserves its credit note from them only when they add up exactly; otherwise it reserves nothing |
 | A change of a credit note, its refunds or applications moves its `last_modified_time` | to verify | What it misses is compared at the next change |
 
 ## Invoices (`src/Invoices`)

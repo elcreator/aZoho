@@ -65,6 +65,12 @@ final class AccountantRefunds
     /** Still waiting for the accountant, or for a credit note that fits. */
     public const OPEN = [self::WAITING, self::DIFFERS];
 
+    /** What the task holds in aFina's correction ledger (`ledger_state`); null while it was not tried. */
+    public const LEDGER_RESERVED = 'reserved';
+    public const LEDGER_NOT_RESERVED = 'not_reserved';
+    public const LEDGER_REFUSED = 'refused';
+    public const LEDGER_RELEASED = 'released';
+
     public const FROM_REFUND = 'refund';
     public const FROM_BACKLOG = 'backlog';
 
@@ -108,6 +114,9 @@ final class AccountantRefunds
         $refund = RefundExporter::identity($event, $order, count($shares) === 1);
 
         if (($task = $this->forRefund($connection, $refund)) !== null) {
+            // A task stored by an attempt that stopped before the ledger was told.
+            $this->reserve($connection, $task);
+
             return self::receipt($task);
         }
 
@@ -167,7 +176,7 @@ final class AccountantRefunds
             return self::receipt($task);
         });
 
-        $this->blockReserved($connection, $refund, $invoice->externalId);
+        $this->reserve($connection, $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.'));
 
         return $receipt;
     }
@@ -432,7 +441,7 @@ final class AccountantRefunds
             'refunded_on' => (string) ($task->refunded_on ?? ''),
             'method_code' => (string) ($task->method_code ?? ''),
             'reference' => (string) $task->reference,
-        ];
+        ] + (($task->ledger_refusal ?? null) === null ? [] : ['ledger_refusal' => (string) $task->ledger_refusal]);
     }
 
     private function ask(Connection $connection, object $task, string $why = ''): void
@@ -626,22 +635,124 @@ final class AccountantRefunds
     }
 
     /**
-     * A credit note aZoho reserved for the refund before refunds went to the accountant, and did not finish: it stays due
-     * in aFina's correction ledger, blocked, until the accountant's credit note is found for the task.
+     * Holds the task's credit note in aFina's correction ledger, blocked as the accountant's, when its lines are known in advance:
+     * the whole invoice is refunded, or the invoice has a single tax rate; the amounts come from Zoho's invoice. Any other task
+     * reserves nothing, as the accountant chooses the lines. A reservation aZoho left under the refund's key before refunds went
+     * to the accountant is blocked the same way. A refusal of the ledger is kept with the task and shown with it; the task stays
+     * open. Done once per task: an invoice Zoho did not answer is read again only when the refund is delivered again. A task
+     * the credit note poller matched meanwhile reserves nothing: its credit note is recorded from what it says.
      */
-    private function blockReserved(Connection $connection, string $refund, string $invoiceId): void
+    private function reserve(Connection $connection, object $task): void
     {
         $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
-        $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
-        $pending = $original === null ? null : $ledger->pending($original, LedgerCorrections::key($connection->id(), $refund));
+        $original = $ledger === null || !self::reservable($task) ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
 
-        if ($pending !== null) {
+        if ($original === null) {
+            return;
+        }
+
+        $key = LedgerCorrections::key($connection->id(), (string) $task->refund_key);
+        $currency = (string) $task->currency;
+        $rates = null;
+
+        try {
+            $rates = $ledger->pending($original, $key) !== null ? [] : $this->rates($connection, $task);
+
+            // Reading Zoho's invoice takes a while: the poller may have matched the task's credit note in the meantime.
+            if (!self::reservable($this->find((int) $task->id))) {
+                return;
+            }
+
+            $id = $rates === null ? null : $ledger->reserveBlocked($original, $key, $currency, $rates, 'refund');
+            $update = ['ledger_state' => $id === null ? self::LEDGER_NOT_RESERVED : self::LEDGER_RESERVED, 'correction_id' => $id];
+        } catch (CorrectionException $e) {
+            $update = ['ledger_state' => self::LEDGER_REFUSED, 'ledger_refusal' => mb_substr($e->reason, 0, 64)];
+        } catch (\InvalidArgumentException) {
+            // Amounts of the invoice the ledger cannot take: the accountant's credit note counts from its own total.
+            $update = ['ledger_state' => self::LEDGER_NOT_RESERVED, 'correction_id' => null];
+        } catch (AZohoException $e) {
+            $this->logger?->warning('aZoho: Zoho did not answer the invoice of a refund task, so nothing is reserved for it', ['task' => (int) $task->id, 'code' => $e->errorCode]);
+
+            return;
+        }
+
+        // Under the task's lock, which the poller's match waits for, so a task it closed gets no state or question of the reservation.
+        $kept = DB::transaction(function () use ($connection, $task, $update): bool {
+            $locked = DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first();
+
+            if (!self::reservable($locked)) {
+                // A concurrent delivery of the refund stored the same reservation: it is the task's, so it is kept.
+                return ($update['correction_id'] ?? null) !== null && (string) ($locked->correction_id ?? '') === $update['correction_id'];
+            }
+
+            DB::table(self::TABLE)->where('id', $task->id)->update($update + ['updated_at' => $this->now()]);
+            isset($update['ledger_refusal']) && $this->ask($connection, $this->find((int) $task->id));
+
+            return true;
+        });
+
+        // Matched while the ledger reserved: what this call reserved is taken back unless the match issued it already
+        // or the task refers to it.
+        if (!$kept && $rates !== [] && ($update['correction_id'] ?? null) !== null) {
             try {
-                $ledger->block($pending, LedgerCorrections::ACCOUNTANT_ISSUES);
+                $ledger->abandon($update['correction_id'], LedgerCorrections::TASK_MATCHED);
             } catch (CorrectionException $e) {
-                $this->logger?->warning("aZoho: aFina's correction ledger did not block the credit note left to the accountant", ['reason' => $e->reason]);
+                $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a task matched meanwhile", ['task' => (int) $task->id, 'reason' => $e->reason]);
             }
         }
+    }
+
+    /** Whether the task is open with nothing tried in aFina's correction ledger yet. */
+    private static function reservable(?object $task): bool
+    {
+        return $task !== null && ($task->ledger_state ?? null) === null && $task->creditnote_id === null && in_array($task->status, self::OPEN, true);
+    }
+
+    /**
+     * @return array<string, array{0: int, 1: int}>|null the task's credit note per rate, from Zoho's invoice; null when its lines are
+     *     the accountant's choice or the invoice does not tell them
+     * @throws AZohoException
+     */
+    private function rates(Connection $connection, object $task): ?array
+    {
+        $currency = (string) $task->currency;
+        $exponent = CurrencyTable::exponent($currency);
+        $invoice = $exponent === null ? null : $this->invoices->raw($connection, (string) $task->invoice_id);
+
+        return $invoice === null ? null
+            : LedgerCorrections::fromInvoice($invoice, Money::fromDecimalString(Decimal::round(Decimal::of($task->amount), $exponent), $currency)->amount_minor, $currency);
+    }
+
+    /**
+     * The task ends with no credit note: what it reserved in aFina's correction ledger is free again, with `$reason` (a reason
+     * code, {@see LedgerCorrections::TASK_ENDED} by default). Nothing changes in Zoho, and the task itself stays as it is: nothing
+     * ends a task yet (no dismissal, no event of a refund taken back), so this is for the one that will.
+     *
+     * @throws ValidationException REASON_MISSING without a reason
+     * @throws CorrectionException
+     *
+     * @return bool whether a reservation was taken back
+     */
+    public function release(Connection $connection, object $task, string $reason = LedgerCorrections::TASK_ENDED): bool
+    {
+        $reason = trim($reason);
+
+        if ($reason === '') {
+            throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required to release the reservation of a task.');
+        }
+
+        $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
+        $original = $ledger === null || $task->creditnote_id !== null ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
+        $pending = $original === null ? null : $ledger->pending($original, LedgerCorrections::key($connection->id(), (string) $task->refund_key));
+
+        if ($pending === null) {
+            return false;
+        }
+
+        $ledger->abandon($pending, mb_substr($reason, 0, 64));
+        DB::table(self::TABLE)->where('id', $task->id)->update(['ledger_state' => self::LEDGER_RELEASED, 'updated_at' => $this->now()]);
+
+        return true;
     }
 
     /** The commerce source of the task's order: its local type is `{source}.order`. */

@@ -37,6 +37,11 @@ class RefundReportCommand extends Command
         $this->line(sprintf('Refund task %d of order %s: credit note to invoice %s for %s %s, returned %s on %s, reference %s. Status: %s.', $task->id, $task->local_id,
             $task->invoice_number ?: $task->invoice_id, AccountantRefunds::details($task)['amount'], $task->currency, AccountantRefunds::details($task)['returned'],
             $task->refunded_on, $task->reference, $task->status));
+
+        if (($task->ledger_state ?? null) !== null) {
+            $this->line("aFina's correction ledger: {$task->ledger_state}" . ($task->ledger_refusal === null ? '' : " ({$task->ledger_refusal})") . '.');
+        }
+
         $report = json_decode((string) ($task->report ?? ''), true);
 
         if (!is_array($report)) {

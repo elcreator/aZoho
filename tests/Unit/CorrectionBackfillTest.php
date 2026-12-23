@@ -118,6 +118,19 @@ it('records them by the external route with their document, issue day, evidence 
         ->and(($this->position)()->corrections)->toHaveCount(2);
 });
 
+it('skips aZoho\'s credit note since applied to several invoices, as what it took from the original is not known', function () {
+    [$own] = ($this->seed)();
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$own]['invoices_credited'] = [
+        ['invoice_id' => $this->invoiceId, 'amount_applied' => 60.0], ['invoice_id' => '9000000000999', 'amount_applied' => 40.0]];
+    $listed = ($this->run)(false);
+    $result = ($this->run)();
+
+    expect(array_column($listed['notes'], 'creditnote_id'))->not->toContain($own)
+        ->and(array_column($result['notes'], 'creditnote_id'))->not->toContain($own)
+        ->and($result['skipped']['several_invoices'])->toBe(1)
+        ->and(array_map(fn (CorrectionRecord $r) => $r->key, ($this->position)()->corrections))->not->toContain($this->key);
+});
+
 it('records aZoho\'s credit note under its refund\'s key, so the refund delivered again finds it', function () {
     [$own] = ($this->seed)();
     ($this->run)();

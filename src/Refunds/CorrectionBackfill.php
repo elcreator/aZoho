@@ -171,6 +171,11 @@ final class CorrectionBackfill
             return $result;
         }
 
+        if (count(CreditNoteReconciler::applied($detail)) > 1) {
+            // Applied to other invoices since: what it took from the original is not known.
+            return self::skip($result, 'several_invoices');
+        }
+
         $note = self::entry($detail, $id, self::MADE_BY_AZOHO, $key, $this->invoiceNumber($connection, $invoiceId));
 
         if (!$apply) {

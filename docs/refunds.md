@@ -262,7 +262,7 @@ that is still open, which is recorded when its comparison fits or is approved (`
 the status check read it, its tax by rate included, which `--apply` hands back to the status check to read again (`unread` too): a task's it compares and records as
 Zoho has it now, one for no task the next backfill records with the invoices and tasks it has then (so does one the status check read
 before aZoho stored its tax by rate: run `--apply`, `azoho:poll`, then `--apply` again); one of aZoho whose refund is still being delivered, which records it itself (`in_flight`); one applied
-to several invoices, as what it took from each is not known (`several_invoices`); one of aZoho that aFina's documents do not hold
+to several invoices, aZoho's own included, as what it took from each is not known (`several_invoices`); one of aZoho that aFina's documents do not hold
 (`no_document`); and one whose answer from Zoho cannot be read (`unreadable`). A credit note left unlinked while a task of its invoice,
 reference or customer is still open counts as `task_open` too, as it may still be that task's. A refusal of the ledger, such as `exceeds_correctable` when the invoice has no room left for it, is printed for that
 credit note and the run goes on; a later run tries it once more, never in a loop.

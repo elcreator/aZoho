@@ -63,7 +63,7 @@ rate. The reservation is blocked as `accountant_issues` at once, so aFina shows 
 
 Any other task reserves nothing, as before: a part of an invoice with several rates (the accountant chooses the lines), and an invoice
 whose taxes or totals do not add up, such as one with a shipping charge or an adjustment outside its lines, a tax whose rate its lines
-do not tell, or a taxed line whose tax the invoice does not list. Its credit note is recorded from its own total once it is found.
+do not tell, or a taxed line whose tax the invoice does not list with an amount. Its credit note is recorded from its own total once it is found.
 
 The task's reconciliation (and `azoho:refund:report`) shows what the task holds there. When the ledger refuses the reservation, for
 example because a correction of a manager took the invoice first, the task still opens; the reason is kept with it and shown there and

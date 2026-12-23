@@ -659,6 +659,7 @@ it('takes nothing from Zoho\'s invoice whose taxed lines miss their tax', functi
     expect(LedgerCorrections::fromInvoice($inclusive, 12300, 'EUR'))->toBe(['23' => [-10000, -2300]])
         ->and(LedgerCorrections::fromInvoice(array_diff_key($inclusive, ['taxes' => 0]), 12300, 'EUR'))->toBeNull()
         ->and(LedgerCorrections::fromInvoice(['taxes' => []] + $inclusive, 12300, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['taxes' => [['tax_id' => 't23', 'tax_amount' => 0.0]]] + $inclusive, 12300, 'EUR'))->toBeNull()
         // Two taxes of the same rate, only one of them told.
         ->and(LedgerCorrections::fromInvoice($twoTaxes, 24600, 'EUR'))->toBeNull()
         ->and(LedgerCorrections::fromInvoice(['taxes' => [['tax_id' => 't23', 'tax_amount' => 23.0], ['tax_id' => 'u23', 'tax_amount' => 23.0]]] + $twoTaxes, 24600, 'EUR'))

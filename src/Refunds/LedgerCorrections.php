@@ -232,7 +232,7 @@ final class LedgerCorrections
         $minor = static fn (mixed $value) => Money::fromDecimalString(Decimal::round(Decimal::of($value), $exponent), $currency)->amount_minor;
         $rateOf = [];
         $sums = [];
-        // Taxes of the lines at a rate above zero, each to be told in `taxes`: without, an inclusive line would count as all tax base.
+        // Taxes of the lines at a rate above zero, each to be told in `taxes` with an amount: without, an inclusive line would count as all tax base.
         $untold = [];
 
         foreach ((array) ($invoice['line_items'] ?? []) as $line) {
@@ -264,7 +264,10 @@ final class LedgerCorrections
             }
 
             $sums[$rate][1] += $minor($tax['tax_amount']);
-            unset($untold[(string) $tax['tax_id']]);
+
+            if ($minor($tax['tax_amount']) !== 0) {
+                unset($untold[(string) $tax['tax_id']]);
+            }
         }
 
         if ($untold !== []) {

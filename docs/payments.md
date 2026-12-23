@@ -58,8 +58,8 @@ takes a line with a negative price, and a liability account for a payment, is no
   discount is booked.
 - **`azoho.tax_code`** `voucher:single_purpose`: the 0 % tax or the exemption of the part a single-purpose card paid, for example
   `{"tax_id": "…", "exemption_reason": "…"}`; the reason goes into the notes of the invoice. A tax above 0 % is refused. When an order
-  has lines with several taxes, aZoho cannot tell which of them the card paid: add `"sold_with_tax_id": "…"`, the tax your cards are
-  sold with, or the order waits.
+  has lines with several taxes (goods or delivery without tax count, too), aZoho cannot tell which of them the card paid: add
+  `"sold_with_tax_id": "…"`, the tax your cards are sold with, or the order waits.
 
 A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery included. aZoho does
 not know which lines of an order sell a gift card, so such a line takes part, too.

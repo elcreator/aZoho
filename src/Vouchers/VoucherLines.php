@@ -69,23 +69,28 @@ final class VoucherLines
             }
         }
 
-        $taxed = array_values(array_filter($groups, static fn (array $group) => $group['rate'] > 0.0 && $group['gross'] > 0));
+        $paid = array_values(array_filter($groups, static fn (array $group) => $group['gross'] > 0));
 
         // Without a tax there is none to leave out.
-        if ($single === 0 || $taxed === []) {
+        if ($single === 0 || array_filter($paid, static fn (array $group) => $group['rate'] > 0.0) === []) {
             return [$lines, null];
         }
 
         $this->assertItem(self::SINGLE_PURPOSE_ITEM, $order, $connection);
         [$untaxed, $soldWith] = $this->untaxed($order, $connection);
-        $taxed = $soldWith === null ? $taxed : array_values(array_filter($taxed, static fn (array $group) => $group['tax']->taxId === $soldWith));
+        // Goods without tax count, too: the card may have paid those.
+        $paid = $soldWith === null ? $paid : array_values(array_filter($paid, static fn (array $group) => $group['tax']->taxId === $soldWith));
 
-        if (count($taxed) !== 1 || $single > $taxed[0]['gross']) {
-            throw self::unplaced($order, count($taxed) === 1 ? 'The single-purpose gift card paid more than the lines with its tax cost.'
+        if (count($paid) !== 1 || $single > $paid[0]['gross']) {
+            throw self::unplaced($order, count($paid) === 1 ? 'The single-purpose gift card paid more than the lines with its tax cost.'
                 : 'The order has lines with several taxes, or none with the tax the card was sold with, so which of them the single-purpose gift card paid is not known.');
         }
 
-        $line(self::SINGLE_PURPOSE_ITEM, -$single, $taxed[0]);
+        if ($paid[0]['rate'] === 0.0) {
+            return [$lines, null];
+        }
+
+        $line(self::SINGLE_PURPOSE_ITEM, -$single, $paid[0]);
         $line(self::SINGLE_PURPOSE_ITEM, $single, ['tax' => $untaxed, 'rate' => 0.0]);
 
         return [$lines, $untaxed];

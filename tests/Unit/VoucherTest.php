@@ -232,6 +232,41 @@ it('asks which tax a single-purpose card was sold with when the order has severa
         ->and(array_column(($this->extra)(), 2))->toBe(['9000000000111', '9000000000114']);
 });
 
+it('asks which tax a single-purpose card was sold with when the order has goods without tax, too', function () {
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_id' => '9000000000114', 'exemption_reason' => 'Exempt']);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $event = ($this->card)('single_purpose', 2000);
+    $waits = ($this->deliver)($event);
+    $sent = ($this->records)('invoices');
+    azohoUnmap(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, $this->id);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000111']);
+
+    expect([$waits->kind, $waits->code, $sent])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_UNPLACED', []])
+        ->and(($this->deliver)($event)->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_column(($this->extra)(), 2))->toBe(['9000000000111', '9000000000114']);
+});
+
+it('adds no lines for a single-purpose card that paid only goods without tax', function (array $taxes, array $target) {
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+
+    foreach ($taxes as $key => $tax) {
+        azohoUnmap(MappingDomains::TAX, $key, $this->id);
+        ($this->map)(MappingDomains::TAX, $key, ['tax_id' => $tax, 'exemption_reason' => 'Exempt']);
+    }
+
+    $target === [] || ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, $target);
+
+    expect(($this->deliver)(($this->card)('single_purpose', 2000))->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->extra)())->toBe([])
+        ->and(($this->records)('invoices')[0]['total'])->toEqual(123.0);
+})->with([
+    'an order without tax' => [['*|*|*|*' => '9000000000114'], []],
+    'a card sold with 0 %' => [['SK|*|b2c|shipping' => '9000000000114'], AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000114']],
+]);
+
 it('sends nothing of an order paid with a card nobody classified until a person decides in Reviews', function () {
     ($this->promotionalItem)();
     $card = ($this->card)('unknown', 2000);

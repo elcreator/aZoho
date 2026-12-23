@@ -231,6 +231,21 @@ it('leaves a task\'s credit note whose tax by rate changed in Zoho at the same t
         ->and(DB::table('azoho_credit_notes')->where('creditnote_id', $id)->value('state'))->toBe(CreditNoteDiscovery::DUE);
 });
 
+it('hands a credit note the status check read before it stored the tax by rate back to it once, and records it after the next poll', function () {
+    [, $hand] = ($this->seed)();
+    DB::table('azoho_credit_notes')->update(['taxes' => null]);
+    $listed = ($this->run)(false);
+    $applied = ($this->run)();
+    ($this->poll)();
+    $again = ($this->run)();
+
+    expect(array_column($listed['notes'], 'creditnote_id'))->not->toContain($hand)
+        ->and($applied['skipped']['unread'])->toBe(1)
+        ->and(DB::table('azoho_credit_notes')->whereNull('taxes')->count())->toBe(0)
+        ->and(array_column($again['notes'], 'creditnote_id'))->toContain($hand)
+        ->and(array_map(fn ($c) => $c->key, ($this->position)()->corrections))->toContain(LedgerCorrections::creditNoteKey($this->connection->id(), $hand));
+});
+
 it('leaves a credit note for no task changed in Zoho since the status check read it to the status check, and records it as Zoho has it then', function () {
     [, $hand] = ($this->seed)();
     // Applied in Zoho to a second invoice as well since: what it took from each is not known.

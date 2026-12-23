@@ -240,6 +240,7 @@ final class CreditNoteDiscovery
         $this->accountant->notes($connection)->where('id', $note->id)->update(self::state($detail) + [
             'invoice_id' => self::id($detail['invoice_id'] ?? null),
             'applied' => $applied === [] ? null : json_encode($applied, JSON_THROW_ON_ERROR),
+            'taxes' => self::taxes($detail),
             'refunded' => array_reduce($refunds, static fn (string $sum, array $r) => Decimal::add($sum, is_numeric($r['amount'] ?? null) ? Decimal::of($r['amount']) : '0'), '0'),
             'updated_at' => $this->now()]);
         $note = $this->accountant->notes($connection)->where('id', $note->id)->first();
@@ -376,7 +377,7 @@ final class CreditNoteDiscovery
     {
         $applied = CreditNoteReconciler::applied($detail);
         $now = self::state($detail) + ['invoice_id' => self::id($detail['invoice_id'] ?? null),
-            'applied' => $applied === [] ? null : json_encode($applied, JSON_THROW_ON_ERROR)];
+            'applied' => $applied === [] ? null : json_encode($applied, JSON_THROW_ON_ERROR), 'taxes' => self::taxes($detail)];
 
         foreach ($now as $column => $value) {
             $stored = $note->{$column} ?? null;
@@ -390,6 +391,19 @@ final class CreditNoteDiscovery
         }
 
         return false;
+    }
+
+    /**
+     * The tax by rate of the credit note, which its comparison checks, as stored: never null, so a row read before it was stored differs.
+     *
+     * @param array<string, mixed> $detail
+     */
+    public static function taxes(array $detail): string
+    {
+        $rates = CreditNoteReconciler::rates($detail);
+        ksort($rates, SORT_STRING);
+
+        return json_encode($rates, JSON_THROW_ON_ERROR);
     }
 
     public static function subject(string $creditNoteId): string

@@ -215,6 +215,22 @@ it('leaves a task\'s credit note changed in Zoho since its comparison to the sta
         ->and(($this->run)()['notes'])->toBe([]);
 });
 
+it('leaves a task\'s credit note whose tax by rate changed in Zoho at the same total to the status check', function () {
+    $refundId = azohoBackfillAfinaRefund($this->connection);
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $this->accountant);
+    $id = azohoBackfillHandNote($this, null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    ($this->poll)();
+    azohoBackfillForget();
+    $note = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$id];
+    $note['line_items'] = array_map(fn (array $line) => ['tax_percentage' => 20.0] + $line, $note['line_items']);
+    $result = ($this->run)();
+
+    expect($result['notes'])->toBe([])
+        ->and($result['skipped']['unread'])->toBe(1)
+        ->and(($this->position)()->corrections)->toBe([])
+        ->and(DB::table('azoho_credit_notes')->where('creditnote_id', $id)->value('state'))->toBe(CreditNoteDiscovery::DUE);
+});
+
 it('leaves a credit note for no task changed in Zoho since the status check read it to the status check, and records it as Zoho has it then', function () {
     [, $hand] = ($this->seed)();
     // Applied in Zoho to a second invoice as well since: what it took from each is not known.

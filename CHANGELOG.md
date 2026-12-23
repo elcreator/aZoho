@@ -10,7 +10,9 @@ invoices that the ledger holds no correction for, made before aZoho used it or b
 each by the external route: aZoho's own under its refund's key, a matched task's as the match does, one for no task under a key of its
 own. Void, deleted and draft credit notes, and those still waiting for a task or the status check, are skipped and counted; a refusal of
 the ledger is printed per credit note. A credit note changed in Zoho since the status check read it is left to the status check, which
-reads it again: a task's it compares again and records as Zoho has it now, one for no task the next run records. A settlement the ledger refused for a task's credit note it recorded is printed,
+reads it again: a task's it compares again and records as Zoho has it now, one for no task the next run records. A change of its
+tax by rate counts too, also at the same total; a credit note the status check read before this version is read once more. Run the
+migrations. A settlement the ledger refused for a task's credit note it recorded is printed,
 and a later run tries it again. It reads Zoho within the status check's share of the day's budget and goes on where it stopped.
 See [Refunds](docs/refunds.md#recording-older-credit-notes).
 

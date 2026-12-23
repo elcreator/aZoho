@@ -71,9 +71,14 @@ final class VoucherLines
 
         $paid = array_values(array_filter($groups, static fn (array $group) => $group['gross'] > 0));
 
-        // Without a tax there is none to leave out.
-        if ($single === 0 || array_filter($paid, static fn (array $group) => $group['rate'] > 0.0) === []) {
+        if ($single === 0) {
             return [$lines, null];
+        }
+
+        // Without a tax there is none to leave out, but the card must still fit what the order costs.
+        if (array_filter($paid, static fn (array $group) => $group['rate'] > 0.0) === []) {
+            return $single <= array_sum(array_column($groups, 'gross')) ? [$lines, null]
+                : throw self::unplaced($order, 'The single-purpose gift card paid more than the order costs.');
         }
 
         $this->assertItem(self::SINGLE_PURPOSE_ITEM, $order, $connection);

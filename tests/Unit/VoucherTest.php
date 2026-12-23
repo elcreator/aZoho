@@ -299,6 +299,23 @@ it('adds no lines for a single-purpose card that paid only goods without tax', f
     'a card sold with 0 %' => [['SK|*|b2c|shipping' => '9000000000114'], AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000114']],
 ]);
 
+it('checks that a single-purpose card fits an order without tax, less its promotional discount', function (int $promotional, int $minor, bool $fits) {
+    ($this->promotionalItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    azohoUnmap(MappingDomains::TAX, '*|*|*|*', $this->id);
+    ($this->map)(MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000114', 'exemption_reason' => 'Exempt']);
+    $promotional === 0 || ($this->card)('promotional', $promotional, 'use-2');
+    $outcome = ($this->deliver)(($this->card)('single_purpose', $minor));
+
+    expect([$outcome->kind, $outcome->code])->toBe($fits ? [DeliveryOutcome::SUCCEEDED, ''] : [DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_UNPLACED'])
+        ->and(($this->records)('invoices'))->toHaveCount($fits ? 1 : 0);
+})->with([
+    'all of the order' => [0, 12300, true],
+    'more than the order' => [0, 12301, false],
+    'all that a discount leaves' => [2000, 10300, true],
+    'more than a discount leaves' => [2000, 10301, false],
+]);
+
 it('shares a discount so that no tax gets more than its goods cost', function (array $costs, int $minor, array $shares) {
     ($this->promotionalItem)();
     $mappings = azohoResolvers($this->services)['mappings'];

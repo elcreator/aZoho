@@ -124,18 +124,23 @@ final class VoucherLines
 
     /**
      * @param list<array{tax: TaxDecision, rate: float, gross: int}> $groups
-     * @return list<int> minor units, by group; together exactly the amount
+     * @return list<int> minor units, by group: together exactly the amount, none below zero or above what its group costs
      */
     private static function shares(int $amount, array $groups, OrderSnapshot $order): array
     {
-        $total = array_sum(array_column($groups, 'gross'));
-
-        if ($amount > $total) {
+        if ($amount > array_sum(array_column($groups, 'gross'))) {
             throw self::unplaced($order, 'The promotional gift card is worth more than the order costs.');
         }
 
-        $shares = array_map(static fn (array $group) => intdiv($amount * max(0, $group['gross']), $total), $groups);
-        $shares[0] += $amount - array_sum($shares);
+        // A group below zero takes no part, so it must not lower the base of the others either.
+        $costs = array_map(static fn (array $group) => max(0, $group['gross']), $groups);
+        $total = array_sum($costs);
+        $shares = array_map(static fn (int $cost) => intdiv($amount * $cost, $total), $costs);
+
+        // Fewer units are left than groups were rounded down: one each, the largest first.
+        for ($i = 0, $left = $amount - array_sum($shares); $i < $left; $i++) {
+            $shares[$i]++;
+        }
 
         return $shares;
     }

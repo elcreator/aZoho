@@ -28,7 +28,10 @@ use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Review\ZohoReviewSource;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Tax\TaxDecision;
+use Elcreator\aZoho\Vouchers\OrderVouchers;
 use Elcreator\aZoho\Vouchers\VoucherLines;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 use Elcreator\aZoho\aZohoServiceProvider;
 use Illuminate\Container\Container;
 use Illuminate\Database\DatabaseTransactionsManager;
@@ -265,6 +268,21 @@ it('adds no lines for a single-purpose card that paid only goods without tax', f
 })->with([
     'an order without tax' => [['*|*|*|*' => '9000000000114'], []],
     'a card sold with 0 %' => [['SK|*|b2c|shipping' => '9000000000114'], AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000114']],
+]);
+
+it('shares a discount so that no tax gets more than its goods cost', function (array $costs, int $minor, array $shares) {
+    ($this->promotionalItem)();
+    $mappings = azohoResolvers($this->services)['mappings'];
+    $parts = array_map(static fn (int $i, string $cost) => ['tax' => new TaxDecision('900000000011' . ($i + 1), null, null, null, 'test', 'test'), 'amount' => $cost], array_keys($costs), $costs);
+    [$lines] = (new VoucherLines($mappings, azohoOrderTaxes($this->services, $mappings, require azohoPath('config/aZoho.php'))))
+        ->of(new OrderVouchers(['use-1' => ['treatment' => VoucherUses::PROMOTIONAL, 'amount_minor' => $minor]]), azohoSimpleOrder(), azohoConnections()->get($this->id), $parts, true, 2);
+
+    expect(array_map(static fn (array $line) => [substr((string) $line['tax']->taxId, -1), $line['amount']], $lines))->toBe($shares);
+})->with([
+    'less than a cent each' => [['10.00', '10.00', '10.00', '10.00'], 2, [['1', '-0.01'], ['2', '-0.01']]],
+    'all but a cent' => [['100.00', '23.00', '5.00'], 12799, [['1', '-100.00'], ['2', '-23.00'], ['3', '-4.99']]],
+    'one cent each' => [['0.01', '0.01', '0.01', '0.01'], 3, [['1', '-0.01'], ['2', '-0.01'], ['3', '-0.01']]],
+    'beside a line below zero' => [['100.00', '100.00', '-150.00'], 4000, [['1', '-20.00'], ['2', '-20.00']]],
 ]);
 
 it('rewrites no draft while the treatment of a card is not known', function () {

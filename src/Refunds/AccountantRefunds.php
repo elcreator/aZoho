@@ -568,17 +568,35 @@ final class AccountantRefunds
      */
     public function voided(Connection $connection, string $invoiceId): array
     {
+        return array_values($this->cancelledOf($connection, $invoiceId, true));
+    }
+
+    /**
+     * Zoho's ids of the accountant's credit notes that may correct the invoice and that aFina holds as cancelled, whatever Zoho showed
+     * when they were last read: one opened again since is counted neither in aFina's documents nor in its correction ledger.
+     *
+     * @return list<string>
+     */
+    public function cancelled(Connection $connection, string $invoiceId): array
+    {
+        return array_keys($this->cancelledOf($connection, $invoiceId, false));
+    }
+
+    /** @return array<string, string> aFina's ids of the cancelled ones by Zoho's */
+    private function cancelledOf(Connection $connection, string $invoiceId, bool $lost): array
+    {
         $customers = DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->whereNotNull('customer_id')->distinct()
             ->pluck('customer_id')->map('strval')->all();
         $documents = new DocumentQueries();
+        $notes = $this->notes($connection);
         $ids = [];
 
-        foreach ($this->notes($connection)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)
+        foreach (($lost ? $notes->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED]) : $notes)->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)
             ->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%')->orWhereIn('customer_id', $customers))->orderBy('id')->pluck('creditnote_id') as $id) {
             $document = $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $id);
 
             if ($document?->status() === DocumentStatus::CANCELLED) {
-                $ids[] = $document->id;
+                $ids[(string) $id] = $document->id;
             }
         }
 

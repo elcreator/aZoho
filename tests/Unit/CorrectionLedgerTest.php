@@ -15,6 +15,7 @@ use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Refunds\LedgerCorrections;
 use Elcreator\aZoho\Refunds\RefundExporter;
@@ -372,6 +373,36 @@ it('withdraws the accountant\'s voided credit note the ledger could not withdraw
     expect($kept)->toBe([CorrectionRecord::ISSUED])
         ->and(array_map(fn ($c) => [$c->status, $c->withdrawnReason], ($this->corrections)()))->toBe([[CorrectionRecord::WITHDRAWN, LedgerCorrections::VOIDED]]);
 });
+
+it('holds the credit notes of an invoice whose accountant\'s voided credit note was opened again in Zoho', function (bool $seen) {
+    azohoNeedsWithdraw($this);
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn () => azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => ($this->afinaRefund)()]), $package);
+    $first = azohoHandCreditNote($this);
+    $this->fake->advance(120);
+    $poll();
+    $status = $this->fake->record('creditnotes', $first)['status'];
+    ($this->void)($first);
+    $this->fake->advance(120);
+    $poll();
+    $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $this->connection->id(), $this->connection->environment(), $first);
+    expect($document->status())->toBe(DocumentStatus::CANCELLED);
+
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$first]['status'] = $status;
+    $this->fake->advance(120);
+    // Seen again by discovery, which matches it to its refund again, or not yet read.
+    $seen && $poll();
+    $refunds = azohoRefunds($this->services, $this->shop, $package)['refunds'];
+    $credited = fn () => $refunds->credited($this->connection, $this->invoiceId, $this->fake->record('invoices', $this->invoiceId));
+    $held = ($this->refund)(azohoRefund(10000, ['fact_id' => 'second', 'lines' => [['line_key' => 'l1', 'amount_minor' => 10000, 'quantity' => '1']]]));
+
+    expect($credited)->toThrow(PolicyException::class, 'opened again')
+        ->and($held->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($held->code)->toBe('AZOHO_POLICY_CREDITS_UNCLEAR')
+        // Only the accountant's.
+        ->and(($this->creditNotesSent)())->toBe(1);
+})->with(['read again' => true, 'not read yet' => false]);
 
 it('records a credit note approved with a difference under the name of who approved it', function () {
     $package = ['refund' => ['export' => 'accountant']];

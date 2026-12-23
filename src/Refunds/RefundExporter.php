@@ -244,6 +244,7 @@ final class RefundExporter
             $credited = Decimal::add($credited, Decimal::sub($creditNote['total'], (string) ($metadata['applied'] ?? '0')));
         }
 
+        $this->assertAccountantNotReopened($connection, 'Zoho invoice ' . ($invoice['invoice_number'] ?? $invoiceId), $invoiceId);
         $this->withdrawVoided($connection, $invoiceId);
 
         // The accountant's credit notes that were found to fit their refunds.
@@ -545,6 +546,8 @@ final class RefundExporter
             }
         }
 
+        $this->assertAccountantNotReopened($connection, $label, $invoiceId);
+
         return ['applied' => $applied, 'lines' => $lines, 'settled' => $settled];
     }
 
@@ -663,6 +666,23 @@ final class RefundExporter
         if ($this->documents->cancelled($connection, $id)) {
             throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Zoho credit note {$creditNote['number']} of {$label} was voided and opened again; aFina holds it as cancelled.",
                 ['invoice_id' => $invoiceId, 'creditnote_id' => $id]);
+        }
+    }
+
+    /**
+     * The accountant's credit notes of the invoice aFina holds as cancelled, as Zoho has them now: discovery may not have read one
+     * opened again yet, or may have matched it to its refund again, which neither aFina's documents nor its ledger count.
+     *
+     * @throws PolicyException
+     */
+    private function assertAccountantNotReopened(Connection $connection, string $label, string $invoiceId): void
+    {
+        foreach ($this->accountant?->cancelled($connection, $invoiceId) ?? [] as $id) {
+            $creditNote = $this->read($connection, $id);
+
+            if ($creditNote !== null && $creditNote['status'] !== InvoiceDocuments::VOID) {
+                $this->assertNotReopened($connection, $id, $creditNote, $label, $invoiceId);
+            }
         }
     }
 

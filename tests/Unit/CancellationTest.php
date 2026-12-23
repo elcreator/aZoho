@@ -370,6 +370,30 @@ it('closes by a refund before the cancellation only when it was for the whole in
         ->and([$outcome->code, $outcome->receipt['cancelled'] ?? null])->toBe([$code, $code === '' ? 'credit_note' : null]);
 })->with(['all of it' => [12300, ''], 'a part' => [10000, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS']]);
 
+it('does not close by a voided credit note opened again in Zoho, which aFina holds as cancelled', function () {
+    if (!method_exists(\Elcreator\aFina\Documents\Corrections\CorrectionLedger::class, 'withdraw')) {
+        $this->markTestSkipped('This aFina cannot withdraw a correction (ACC-12w).');
+    }
+
+    ($this->paid)(12300);
+    $this->shop->orders['813'] = azohoSimpleOrder();
+    $creditNote = ($this->delivery)()->refund($this->connection->id(), azohoRefund())->receipt['creditnote_id'];
+    $notes = &$this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'];
+    $status = $notes[$creditNote]['status'];
+    $notes[$creditNote]['status'] = 'void';
+    // aZoho sees it voided: cancelled in aFina's documents and withdrawn from its correction ledger.
+    $invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    azohoRefunds($this->services, $this->shop, ['refund' => ['export' => true]])['refunds']->credited($this->connection, $invoiceId, $this->fake->record('invoices', $invoiceId));
+    $notes[$creditNote]['status'] = $status;
+
+    $outcome = ($this->run)(($this->cancel)());
+
+    expect((new DocumentQueries())->findByExternal('zoho', $this->connection->id(), $this->connection->environment(), $creditNote)->status())->toBe(DocumentStatus::CANCELLED)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('AZOHO_POLICY_CREDITS_UNCLEAR')
+        ->and(($this->voids)())->toBe(0);
+});
+
 it('ends by itself once a partly paid order was refunded after its cancellation', function () {
     ($this->paid)(5000);
     $event = ($this->cancel)(['paymentStatus' => 2]);
@@ -384,6 +408,14 @@ it('ends by itself once a partly paid order was refunded after its cancellation'
         ->and(($this->run)($event)->receipt['cancelled'])->toBe('credit_note')
         ->and(($this->credits)())->toHaveCount(1)
         ->and(($this->voids)())->toBe(0);
+    // One credit note: what it gave back and what it applied to the invoice.
+    $invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    $original = (new DocumentQueries())->findByExternal('zoho', $this->connection->id(), $this->connection->environment(), $invoiceId)->id;
+    [$correction] = (new Elcreator\aFina\Documents\Corrections\CorrectionQueries())->position($original)->corrections;
+
+    if (defined(\Elcreator\aFina\Documents\Corrections\Settlement::class . '::APPLIED')) {
+        expect(array_map(fn ($s) => [$s->kind, $s->amountMinor], $correction->settlements))->toBe([['applied', 7300]]);
+    }
 });
 
 /** Two pieces at 50.00 and shipping of 23.00; one piece was paid and refunded before the order was cancelled. */
@@ -424,6 +456,12 @@ it('credits only the unpaid rest of an invoice refunded before the cancellation,
     expect(array_map(fn ($c) => [$c->status, $c->reasonCode, $c->netMinor], $position->corrections))->toBe([['issued', 'refund', -5000], ['issued', 'cancel', -7300]])
         ->and($position->remainingMinor)->toBe(0);
 
+    // What the rest applied to its own invoice settles it, with no money moved and nothing left to settle.
+    if (defined(\Elcreator\aFina\Documents\Corrections\Settlement::class . '::APPLIED')) {
+        expect(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $position->corrections[1]->settlements))->toBe([['applied', $original, 7300]])
+            ->and($position->corrections[1]->outstandingMinor())->toBe(0);
+    }
+
     // The same order cancelled again gets no other credit note.
     expect(($this->run)(($this->cancel)())->receipt['cancelled'])->toBe('credit_note')->and(($this->credits)())->toHaveCount(2);
 })->with([
@@ -433,6 +471,35 @@ it('credits only the unpaid rest of an invoice refunded before the cancellation,
     'its application never reached Zoho' => [fn ($fake) => $fake->inject(Fault::timeout(), 'POST', '/books/v3/creditnotes/*/invoices'), DeliveryOutcome::RETRY],
     'the answer of its application is lost' => [fn ($fake) => $fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes/*/invoices'), DeliveryOutcome::RETRY],
 ]);
+
+it('settles the rest applied to the invoice of a cancelled order for what aFina shows still open on it, never as cash', function () {
+    if (!defined(\Elcreator\aFina\Documents\Corrections\Settlement::class . '::APPLIED')) {
+        $this->markTestSkipped('This aFina cannot settle a credit applied to the corrected invoice (ACC-12s).');
+    }
+
+    $this->shop->orders['813'] = azohoSimpleOrder(['lines' => [azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR')])]]);
+    ($this->paid)(5000);
+    // aFina holds the payment of 50.00 and its refund, so 73.00 of the invoice is open there.
+    $link = DB::table('afina_document_links')->where('type', 'order')->first();
+    $payment = DB::table('afina_payments')->insertGetId(['uuid' => 'a1b2c3d4-0000-4000-8000-000000000001', 'connection_id' => $this->connection->id(), 'provider' => 'stripe',
+        'environment' => $this->connection->environment(), 'commerce_source' => $link->source, 'order_local_type' => $link->local_type, 'order_local_id' => $link->target_id,
+        'context' => '{}', 'create_operation_key' => 'test-payment-1', 'amount_minor' => 5000, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'refunded',
+        'captured_minor' => 5000, 'refunded_minor' => 5000, 'created_at' => '2026-12-10 10:00:00', 'updated_at' => '2026-12-10 10:00:00']);
+    $refundId = 'b1c2d3e4-0000-4000-8000-000000000001';
+    DB::table('afina_refunds')->insert(['uuid' => $refundId, 'payment_id' => $payment, 'parent_fact_id' => 'f0c1d2e3-0000-4000-8000-000000000001', 'amount_minor' => 5000,
+        'currency' => 'EUR', 'status' => 'confirmed', 'created_at' => '2026-12-11 23:30:00', 'updated_at' => '2026-12-11 23:30:00']);
+    ($this->refund)(azohoRefund(5000, ['refund_id' => $refundId, 'lines' => [['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']]]));
+    $outcome = ($this->run)(($this->cancel)(['paymentStatus' => 6]));
+    $invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    $original = (new DocumentQueries())->findByExternal('zoho', $this->connection->id(), $this->connection->environment(), $invoiceId)->id;
+    [$refunded, $rest] = (new Elcreator\aFina\Documents\Corrections\CorrectionQueries())->position($original)->corrections;
+    $settlements = fn ($c) => array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $c->settlements);
+
+    expect($outcome->receipt['cancelled'])->toBe('credit_note')
+        ->and($settlements($refunded))->toBe([['refund', $refundId, 5000]])
+        ->and($settlements($rest))->toBe([['applied', $original, 7300]])
+        ->and([$refunded->outstandingMinor(), $rest->outstandingMinor()])->toBe([0, 0]);
+});
 
 it('leaves the unpaid rest of a cancelled order to a person when it is not certain', function (Closure $change, array $order, array $package, bool $known, string $why) {
     azohoRefundedBefore($this);

@@ -184,22 +184,30 @@ nothing there. Each correction has the source `zoho` and the key `refund/<connec
 | Zoho refused it | taken back (`issuer_refused`; `not_sent` when Zoho did not take the request, such as a rate limit); the next attempt reserves under the next key (`…/2`) |
 | the answer of Zoho was lost | stays reserved until aZoho finds the credit note in Zoho or Zoho says it does not have it |
 | the money went back | settled by the aFina refund of the event (`refund_id`), for what was given back |
+| part of the credit note went to what its own invoice still had open (the unpaid rest of a cancelled order) | settled as `applied` for exactly that amount, once; no money moved, so it never counts as cash or a refund |
+| aZoho sees one of its credit notes voided or deleted in Zoho, when it next reads the credit notes of the invoice (its next credit note, or the cancellation of the order) | the credit note is cancelled in aFina's documents and its correction withdrawn (`issuer_voided`), once; the next credit note of the invoice is reserved in the same lock, so nothing takes that room meanwhile |
 | `refund.export` became `accountant` while a credit note aZoho reserved was not finished | blocked (`accountant_issues`): it stays due until the accountant's credit note is found |
 | the accountant's credit note fits the refund, or a person approved it | issued by the external route: the actor is `accountant`, or `manager:<id>` of who approved it; the evidence names the credit note in Zoho; settled by the aFina refund of the task, for what the credit note gave back as money and at most the refund |
+| the accountant's credit note of a task is voided or deleted in Zoho | cancelled in aFina's documents and withdrawn (`issuer_voided`); a credit note found for the task after it is recorded under the next key (`…/2`). A withdrawal the ledger refused, or one an older aFina could not make, is tried again before the next credit note of the invoice is recorded or reserved, and when its credit notes are next counted |
 
 A refusal of the ledger after the credit note was made never stops the refund: the receipt of the delivery shows `correction_error` or
 `correction_settlement_error`, and aFina shows the credit note among the corrections a person has to look at.
 
 Not covered yet:
 
-- **A credit note voided in Zoho after it was recorded still counts in the ledger**, which has no way to take an issued correction back. aZoho
-  then makes the next credit note of that invoice without reserving it, only when the room of the voided credit notes alone covers it in
-  total and per rate, and no other credit note of aZoho for the invoice is on its way to Zoho or missing in aFina's documents; the ledger
-  shows the invoice for a person to look at (`correction_error` `exceeds_correctable`). What the ledger has left beyond that room stays for
-  others to reserve, so a credit note that needs it, or one that comes while another is being made, waits under
-  `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE` for a person to look at.
-- **The part of a credit note applied to its own invoice** (the unpaid rest of a cancelled order) has no kind of settlement in the ledger, so
-  it stays to settle there.
+- **With an aFina whose ledger cannot withdraw a correction** (before 0.1.84), a credit note voided in Zoho keeps counting there. A credit
+  note of the same invoice that needs its room is never sent unreserved: it waits under `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`.
+- **A top-up under the same aFina refund**: when the accountant refunds more from a credit note settled before by that refund, such as
+  the rest of an approved difference, the ledger keeps the first amount, and the rest stays outstanding there. aZoho logs
+  `top_up_unsupported`.
+- **A withdrawn credit note keeps what settled it**: aFina's refund stays allocated to it, and the ledger asks a person where that money
+  belongs (`withdrawn_settled`). Until then, the credit note recorded in its place is not settled by the same refund.
+- **A voided credit note opened again in Zoho**, aZoho's or the accountant's, stays cancelled in aFina and withdrawn from the ledger, which cannot count it again. The
+  next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
+- **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for
+  the task is not recorded in the ledger until the first is voided or deleted.
+- **A replacement matched while the voided one could not be withdrawn yet**: the ledger refused to record it, and the task stays matched.
+  Once the voided one is withdrawn, the replacement is recorded only when it changes in Zoho and is read again.
 - Credit notes made before this version, and those the accountant made for a refund without a task, are not recorded as corrections; aFina
   counts them from their own totals as documents without a correction.
 

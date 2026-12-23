@@ -13,8 +13,10 @@ use Elcreator\aFina\Documents\DocumentDates;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\DocumentTotals;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
@@ -166,12 +168,51 @@ final class CreditNoteDocuments
         });
     }
 
-    /** @param array{status: string, total: string, balance: string}|null $creditNote as Zoho has it now; null when it was deleted */
+    /**
+     * A credit note voided or deleted in Zoho is cancelled in aFina's documents too.
+     *
+     * @param array{status: string, total: string, balance: string}|null $creditNote as Zoho has it now; null when it was deleted
+     */
     public function refresh(Connection $connection, string $creditNoteId, ?array $creditNote): void
     {
         $now = Carbon::instance($this->clock->now());
         $this->rows($connection)->where('zoho_id', $creditNoteId)->update(['last_seen_at' => $now, 'updated_at' => $now]
             + ($creditNote === null ? ['status' => InvoiceDocuments::DELETED] : array_intersect_key($creditNote, ['status' => true, 'total' => true, 'balance' => true])));
+
+        if ($creditNote === null || $creditNote['status'] === InvoiceDocuments::VOID) {
+            $this->cancel($connection, $creditNoteId, $creditNote === null ? 'deleted' : 'void');
+        }
+    }
+
+    /**
+     * aFina's ids of aZoho's credit notes of the invoice that were voided or deleted in Zoho, each cancelled in aFina's
+     * documents, also one seen before aZoho did that.
+     *
+     * @return list<string>
+     */
+    public function voided(Connection $connection, string $invoiceId): array
+    {
+        $deleted = array_flip(array_map('strval', $this->rows($connection)->where('parent_zoho_id', $invoiceId)->where('status', InvoiceDocuments::DELETED)->pluck('zoho_id')->all()));
+
+        return array_values(array_filter(array_map(fn (string $id) => $this->cancel($connection, $id, isset($deleted[$id]) ? 'deleted' : 'void'), $this->withdrawn($connection, $invoiceId))));
+    }
+
+    /** Whether aFina's documents hold the credit note as cancelled. */
+    public function cancelled(Connection $connection, string $creditNoteId): bool
+    {
+        return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $creditNoteId)?->status() === DocumentStatus::CANCELLED;
+    }
+
+    /** @return string|null aFina's id of the credit note, cancelled now or before; null when aFina does not hold it */
+    public function cancel(Connection $connection, string $creditNoteId, string $reason): ?string
+    {
+        $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $creditNoteId);
+
+        if ($document !== null && $this->registry !== null && $document->status() !== DocumentStatus::CANCELLED) {
+            $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: $reason, source: ZohoConnections::PROVIDER));
+        }
+
+        return $document?->id;
     }
 
     /**

@@ -679,7 +679,8 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
  * @param \Closure|null $onMatched runs with the source and id of the order when an accountant's credit note fits its refund
  * @return array{exporter: \Elcreator\aZoho\Invoices\InvoiceExporter, orders: \Elcreator\aZoho\Orders\OrderSource, documents: \Elcreator\aZoho\Invoices\InvoiceDocuments, payments: \Elcreator\aZoho\Payments\PaymentExporter, refunds: \Elcreator\aZoho\Refunds\RefundExporter, accountant: \Elcreator\aZoho\Refunds\AccountantRefunds, reviews: \Elcreator\aZoho\Review\Reviews, ledger: \Elcreator\aZoho\Differences\InvoiceLedger}
  */
-function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null, ?\Closure $onMatched = null): array
+function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Illuminate\Contracts\Events\Dispatcher $events = null, ?\Closure $onSettled = null, ?\Closure $onMatched = null,
+    ?\Elcreator\aZoho\Refunds\LedgerCorrections $corrections = null): array
 {
     $resolvers = azohoResolvers($services, $package);
     $config = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
@@ -692,7 +693,7 @@ function azohoRefunds(array $services, \Elcreator\aFina\Commerce\OrderProviderIn
         new \Elcreator\aZoho\Payments\PaymentRows($clock));
     $publisher = new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu');
     $reviews = new \Elcreator\aZoho\Review\Reviews($clock);
-    $corrections = \Elcreator\aZoho\Refunds\LedgerCorrections::make();
+    $corrections ??= \Elcreator\aZoho\Refunds\LedgerCorrections::make();
     $accountant = new \Elcreator\aZoho\Refunds\AccountantRefunds($exporter, $payments, $documents, $references, $reviews, $clock,
         new \Elcreator\aFina\Documents\DocumentRegistry($publisher), $onMatched, $services['logger'], azohoConnections(), $corrections);
     $refunds = new \Elcreator\aZoho\Refunds\RefundExporter($exporter, $payments,
@@ -715,7 +716,7 @@ function azohoRefundItem(array $services, Connection $connection): string
  * ledger of external money unless `$ledger` is false (an aFina without it) or a ledger of the test's own.
  */
 function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = [], ?\Elcreator\aFina\Finance\Internal\InternalPayments $finance = null,
-    bool|\Elcreator\aFina\Finance\External\ExternalMoneyLedger $ledger = true): \Elcreator\aZoho\Sync\StatusPoller
+    bool|\Elcreator\aFina\Finance\External\ExternalMoneyLedger $ledger = true, ?\Elcreator\aZoho\Refunds\LedgerCorrections $corrections = null): \Elcreator\aZoho\Sync\StatusPoller
 {
     $money = $ledger === false || $finance === null ? null : \Elcreator\aZoho\Payments\ExternalMoney::make(static fn () => $ledger === true ? azohoMoneyLedger($finance) : $ledger,
         new \Elcreator\aFina\References\ExternalReferenceRepository());
@@ -726,7 +727,7 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
         static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: 500),
         azohoPackage($package), $services['logger'], $money);
 
-    ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package);
+    ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package, corrections: $corrections);
     $discovery = new \Elcreator\aZoho\Refunds\CreditNoteDiscovery($refunds, $accountant, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aZoho\Review\Reviews($clock), $services['logger']);
 

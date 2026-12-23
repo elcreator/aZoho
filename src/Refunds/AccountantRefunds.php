@@ -16,8 +16,10 @@ use Elcreator\aFina\Documents\DocumentDates;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\DocumentTotals;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
@@ -55,6 +57,10 @@ final class AccountantRefunds
     public const DIFFERS = 'differs';
     public const MATCHED = 'matched';
     public const APPROVED = 'approved';
+
+    /** Why a task lost its credit note: voided, or deleted in Zoho. */
+    public const LOST_VOID = 'creditnote_void';
+    public const LOST_GONE = 'creditnote_gone';
 
     /** Still waiting for the accountant, or for a credit note that fits. */
     public const OPEN = [self::WAITING, self::DIFFERS];
@@ -260,10 +266,15 @@ final class AccountantRefunds
 
     /**
      * The credit note no longer fits a task it closed, or is gone: the task waits again, also an approved one. Who approved it and why stay
-     * in the `approved_*` columns and in the resolved review until a new approval.
+     * in the `approved_*` columns and in the resolved review until a new approval. One voided or deleted in Zoho is cancelled in aFina's
+     * documents and withdrawn from its correction ledger, so another credit note found for the task can be recorded there.
      */
     public function lost(Connection $connection, object $task, string $why): void
     {
+        if (in_array($why, [self::LOST_VOID, self::LOST_GONE], true)) {
+            $this->withdraw($connection, $task, $why === self::LOST_VOID ? 'void' : 'deleted');
+        }
+
         DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
         $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
         $this->ask($connection, $this->find((int) $task->id), $why);
@@ -485,6 +496,8 @@ final class AccountantRefunds
             return;
         }
 
+        // A voided one the ledger could not withdraw when its task lost it would keep the room of this one.
+        $this->withdrawVoided($connection, (string) $task->invoice_id);
         $currency = (string) $task->currency;
         $actor = $task->status === self::APPROVED && $task->approved_by !== null ? 'manager:' . $task->approved_by : 'accountant';
         $evidence = mb_substr('Zoho credit note ' . ((string) ($note->number ?? '') ?: (string) $note->creditnote_id) . ' (id ' . $note->creditnote_id . ')', 0, 191);
@@ -507,6 +520,109 @@ final class AccountantRefunds
             $this->logger?->warning("aZoho: aFina's correction ledger refused the credit note made in Zoho", ['creditnote_id' => (string) $note->creditnote_id,
                 'reason' => $e instanceof CorrectionException ? $e->reason : 'invalid']);
         }
+    }
+
+    /** Cancels the task's credit note in aFina's documents and withdraws its correction; a refusal of the ledger is logged. */
+    private function withdraw(Connection $connection, object $task, string $reason): void
+    {
+        $this->cancelNote($connection, $task->creditnote_id === null ? null : (string) $task->creditnote_id, (string) $task->invoice_id, $reason);
+    }
+
+    /**
+     * Withdraws a credit note voided or deleted in Zoho that no task holds: one that stopped fitting its task while open was recorded
+     * for it, and nothing else would cancel it now.
+     */
+    public function voidedUnlinked(Connection $connection, object $note, string $reason): void
+    {
+        foreach (self::invoicesOf($note) ?: [''] as $invoiceId) {
+            $this->cancelNote($connection, (string) $note->creditnote_id, $invoiceId, $reason);
+        }
+    }
+
+    private function cancelNote(Connection $connection, ?string $creditNoteId, string $invoiceId, string $reason): void
+    {
+        $document = $creditNoteId === null
+            ? null : (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $creditNoteId);
+
+        if ($document === null) {
+            return;
+        }
+
+        if ($this->registry !== null && $document->status() !== DocumentStatus::CANCELLED) {
+            $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, reason: $reason, source: ZohoConnections::PROVIDER));
+        }
+
+        $invoiceId === '' || $this->withdrawVoided($connection, $invoiceId, [$document->id]);
+    }
+
+    /**
+     * Withdraws from aFina's correction ledger what it still counts of the accountant's credit notes of the invoice voided or deleted in
+     * Zoho. One the ledger refuses, or one an older aFina could not withdraw, stays counted: the next credit note recorded for the invoice,
+     * or the next count of its credit notes, tries again.
+     *
+     * @param list<string> $documentIds aFina's ids of more such credit notes
+     */
+    public function withdrawVoided(Connection $connection, string $invoiceId, array $documentIds = []): void
+    {
+        $ledger = $this->ledger?->installed() === true && $this->ledger->withdraws() ? $this->ledger : null;
+        $original = $ledger === null ? null : LedgerCorrections::original($connection, $invoiceId);
+
+        foreach ($original === null ? [] : $ledger->standing($original, array_values(array_unique(array_merge($documentIds, $this->voided($connection, $invoiceId))))) as $id) {
+            try {
+                $ledger->withdraw($id);
+            } catch (CorrectionException $e) {
+                $this->logger?->warning("aZoho: aFina's correction ledger did not withdraw the credit note voided in Zoho", ['correction_id' => $id, 'reason' => $e->reason]);
+            }
+        }
+    }
+
+    /**
+     * aFina's ids of the accountant's credit notes voided or deleted in Zoho that may correct the invoice: made from it, applied to it, or
+     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. The ledger tells which it counts for the invoice.
+     *
+     * @return list<string>
+     */
+    public function voided(Connection $connection, string $invoiceId): array
+    {
+        return array_values($this->cancelledOf($connection, $invoiceId, true));
+    }
+
+    /**
+     * Zoho's ids of the accountant's credit notes of the invoice that aFina holds as cancelled, voided or open when last read, but not
+     * deleted: one opened again since is counted neither in aFina's documents nor in its correction ledger. One of the customer of its
+     * refunds counts only when aFina linked it to the invoice.
+     *
+     * @return list<string>
+     */
+    public function cancelled(Connection $connection, string $invoiceId): array
+    {
+        return array_keys($this->cancelledOf($connection, $invoiceId, false));
+    }
+
+    /** @return array<string, string> aFina's ids of the cancelled ones by Zoho's */
+    private function cancelledOf(Connection $connection, string $invoiceId, bool $lost): array
+    {
+        $customers = DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->whereNotNull('customer_id')->distinct()
+            ->pluck('customer_id')->map('strval')->all();
+        $documents = new DocumentQueries();
+        $notes = $lost ? $this->notes($connection)->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            : $this->notes($connection)->where('status', '!=', InvoiceDocuments::DELETED);
+        $invoice = $lost ? null : $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $invoiceId)?->id;
+        $ids = [];
+
+        foreach ($notes->where(static fn (Builder $q) => $q->where('invoice_id', $invoiceId)->orWhere('applied', 'like', '%' . json_encode($invoiceId) . '%')
+            ->orWhereIn('customer_id', $customers))->orderBy('id')->get(['creditnote_id', 'invoice_id', 'applied']) as $note) {
+            $document = $documents->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $note->creditnote_id);
+            // The ledger tells which voided ones it counts for the invoice; nothing tells it of one opened again.
+            $of = $lost || in_array($invoiceId, self::invoicesOf($note), true)
+                || ($invoice !== null && in_array($invoice, array_map(static fn (DocumentLink $link) => $link->id, $document?->linksOf(DocumentLink::DOCUMENT) ?? []), true));
+
+            if ($of && $document?->status() === DocumentStatus::CANCELLED) {
+                $ids[(string) $note->creditnote_id] = $document->id;
+            }
+        }
+
+        return $ids;
     }
 
     /**

@@ -213,7 +213,8 @@ final class LedgerCorrections
      * Tax base and VAT per VAT rate of a credit note for `$amountMinor` of the invoice, below zero, taken from Zoho's invoice:
      * the whole invoice at each of its rates, or a part of an invoice with a single rate split at that rate. Null for a part
      * of an invoice with several rates, whose lines are the accountant's choice, and whenever the invoice does not add up:
-     * a tax without a rate, a shipping charge or an adjustment outside the lines, a rate below zero, another currency.
+     * a tax without a rate, a taxed line whose tax is not listed, a shipping charge or an adjustment outside the lines, a rate
+     * below zero, another currency.
      *
      * @param array<string, mixed> $invoice Zoho's answer for the invoice
      * @return array<string, array{0: int, 1: int}>|null
@@ -229,6 +230,8 @@ final class LedgerCorrections
         $minor = static fn (mixed $value) => Money::fromDecimalString(Decimal::round(Decimal::of($value), $exponent), $currency)->amount_minor;
         $rateOf = [];
         $sums = [];
+        // Taxes of the lines at a rate above zero, each to be told in `taxes`: without, an inclusive line would count as all tax base.
+        $untold = [];
 
         foreach ((array) ($invoice['line_items'] ?? []) as $line) {
             $taxId = is_array($line) ? (string) ($line['tax_id'] ?? '') : '';
@@ -245,6 +248,10 @@ final class LedgerCorrections
             }
 
             $sums[$rate] = [($sums[$rate][0] ?? 0) + $minor($line['item_total']), $sums[$rate][1] ?? 0];
+
+            if ($rate !== '0' && $minor($line['item_total']) !== 0) {
+                $untold[$taxId] = true;
+            }
         }
 
         foreach ((array) ($invoice['taxes'] ?? []) as $tax) {
@@ -255,6 +262,11 @@ final class LedgerCorrections
             }
 
             $sums[$rate][1] += $minor($tax['tax_amount']);
+            unset($untold[(string) $tax['tax_id']]);
+        }
+
+        if ($untold !== []) {
+            return null;
         }
 
         // Zoho's line totals include the tax when its prices do.

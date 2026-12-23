@@ -604,6 +604,23 @@ it('opens the accountant\'s task and reserves nothing when the invoice has amoun
         ->and(DB::table(AccountantRefunds::TABLE)->first())->toMatchObject(['status' => AccountantRefunds::WAITING, 'ledger_state' => AccountantRefunds::LEDGER_NOT_RESERVED]);
 });
 
+it('takes nothing from Zoho\'s invoice whose taxed lines miss their tax', function () {
+    $line = fn (string $taxId, float $percent, float $total) => ['tax_id' => $taxId, 'tax_percentage' => $percent, 'item_total' => $total];
+    // Tax-inclusive lines add up to the total without a tax breakdown, which would reserve all of it as tax base.
+    $inclusive = ['currency_code' => 'EUR', 'is_inclusive_tax' => true, 'total' => 123.0, 'line_items' => [$line('t23', 23.0, 123.0)], 'taxes' => [['tax_id' => 't23', 'tax_amount' => 23.0]]];
+    $twoTaxes = ['total' => 246.0, 'line_items' => [$line('t23', 23.0, 123.0), $line('u23', 23.0, 123.0)]] + $inclusive;
+
+    expect(LedgerCorrections::fromInvoice($inclusive, 12300, 'EUR'))->toBe(['23' => [-10000, -2300]])
+        ->and(LedgerCorrections::fromInvoice(array_diff_key($inclusive, ['taxes' => 0]), 12300, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['taxes' => []] + $inclusive, 12300, 'EUR'))->toBeNull()
+        // Two taxes of the same rate, only one of them told.
+        ->and(LedgerCorrections::fromInvoice($twoTaxes, 24600, 'EUR'))->toBeNull()
+        ->and(LedgerCorrections::fromInvoice(['taxes' => [['tax_id' => 't23', 'tax_amount' => 23.0], ['tax_id' => 'u23', 'tax_amount' => 23.0]]] + $twoTaxes, 24600, 'EUR'))
+        ->toBe(['23' => [-20000, -4600]])
+        // A 0 % tax needs no tax told.
+        ->and(LedgerCorrections::fromInvoice(['total' => 100.0, 'line_items' => [$line('t0', 0.0, 100.0)], 'taxes' => []] + $inclusive, 10000, 'EUR'))->toBe(['0' => [-10000, 0]]);
+});
+
 it('works without the ledger: an older aFina, or one whose migrations have not made its tables', function () {
     $refunds = azohoRefunds($this->services, $this->shop, ['refund' => ['export' => 'auto']])['refunds'];
     Schema::drop('afina_document_correction_settlements');

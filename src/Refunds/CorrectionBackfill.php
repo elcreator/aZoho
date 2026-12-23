@@ -268,8 +268,8 @@ final class CorrectionBackfill
     }
 
     /**
-     * Whether the held credit note of a closed task still waits for the task's aFina refund to settle it, as after a refusal of the
-     * ledger: it is recorded again then, which settles it.
+     * Whether the held credit note of a closed task still waits for the task's aFina refund to settle it, or the rest of what it gave
+     * back, as after a refusal of the ledger: it is recorded again then, which settles it.
      */
     private function unsettled(Connection $connection, string $original, string $documentId, object $row): bool
     {
@@ -277,8 +277,8 @@ final class CorrectionBackfill
         $refundId = $task?->afina_refund_id ?? null;
 
         return $task !== null && in_array($task->status, [AccountantRefunds::MATCHED, AccountantRefunds::APPROVED], true)
-            && is_string($refundId) && $refundId !== '' && is_numeric($row->refunded ?? null) && Decimal::cmp(Decimal::of($row->refunded), '0') > 0
-            && Decimal::cmp(Decimal::of($task->returned), '0') > 0 && $this->ledger->unsettledBy($original, LedgerCorrections::key($connection->id(), (string) $task->refund_key), $documentId, $refundId);
+            && is_string($refundId) && $refundId !== '' && ($amount = AccountantRefunds::settledMinor($task, $row)) > 0
+            && $this->ledger->unsettledBy($original, LedgerCorrections::key($connection->id(), (string) $task->refund_key), $documentId, $refundId, $amount);
     }
 
     /**

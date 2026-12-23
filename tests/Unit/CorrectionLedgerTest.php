@@ -489,7 +489,7 @@ it('settles a credit note approved with a difference for what it refunded, leavi
         ->and($correction->outstandingMinor())->toBe(2300);
 });
 
-it('says so when a top-up under the same aFina refund cannot be settled in the ledger, and leaves it outstanding', function () {
+it('says so when a top-up under the same aFina refund cannot be settled in the ledger of an older aFina, and leaves it outstanding', function () {
     azohoNeedsWithdraw($this);
     $refundId = ($this->afinaRefund)();
     $package = ['refund' => ['export' => 'accountant']];
@@ -499,13 +499,13 @@ it('says so when a top-up under the same aFina refund cannot be settled in the l
     azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
     azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Rest paid in cash.');
     [$correction] = ($this->corrections)();
-    $ledger = LedgerCorrections::make();
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), topsUp: false);
 
     // The accountant refunds the other 23.00 from the credit note in Zoho; aFina's refund was 123.00 from the start.
     $this->services['clients']->forConnection($this->connection)->post("/creditnotes/{$id}/refunds", ['date' => '2026-12-12', 'refund_mode' => 'creditcard',
         'from_account_id' => '9000000000902', 'amount' => 23.0]);
     $this->fake->advance(120);
-    azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    azohoPoller($this->services, $this->shop, $package, corrections: $ledger)->poll(azohoConnections()->get($this->connection->id()));
     $refused = array_values(array_filter($this->services['logger']->records, fn ($r) => ($r['context']['reason'] ?? null) === LedgerCorrections::TOP_UP_UNSUPPORTED));
 
     expect(DB::table(AccountantRefunds::TABLE)->value('status'))->toBe(AccountantRefunds::MATCHED)
@@ -514,6 +514,79 @@ it('says so when a top-up under the same aFina refund cannot be settled in the l
         ->and(fn () => $ledger->settle($correction->id, $refundId, 12300, 'EUR', null))->toThrow(CorrectionException::class, $refundId)
         ->and($ledger->settle($correction->id, $refundId, 10000, 'EUR', null))->toBe($correction->settlements[0]->id);
 });
+
+it('settles the rest of a credit note the accountant refunds further by the same aFina refund, once', function () {
+    azohoNeedsTopUp($this);
+    $refundId = ($this->afinaRefund)();
+    $package = ['refund' => ['export' => 'accountant']];
+    $poll = fn () => azohoPoller($this->services, $this->shop, $package)->poll(azohoConnections()->get($this->connection->id()));
+    ($this->refund)(azohoRefund(12300, ['refund_id' => $refundId]), $package);
+    $id = azohoHandCreditNote($this, 100.0);
+    $this->fake->advance(120);
+    $poll();
+    azohoRefunds($this->services, $this->shop, $package)['accountant']->approve((int) DB::table(AccountantRefunds::TABLE)->value('id'), 7, 'Accountant', 'Rest paid later.');
+    $this->services['clients']->forConnection($this->connection)->post("/creditnotes/{$id}/refunds", ['date' => '2026-12-12', 'refund_mode' => 'creditcard',
+        'from_account_id' => '9000000000902', 'amount' => 23.0]);
+    $this->fake->advance(120);
+    $poll();
+    [$correction] = ($this->corrections)();
+    // Compared again, as after a change of the credit note that leaves its amounts.
+    azohoRefunds($this->services, $this->shop, $package)['accountant']->recordMatched($this->connection, DB::table(AccountantRefunds::TABLE)->first(),
+        DB::table('azoho_credit_notes')->where('creditnote_id', $id)->first());
+
+    expect(DB::table(AccountantRefunds::TABLE)->value('status'))->toBe(AccountantRefunds::MATCHED)
+        ->and(azohoSettlements($correction))->toBe([[$refundId, 10000], [$refundId . '#after-10000', 2300]])
+        ->and($correction->outstandingMinor())->toBe(0)
+        ->and(($this->corrections)())->toEqual([$correction]);
+});
+
+it('settles two top-ups of a credit note apart, and each once', function () {
+    azohoNeedsTopUp($this);
+    [$id, $refundId, $ledger] = azohoIssuedCorrection($this);
+    $settle = fn (int $minor) => $ledger->settle($id, $refundId, $minor, 'EUR', '2026-12-12');
+    $settled = array_map($settle, [10000, 11000, 12300]);
+
+    expect(azohoSettlements(($this->corrections)()[0]))->toBe([[$refundId, 10000], [$refundId . '#after-10000', 1000], [$refundId . '#after-11000', 1300]])
+        ->and(array_unique($settled))->toHaveCount(3)
+        // Any of the steps again, and more than the credit note has.
+        ->and(array_map($settle, [10000, 11000, 12300, 20000]))->toBe(array_fill(0, 4, $settled[2]))
+        ->and(($this->corrections)()[0]->settlements)->toHaveCount(3);
+});
+
+it('settles no more than the aFina refund holds', function () {
+    azohoNeedsTopUp($this);
+    [$id, $refundId, $ledger] = azohoIssuedCorrection($this, 11000);
+    $ledger->settle($id, $refundId, 10000, 'EUR', null);
+
+    expect(fn () => $ledger->settle($id, $refundId, 12300, 'EUR', null))->toThrow(fn (CorrectionException $e) => expect($e->reason)->toBe('refund_exhausted'))
+        ->and(azohoSettlements(($this->corrections)()[0]))->toBe([[$refundId, 10000]]);
+
+    $ledger->settle($id, $refundId, 11000, 'EUR', null);
+
+    expect(azohoSettlements(($this->corrections)()[0]))->toBe([[$refundId, 10000], [$refundId . '#after-10000', 1000]]);
+});
+
+it('adds only what is still missing when another worker settles a top-up at the same time', function (int $other, array $rest) {
+    azohoNeedsTopUp($this);
+    [$id, $refundId, $ledger] = azohoIssuedCorrection($this);
+    $ledger->settle($id, $refundId, 5000, 'EUR', null);
+    $raced = false;
+    // The other worker settles right after this one has read the settlements.
+    DB::listen(function ($query) use (&$raced, $id, $refundId, $other) {
+        if (!$raced && str_starts_with($query->sql, 'select') && str_contains($query->sql, 'afina_document_correction_settlements')) {
+            $raced = true;
+            LedgerCorrections::make()->settle($id, $refundId, $other, 'EUR', null);
+        }
+    });
+    $ledger->settle($id, $refundId, 7000, 'EUR', null);
+
+    expect($raced)->toBeTrue()
+        ->and(azohoSettlements(($this->corrections)()[0]))->toBe([[$refundId, 5000], ...array_map(fn (array $s) => [$refundId . $s[0], $s[1]], $rest)]);
+})->with([
+    'the same' => [7000, [['#after-5000', 2000]]],
+    'less' => [6000, [['#after-5000', 1000], ['#after-6000', 1000]]],
+    'more' => [8000, [['#after-5000', 3000]]],
+]);
 
 it('blocks a credit note aZoho reserved and did not finish once refunds go to the accountant, who then issues it', function () {
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
@@ -835,6 +908,32 @@ function azohoNeedsWithdraw(object $t): void
     if (!method_exists(CorrectionLedger::class, 'withdraw') || !defined(Settlement::class . '::APPLIED')) {
         $t->markTestSkipped('This aFina cannot withdraw a correction or settle an applied credit (ACC-12w, ACC-12s).');
     }
+}
+
+/** More of a refund under a ref of its own came with aFina 0.1.85 (ACC-12y). */
+function azohoNeedsTopUp(object $t): void
+{
+    if (!method_exists(Settlement::class, 'refundId')) {
+        $t->markTestSkipped('This aFina takes no top-up under the same refund (before ACC-12y).');
+    }
+}
+
+/**
+ * An issued correction of 123.00 with no settlement, and an aFina refund of `$minor` to settle it by.
+ *
+ * @return array{0: string, 1: string, 2: LedgerCorrections}
+ */
+function azohoIssuedCorrection(object $t, int $minor = 12300): array
+{
+    ($t->refund)(azohoRefund());
+
+    return [($t->corrections)()[0]->id, ($t->afinaRefund)($minor), LedgerCorrections::make()];
+}
+
+/** @return list<array{0: string, 1: int}> ref and amount of each settlement */
+function azohoSettlements(CorrectionRecord $correction): array
+{
+    return array_map(fn ($s) => [$s->ref, $s->amountMinor], $correction->settlements);
 }
 
 /** Whether a withdrawn correction stops holding its refund (ACC-12y), told by the refund refs that came with it. */

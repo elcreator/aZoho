@@ -12,6 +12,7 @@ use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Support\Lang;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -31,12 +32,14 @@ final class ZohoReviewSource implements ResolvesWithAction
      * @param \Closure(): PaymentRows $rows
      * @param \Closure(string): bool $takesPayments whether the connection with this id takes payments over at all
      * @param \Closure(string): void $check asks for a status check of the connection with this id
+     * @param (\Closure(string, string, string): void)|null $decide keeps the treatment of a gift card payment: connection id, payment id, treatment
      */
     public function __construct(
         private readonly \Closure $reviews,
         private readonly \Closure $rows,
         private readonly \Closure $takesPayments,
         private readonly \Closure $check,
+        private readonly ?\Closure $decide = null,
     ) {
     }
 
@@ -83,6 +86,21 @@ final class ZohoReviewSource implements ResolvesWithAction
     {
         $review = $this->review($id) ?? throw self::notOpen();
         $details = self::details($review);
+
+        if ($review->code === Reviews::VOUCHER_TREATMENT) {
+            if (!in_array($action, array_map(static fn (ReviewAction $offered) => $offered->key, $this->actions($review)), true)) {
+                throw new ReviewException(Lang::get('review_action_refused'));
+            }
+
+            DB::connection()->transaction(function () use ($review, $details, $action, $actor, $reason): void {
+                // Closed first: of two people deciding at once only one is heard.
+                ($this->reviews)()->close((int) $review->id, Reviews::RESOLVED, $actor, $reason, $action) || throw self::notOpen();
+                ($this->decide)((string) $review->connection_id, (string) $details['payment_id'], $action);
+            });
+
+            return;
+        }
+
         $check = DB::connection()->transaction(function () use ($review, $details, $action, $actor, $reason): bool {
             $rows = ($this->rows)();
             // The order of the locks in the status check: first the invoice, then its payment.
@@ -125,7 +143,7 @@ final class ZohoReviewSource implements ResolvesWithAction
         }
 
         if (in_array($review->code, Reviews::SELF_CLOSING, true)) {
-            throw new ReviewException(Lang::get($review->code === Reviews::PAYMENT_DECISION ? 'review_action_refused' : 'review_closes_itself'));
+            throw new ReviewException(Lang::get(in_array($review->code, [Reviews::PAYMENT_DECISION, Reviews::VOUCHER_TREATMENT], true) ? 'review_action_refused' : 'review_closes_itself'));
         }
 
         if (!($this->reviews)()->close((int) $review->id, $status, $actor, $reason)) {
@@ -156,6 +174,10 @@ final class ZohoReviewSource implements ResolvesWithAction
     /** @return list<ReviewAction> */
     private function actions(object $review): array
     {
+        if ($review->code === Reviews::VOUCHER_TREATMENT) {
+            return $this->decide === null ? [] : array_map(static fn (string $treatment) => new ReviewAction($treatment, Lang::get('review_action_voucher_' . $treatment), Lang::get('review_action_voucher_confirm')), VoucherUses::DECISIONS);
+        }
+
         if ($review->code !== Reviews::PAYMENT_DECISION) {
             return [];
         }

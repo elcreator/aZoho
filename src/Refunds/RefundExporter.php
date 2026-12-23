@@ -35,6 +35,7 @@ use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Settings;
+use Elcreator\aZoho\Vouchers\OrderVouchers;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -329,6 +330,12 @@ final class RefundExporter
         $this->documents->assertNotVoiding($this->documents->invoice($connection, $invoiceId)->first(), $order, $invoiceId, $seen);
         ['amount' => $amount, 'apply' => $apply, 'rest' => $rest] = $this->plan($connection, $order, $refund, $invoiceId, $standing, $share === null ? null : $return, $label);
         $named = array_values(array_filter((array) ($event->payload['lines'] ?? []), is_array(...)));
+
+        // The lines of a gift card belong to all of the others, so what part of the tax a partial refund returns is not known.
+        if (!$rest && Decimal::cmp($amount, Decimal::of($invoice['total'] ?? '0')) !== 0 && OrderVouchers::applied($this->invoices->reference($order, $connection)?->metadata)->uses !== []) {
+            throw new PolicyException(PolicyException::PARTIAL_REFUND, 'The refund is for a part of an invoice with the lines of a gift card.', $context + ['amount' => $amount]);
+        }
+
         $payload = $this->builder->build($invoice, $order, $connection, $amount, $named, $single, $rest ? $standing['lines'] : null);
 
         if (Decimal::cmp($return, '0') > 0) {
@@ -423,7 +430,7 @@ final class RefundExporter
             throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "What is left to pay on {$label} is not what its payments and credit notes leave.", $context);
         }
 
-        if (Decimal::cmp($apply, '0') > 0 && $this->unrecorded($order, $paid, $return === null)) {
+        if (Decimal::cmp($apply, '0') > 0 && $this->unrecorded($order, $connection, $paid, $return === null)) {
             throw new PolicyException(PolicyException::REFUND_UNPAID, "The shop received money for order {$order->localId} that Zoho does not show on the invoice, keeps some of it, or does not tell that all of it was returned.", $context);
         }
 
@@ -447,14 +454,15 @@ final class RefundExporter
      *
      * @param bool $returned whether the shop must have given everything back, too
      */
-    private function unrecorded(OrderSnapshot $order, string $paid, bool $returned): bool
+    private function unrecorded(OrderSnapshot $order, Connection $connection, string $paid, bool $returned): bool
     {
         if (in_array($order->paymentStatus, [self::PAID, self::DISPUTED], true)) {
             return true;
         }
 
         $captured = $kept = '0';
-        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: PaymentQueries::MAX_LIMIT), static fn ($payment) => $payment->capturedMinor > 0);
+        $discounts = OrderVouchers::applied($this->invoices->reference($order, $connection)?->metadata)->discounts();
+        $payments = array_filter((new PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: PaymentQueries::MAX_LIMIT), static fn ($payment) => $payment->capturedMinor > 0 && !in_array($payment->id, $discounts, true));
 
         // Without a payment of its own, e.g. when one paid several orders, only the shop's status tells. No other one proves
         // that nothing is held: even "pending" or "failed" contradicts the money that was paid and returned here.
@@ -1074,7 +1082,7 @@ final class RefundExporter
     {
         $method = trim((string) ($event->payload['method_code'] ?? ''));
 
-        return [$this->payments->mode($method, $connection), $this->payments->account($method, $connection)];
+        return [$this->payments->mode($method, $connection), $this->payments->account($method, $connection, $this->payments->voucher($connection, $event))];
     }
 
     /** What tells this refund of this order from every other, at most 64 characters as the reference table takes. */

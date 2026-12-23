@@ -7,6 +7,8 @@ namespace Elcreator\aZoho\Mappings;
 use Elcreator\aZoho\Contacts\Countries;
 use Elcreator\aZoho\Contacts\ContactPayload;
 use Elcreator\aZoho\Organization\OrganizationService;
+use Elcreator\aZoho\Vouchers\VoucherLines;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 
 /**
  * The mapping domains of aZoho (§12.1), stored in the kernel's `afina_mappings`, and the checks an
@@ -18,6 +20,8 @@ final class MappingDomains
     public const PAYMENT_MODE = 'payment_mode';
     public const DEPOSIT_ACCOUNT = 'azoho.deposit_account';
     public const FEE_ACCOUNT = 'azoho.fee_account';
+    public const VOUCHER_ACCOUNT = 'azoho.voucher_account';
+    public const VOUCHER_TREATMENT = 'azoho.voucher_treatment';
     public const TAX = 'azoho.tax';
     public const TAX_CODE = 'azoho.tax_code';
     public const TAX_RATE = 'azoho.tax_rate';
@@ -37,6 +41,8 @@ final class MappingDomains
         self::PAYMENT_MODE => 'id',
         self::DEPOSIT_ACCOUNT => 'id',
         self::FEE_ACCOUNT => 'id',
+        self::VOUCHER_ACCOUNT => 'id',
+        self::VOUCHER_TREATMENT => VoucherUses::DECISIONS,
         self::TAX => 'json',
         self::TAX_CODE => 'json',
         self::TAX_RATE => 'json',
@@ -53,7 +59,7 @@ final class MappingDomains
     ];
 
     /** Purposes of `azoho.account` (§14.4). */
-    public const ACCOUNT_PURPOSES = ['shipping', 'adhoc', 'adjustment', 'rounding', 'refund_line', 'advance'];
+    public const ACCOUNT_PURPOSES = ['shipping', 'adhoc', 'adjustment', 'rounding', 'refund_line', 'advance', VoucherLines::PROMOTIONAL_ITEM, VoucherLines::SINGLE_PURPOSE_ITEM];
 
     /** Domain => regular expression its source keys must match; other domains take any key. */
     private const KEYS = [
@@ -66,6 +72,9 @@ final class MappingDomains
         self::ROUTE => '~^(order:.+|domain:.+|country:[A-Z]{2}|currency:[A-Z]{3}|default)$~',
         self::TRIGGER => '~^.+$~',
         self::PROFORMA => '~^.+$~',
+        self::VOUCHER_ACCOUNT => '~^(single_purpose|multi_purpose|customer_credit|\*)$~',
+        // aFina's payment id: a decision is about one payment.
+        self::VOUCHER_TREATMENT => '~^[^*]+$~',
     ];
 
     private const MAX_KEY = 191;
@@ -76,6 +85,7 @@ final class MappingDomains
         self::CURRENCY => ['currencies', 'currency_id'],
         self::DEPOSIT_ACCOUNT => ['accounts', 'account_id'],
         self::FEE_ACCOUNT => ['accounts', 'account_id'],
+        self::VOUCHER_ACCOUNT => ['accounts', 'account_id'],
         self::TEMPLATE => ['templates', 'template_id'],
     ];
 

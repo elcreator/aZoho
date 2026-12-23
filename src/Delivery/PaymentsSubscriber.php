@@ -14,8 +14,9 @@ use Elcreator\aFina\Events\IntegrationEvent;
  */
 final class PaymentsSubscriber implements EventSubscriberInterface
 {
+    public const CAPTURED = 'PaymentCaptured';
     public const REFUNDED = 'PaymentRefunded';
-    public const TYPES = ['PaymentCaptured', self::REFUNDED];
+    public const TYPES = [self::CAPTURED, self::REFUNDED];
 
     /** @param \Closure(): InvoiceDelivery $delivery built on first use, not at registration */
     public function __construct(private readonly string $connectionId, private readonly \Closure $delivery)

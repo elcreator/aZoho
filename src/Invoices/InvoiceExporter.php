@@ -19,12 +19,14 @@ use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Contacts\ContactIdentity;
+use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Differences\AcceptedDifferences;
 use Elcreator\aZoho\Differences\Content;
 use Elcreator\aZoho\Differences\InvoiceComparison;
 use Elcreator\aZoho\Differences\InvoiceLedger;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\ConflictException;
+use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\InDoubtException;
 use Elcreator\aZoho\Exceptions\MappingException;
 use Elcreator\aZoho\Exceptions\NotOurOrder;
@@ -38,6 +40,8 @@ use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Sync\StatusPoller;
+use Elcreator\aZoho\Vouchers\OrderVouchers;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 
 /**
  * Exports one order as one Zoho invoice (§14, §21): create, keep the reference, finalize, record,
@@ -251,7 +255,7 @@ final class InvoiceExporter
             return false;
         }
 
-        if (($reference->metadata['order_hash'] ?? null) !== self::hash($order)) {
+        if ($this->outOfDate($order, $connection, $reference, $row)) {
             $this->orderChanged($order, $connection, $cause);
             $reference = $this->reference($order, $connection) ?? $reference;
         }
@@ -314,7 +318,7 @@ final class InvoiceExporter
         }
 
         // Before it is finalized: a draft follows the order, anything else is flagged and stays as it is.
-        if (($reference->metadata['order_hash'] ?? null) !== self::hash($order)) {
+        if ($this->outOfDate($order, $connection, $reference, $this->row($order, $connection, $reference))) {
             $this->orderChanged($order, $connection, $cause);
             $reference = $this->reference($order, $connection) ?? $reference;
         } else {
@@ -350,9 +354,9 @@ final class InvoiceExporter
         }
 
         $row = $this->row($order, $connection, $reference);
-        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $total = $this->total($order, $connection, $reference);
 
-        if (($reference->metadata['order_hash'] ?? null) === self::hash($order)) {
+        if (!$this->outOfDate($order, $connection, $reference, $row)) {
             $this->documents->current($row, $total, $this->tolerance($order, $connection));
 
             return ['skipped' => 'unchanged', 'order' => $order->localId];
@@ -417,7 +421,7 @@ final class InvoiceExporter
      */
     private function keepEdited(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, array $current): bool
     {
-        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $total = $this->total($order, $connection, $reference);
         $tolerance = $this->tolerance($order, $connection);
         $differs = static fn (string $other): bool => Decimal::cmp(Decimal::abs(Decimal::sub($current['total'], $other)), $tolerance) > 0;
 
@@ -469,7 +473,8 @@ final class InvoiceExporter
         $draft = null;
 
         try {
-            $draft = $refused !== null ? null : $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key);
+            $draft = $refused !== null ? null : $this->builder->build($order, $connection, $this->clients->clock()->now(), $paidAt, null, $key,
+                $this->assertVouchersKnown($order, $this->vouchers()->ofOrder($order, $connection)));
         } catch (AZohoException $e) {
             // An invoice sent before is still looked up; only a new one needs the order to be right.
             $refused = $this->attempt($order, $connection) === null ? throw $e : $e;
@@ -540,7 +545,7 @@ final class InvoiceExporter
             'date' => (string) ($invoice['date'] ?? '') ?: $sent['date'],
             'adopted' => (bool) ($invoice['adopted'] ?? false),
             'revision' => 0,
-        ]);
+        ] + self::used($sent[OrderVouchers::KEY] ?? []));
         // Against what was sent: the caller compares it with the order as it is now. Who adopted the invoice meanwhile, such as its cancellation, knows it better.
         $row = $this->documents->store($connection, $order, $reference, $invoice, $sent['order_total'], $sent['tolerance'], true);
 
@@ -579,7 +584,16 @@ final class InvoiceExporter
     private static function sent(OrderSnapshot $order, InvoiceDraft $draft): array
     {
         return ['order_hash' => self::hash($order), 'contact_id' => $draft->customerId(), 'customer_hash' => self::customerHash($order), 'reference' => $draft->reference(), 'date' => $draft->date(),
-            'order_total' => $draft->orderTotal, 'tolerance' => $draft->tolerance, 'content' => InvoiceLedger::digest($order, $draft)];
+            'order_total' => $draft->orderTotal, 'tolerance' => $draft->tolerance, 'content' => InvoiceLedger::digest($order, $draft)] + self::used($draft->vouchers);
+    }
+
+    /**
+     * @param array<string, array{treatment: string, amount_minor: int}> $vouchers
+     * @return array<string, mixed> nothing for an invoice without such gift cards, whose reference stays as it was
+     */
+    private static function used(array $vouchers): array
+    {
+        return $vouchers === [] ? [] : [OrderVouchers::KEY => $vouchers];
     }
 
     /**
@@ -679,20 +693,22 @@ final class InvoiceExporter
     {
         $metadata = $reference->metadata ?? [];
         $hash = self::hash($order);
-        $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), null, (string) ($metadata['date'] ?? '') ?: null, $this->key($order, $connection, 'invoice.create'));
+        $draft = $this->builder->build($order, $connection, $this->clients->clock()->now(), null, (string) ($metadata['date'] ?? '') ?: null, $this->key($order, $connection, 'invoice.create'),
+            $this->vouchers()->ofOrder($order, $connection));
+        $written = $draft->vouchers === [] ? $hash : hash('sha256', $hash . json_encode($draft->vouchers, JSON_THROW_ON_ERROR));
         $payload = array_diff_key($draft->payload, ['invoice_number' => true]);
         $client = $this->clients->forConnection($connection);
         $path = '/invoices/' . rawurlencode($reference->externalId);
         // The revision tells A→B from a later A→B again, which the runner would otherwise replay without sending.
         $revision = (int) ($metadata['revision'] ?? 0) + 1;
         $accepted = new PolicyException(PolicyException::DIFFERENCE_ACCEPTED, 'The difference of the draft was accepted.');
-        $key = $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($hash, 0, 16));
+        $key = $this->key($order, $connection, 'invoice.update_draft', "r{$revision}/" . substr($written, 0, 16));
         $ticket = $this->ledger->begin($seen, $key);
         $answer = null;
 
         try {
             $invoice = $this->operations->write($connection, 'invoice.update_draft', $key,
-                ['invoice_id' => $reference->externalId, 'order_hash' => $hash],
+                ['invoice_id' => $reference->externalId, 'order_hash' => $written],
                 function () use ($order, $connection, $client, $path, $payload, $accepted, &$answer): array {
                     if ($this->accepted($order, $connection) !== null) {
                         throw $accepted;
@@ -722,7 +738,8 @@ final class InvoiceExporter
             return null;
         }
 
-        return $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'customer_hash' => self::customerHash($order), 'reference' => $draft->reference(), 'revision' => $revision] + $metadata);
+        return $this->attach($order, $connection, $reference->externalId, ['order_hash' => $hash, 'contact_id' => $draft->customerId(), 'customer_hash' => self::customerHash($order), 'reference' => $draft->reference(), 'revision' => $revision] + self::used($draft->vouchers)
+            + array_diff_key($metadata, [OrderVouchers::KEY => true]));
     }
 
     /**
@@ -824,6 +841,7 @@ final class InvoiceExporter
         }
 
         // A sent invoice cannot be taken back, and the customer may get it by email.
+        !$open || $this->assertVouchersKnown($order, $this->vouchers()->ofOrder($order, $connection));
         !$open || $this->assertCustomer($order, $connection, $current);
 
         $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, (string) $row->local_total, $this->tolerance($order, $connection));
@@ -885,10 +903,65 @@ final class InvoiceExporter
         return $this->operations->open([$this->key($order, $connection, self::MARK_SENT), $this->key($order, $connection, self::EMAIL)]);
     }
 
+    /** What the invoice of the order costs, rounded: the order less the promotional gift cards its invoice was made with. */
+    public function total(OrderSnapshot $order, Connection $connection, ?ExternalReference $reference): string
+    {
+        return OrderVouchers::applied($reference?->metadata)->total($order, InvoiceBuilder::precision($connection, $order->currency));
+    }
+
+    public function vouchers(): VoucherUses
+    {
+        return $this->builder->vouchers();
+    }
+
+    /** Whether the order, or as long as it can still be rewritten the gift cards that change its lines, are not those the invoice was made with. */
+    private function outOfDate(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row): bool
+    {
+        return ($reference->metadata['order_hash'] ?? null) !== self::hash($order)
+            || (!(bool) $row->finalized && $row->status === InvoiceDocuments::DRAFT
+                && $this->vouchers()->ofOrder($order, $connection)->uses !== OrderVouchers::applied($reference->metadata)->uses);
+    }
+
+    /**
+     * That the invoice of the order has the lines of a gift card that paid it: a draft gets them now.
+     *
+     * @throws AZohoException PolicyException VOUCHER_INVOICED for an invoice that was issued without them
+     */
+    public function placeVoucher(OrderSnapshot $order, Connection $connection, string $payment, ?IntegrationEvent $cause): void
+    {
+        $reference = $this->reference($order, $connection)
+            ?? throw new DeferredException(DeferredException::INVOICE_MISSING, "Order {$order->localId} has no Zoho invoice yet.", ['order' => $order->localId],
+                Consumers::invoiceSubject($order->source, $order->localId));
+        $placed = static fn (?ExternalReference $of): bool => isset(OrderVouchers::applied($of?->metadata)->uses[$payment]);
+
+        // A cancelled order gets no other invoice, and an amount that went back onto the card since changes nothing.
+        if ($placed($reference) || !self::exportable($order) || !isset($this->vouchers()->ofOrder($order, $connection)->uses[$payment])) {
+            return;
+        }
+
+        if ($this->isOpen($order, $connection)) {
+            $this->orderChanged($order, $connection, $cause);
+            $reference = $this->reference($order, $connection);
+        }
+
+        if (!$placed($reference)) {
+            throw new PolicyException(PolicyException::VOUCHER_INVOICED, "Order {$order->localId} was paid with a gift card that changes its invoice, and Zoho invoice {$reference?->externalId} was made without it.",
+                ['order' => $order->localId, 'invoice_id' => (string) $reference?->externalId, 'payment_id' => $payment]);
+        }
+    }
+
+    /** @throws PolicyException while nobody decided how a gift card that paid the order is treated: its invoice may cost less */
+    private function assertVouchersKnown(OrderSnapshot $order, OrderVouchers $vouchers): OrderVouchers
+    {
+        return $vouchers->unknown === [] ? $vouchers
+            : throw new PolicyException(PolicyException::VOUCHER_TREATMENT, "Order {$order->localId} was paid with a gift card whose treatment is not known.",
+                ['order' => $order->localId, 'payment_ids' => $vouchers->unknown]);
+    }
+
     /** Whether the total of an invoice is the one of the order, within the rounding tolerance. */
     public function agrees(OrderSnapshot $order, Connection $connection, string $total): bool
     {
-        $expected = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $expected = $this->total($order, $connection, $this->reference($order, $connection));
 
         return Decimal::cmp(Decimal::abs(Decimal::sub($total, $expected)), $this->tolerance($order, $connection)) <= 0;
     }
@@ -902,7 +975,7 @@ final class InvoiceExporter
             return $row;
         }
 
-        $total = Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency));
+        $total = $this->total($order, $connection, $reference);
         $invoice = $this->read($connection, $reference->externalId)
             ?? ['zoho_id' => $reference->externalId, 'number' => (string) ($reference->metadata['number'] ?? ''), 'status' => InvoiceDocuments::DELETED, 'total' => $total, 'balance' => '0'];
 

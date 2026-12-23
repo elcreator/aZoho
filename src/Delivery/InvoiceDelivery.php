@@ -28,7 +28,9 @@ use Elcreator\aZoho\Payments\ExternalMoney;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Refunds\RefundExporter;
+use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Routing\ConnectionRouter;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 
 /**
  * What an event does to the invoices, payments and credit notes of one connection (§9.2, §14.1, §16, §17). The event only says which
@@ -51,6 +53,7 @@ final class InvoiceDelivery
         private readonly OrderStatusHistoryInterface $history,
         private readonly OrderClaims $claims,
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
+        private readonly ?Reviews $reviews = null,
     ) {
     }
 
@@ -173,7 +176,13 @@ final class InvoiceDelivery
         };
 
         return $skipped !== null ? self::skipped($skipped)
-            : $this->run($connectionId, $orders, fn (OrderSnapshot $order, Connection $connection): array => $this->unlessForeign($order, fn (): array => $this->refunds->record($connection, $event, $order)));
+            : $this->run($connectionId, $orders, fn (OrderSnapshot $order, Connection $connection): array => $this->unlessForeign($order, function () use ($connection, $event, $order): array {
+                $voucher = $this->payments->voucher($connection, $event);
+                $voucher === null || $this->payments->assertVoucher($event, $voucher);
+
+                // Nobody paid the discount, so nothing of the invoice is given back with it.
+                return $voucher === VoucherUses::PROMOTIONAL ? ['skipped' => 'voucher_discount', 'order' => $order->localId] : $this->refunds->record($connection, $event, $order);
+            }));
     }
 
     /**
@@ -231,9 +240,11 @@ final class InvoiceDelivery
             return $this->inactive($connection, $orders, $fires, $actor);
         }
 
-        $payment = $payment !== null && $this->payments->enabled($connection) ? $payment : null;
+        // A gift card may change the invoice also when payments are not exported.
+        $voucher = $payment === null ? null : $this->payments->voucher($connection, $payment);
+        $payment = $payment !== null && ($voucher !== null || $this->payments->enabled($connection)) ? $payment : null;
 
-        if ($payment !== null && ($held = $this->heldCustomer($connection, $payment, $orders)) !== null) {
+        if ($payment !== null && ($held = $this->held($connection, $payment, $orders, $voucher)) !== null) {
             return $held;
         }
 
@@ -382,11 +393,12 @@ final class InvoiceDelivery
     }
 
     /**
-     * Before the export of the first order may send its draft: the invoice of none of them may belong to somebody else.
+     * Before the export of the first order may create its invoice or send its draft: the treatment of a gift card must be known, and
+     * the invoice of none of the orders may belong to somebody else.
      *
      * @param list<array{0: string, 1: string}> $orders source and local id
      */
-    private function heldCustomer(Connection $connection, IntegrationEvent $payment, array $orders): ?DeliveryOutcome
+    private function held(Connection $connection, IntegrationEvent $payment, array $orders, ?string $voucher): ?DeliveryOutcome
     {
         $mine = [];
 
@@ -400,12 +412,39 @@ final class InvoiceDelivery
         }
 
         try {
+            if ($voucher !== null && array_filter($mine, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->reference($order, $connection) !== null) !== []) {
+                $this->askVoucher($connection, $payment, $voucher, $mine);
+                $this->payments->assertVoucher($payment, $voucher);
+            }
+
             $this->payments->assertCustomers($connection, $payment, $mine);
 
             return null;
         } catch (\Throwable $e) {
             return $this->outcomes->map($e, null, self::paymentWakes($connection, $mine), $this->payments->deadline($connection));
         }
+    }
+
+    /**
+     * Asks a person in aFina's Reviews how the gift card is treated, or closes the question once it is known.
+     *
+     * @param list<OrderSnapshot> $orders
+     */
+    private function askVoucher(Connection $connection, IntegrationEvent $payment, string $voucher, array $orders): void
+    {
+        if ($voucher !== VoucherUses::UNKNOWN) {
+            $this->reviews?->settled($connection, Reviews::voucher($payment->source_entity_id), 'The treatment is known.', Reviews::VOUCHER_TREATMENT);
+
+            return;
+        }
+
+        $amount = PaymentExporter::amount($payment);
+        $this->reviews?->raise($connection, Reviews::VOUCHER_TREATMENT, Reviews::voucher($payment->source_entity_id), [
+            'payment_id' => $payment->source_entity_id,
+            'order' => implode(', ', array_map(static fn (OrderSnapshot $order) => $order->localId, $orders)),
+            'amount' => $amount->toDecimalString() . ' ' . $amount->currency,
+            'movement' => is_array($payment->payload['treatment'] ?? null) && is_string($payment->payload['treatment']['movement_ref'] ?? null) ? $payment->payload['treatment']['movement_ref'] : null,
+        ]);
     }
 
     /**

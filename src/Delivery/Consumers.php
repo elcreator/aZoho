@@ -23,7 +23,8 @@ final class Consumers
 {
     public const ORDERS_ALLOW = ['/environment', '/backfill'];
     public const PAYMENTS_ALLOW = ['/allocations', '/environment', '/method_code', '/captured_at', '/backfill',
-        '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/refunded_at', '/lines', '/refund_id'];
+        '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/refunded_at', '/lines', '/refund_id',
+        '/treatment/role', '/treatment/voucher_treatment', '/treatment/movement_ref'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */
     public function __construct(private readonly \Closure $delivery)

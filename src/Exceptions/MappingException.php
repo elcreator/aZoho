@@ -22,6 +22,15 @@ class MappingException extends AZohoException
     /** An invoice needs a shipping line and `azoho.account` has no `shipping` row. */
     public const SHIPPING = 'azoho.shipping.unmapped';
 
+    /** The use of a gift card adds an invoice line and `azoho.account` has no `promotional_use` or `single_purpose_use` row. */
+    public const VOUCHER_ITEM = 'azoho.voucher_item.unmapped';
+
+    /** `azoho.tax_code` has no `voucher:single_purpose` row. */
+    public const VOUCHER_TAX = 'azoho.voucher_tax.unmapped';
+
+    /** No account is mapped for the money of a gift card (`azoho.voucher_account`). */
+    public const VOUCHER_ACCOUNT = 'azoho.voucher_account.unmapped';
+
     /** Zoho holds more than one active item with the SKU. */
     public const ITEM_AMBIGUOUS = 'azoho.item.ambiguous';
 

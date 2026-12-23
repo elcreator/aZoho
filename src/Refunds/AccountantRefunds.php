@@ -155,7 +155,7 @@ final class AccountantRefunds
             'refunded_on' => $this->payments->date($event, $connection, 'refunded_at'),
             'method_code' => $method === '' ? null : mb_substr($method, 0, 64),
             'payment_mode' => self::optional(fn () => $this->payments->mode($method, $connection)),
-            'account_id' => self::optional(fn () => $this->payments->account($method, $connection)),
+            'account_id' => self::optional(fn () => $this->payments->account($method, $connection, $this->payments->voucher($connection, $event))),
             'provider_ref' => self::text($event->payload['provider_ref'] ?? null),
             'afina_refund_id' => is_string($event->payload['refund_id'] ?? null) && trim($event->payload['refund_id']) !== '' ? mb_substr(trim($event->payload['refund_id']), 0, 191) : null,
             'origin' => $this->origin,

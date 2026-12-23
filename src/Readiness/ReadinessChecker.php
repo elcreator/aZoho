@@ -19,6 +19,8 @@ use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Tax\LineKind;
 use Elcreator\aZoho\Tax\MappedTaxResolver;
 use Elcreator\aZoho\Tax\TaxResolverInterface;
+use Elcreator\aZoho\Vouchers\VoucherLines;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 
 /**
  * Whether a connection may start exporting (§26.3). Reads only the connection, its snapshot, the
@@ -60,6 +62,7 @@ final class ReadinessChecker
             $this->item('payment_methods', ReadinessItem::FIX_MAPPINGS, fn () => $this->paymentMethods($proposed)),
             $this->item('taxes', ReadinessItem::FIX_MAPPINGS, fn () => $this->taxes($proposed)),
             $this->item('accounts', ReadinessItem::FIX_MAPPINGS, fn () => $this->accounts($proposed)),
+            ...($this->methods->giftCards() ? [$this->item('gift_cards', ReadinessItem::FIX_MAPPINGS, fn () => $this->giftCards($proposed))] : []),
             // Routes are shared rows, which aFina's Mappings tab does not edit: the text names the command.
             $this->item('routing', null, fn () => $this->routing($connection)),
             new ReadinessItem('accountant', ReadinessItem::UNCONFIRMED, Lang::get('readiness_accountant_unconfirmed')),
@@ -238,6 +241,31 @@ final class ReadinessChecker
             $codes === [] => [true, Lang::get('readiness_payment_methods_unknown')],
             default => [true, Lang::get('readiness_payment_methods_ok', ['list' => implode(', ', $codes)])],
         };
+    }
+
+    /** Only warnings: which kinds of card the shop sells is not known, and an order that needs a mapping stops by itself. */
+    private function giftCards(Connection $connection): array
+    {
+        if ($this->methods->treatmentHidden($connection->id())) {
+            return [false, Lang::get('readiness_gift_cards_hidden'), null];
+        }
+
+        $given = static fn (mixed $value): bool => is_array($value) ? $value !== [] : is_scalar($value) && trim((string) $value) !== '';
+        $exact = fn (string $domain, string $key): bool => $given($this->mappings->exact($domain, $key, $connection->id(), $connection->environment()));
+        $wanted = [
+            [MappingDomains::ACCOUNT, VoucherLines::PROMOTIONAL_ITEM],
+            [MappingDomains::ACCOUNT, VoucherLines::SINGLE_PURPOSE_ITEM],
+            [MappingDomains::TAX_CODE, VoucherLines::TAX_KEY],
+        ];
+        $missing = array_map(static fn (array $row) => "{$row[0]}[{$row[1]}]", array_values(array_filter($wanted, static fn (array $row) => !$exact(...$row))));
+
+        if ((bool) Settings::get($connection, $this->package, 'payments.export', true) && !$exact(MappingDomains::DEPOSIT_ACCOUNT, VoucherUses::SOURCE)) {
+            foreach ([VoucherUses::MULTI_PURPOSE, VoucherUses::SINGLE_PURPOSE, VoucherUses::CUSTOMER_CREDIT] as $treatment) {
+                $given($this->mappings->resolve(MappingDomains::VOUCHER_ACCOUNT, $treatment, $connection)) || $missing[] = MappingDomains::VOUCHER_ACCOUNT . "[{$treatment}]";
+            }
+        }
+
+        return $missing === [] ? [true, Lang::get('readiness_gift_cards_ok')] : [null, Lang::get('readiness_gift_cards_missing', ['list' => implode(', ', $missing)])];
     }
 
     private function taxes(Connection $connection): array

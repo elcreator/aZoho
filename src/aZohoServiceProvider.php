@@ -25,6 +25,8 @@ use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Jobs\TaskQueue;
+use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -69,6 +71,7 @@ use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Jobs\StatusJob;
 use Elcreator\aZoho\Manager\RefundsPanel;
 use Elcreator\aZoho\Manager\ZohoTab;
+use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Mappings\MappingExporter;
 use Elcreator\aZoho\Mappings\MappingImporter;
 use Elcreator\aZoho\Mappings\Mappings;
@@ -398,6 +401,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(InvoiceCanceller::class),
             $app->make(OrderStatusHistoryInterface::class),
             $app->make(OrderClaims::class),
+            reviews: $app->make(Reviews::class),
         ));
 
         if (!self::enabled($this->app)) {
@@ -414,6 +418,13 @@ class aZohoServiceProvider extends ServiceProvider
                 && $app->make(PaymentImporter::class)->mode($connection) !== PaymentImporter::OFF,
             static function (string $id) use ($app): void {
                 $app->bound(TaskQueue::class) && $app->make(TaskQueue::class)->enqueue(StatusJob::request($app->make(ConnectionRepository::class)->get($id)));
+            },
+            // Saving a mapping also wakes the deliveries that wait for it.
+            static function (string $id, string $payment, string $treatment) use ($app): void {
+                $mappings = $app->make(MappingRepository::class);
+                $environment = $app->make(ConnectionRepository::class)->get($id)->environment();
+                $row = $mappings->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $payment, $id, $environment));
+                $mappings->put(new MappingChange(MappingDomains::VOUCHER_TREATMENT, $payment, $treatment, $id, $environment, expectedRevision: $row?->revision));
             },
         )));
         // Payments entered in Zoho are captured into Finance as this internal source.

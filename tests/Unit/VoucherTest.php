@@ -267,11 +267,11 @@ it('closes the question by itself when the treatment is mapped by hand', functio
         ->and(($this->reviews)())->toBe([]);
 });
 
-it('never takes a treatment for a plain payment that a policy of the site hides in part', function () {
-    ($this->consume)(['mode' => Minimiser::ALLOWLIST, 'allow' => ['/allocations', '/environment', '/method_code', '/captured_at', '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/treatment/role'], 'mask' => []]);
+it('never takes a treatment for a plain payment that a policy of the site hides', function (array $named) {
+    ($this->consume)(['mode' => Minimiser::ALLOWLIST, 'allow' => ['/allocations', '/environment', '/method_code', '/captured_at', '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', ...$named], 'mask' => []]);
 
     expect(($this->deliver)(($this->card)('multi_purpose', 4000))->code)->toBe('AZOHO_POLICY_VOUCHER_TREATMENT');
-});
+})->with(['in part' => [['/treatment/role']], 'whole' => [[]]]);
 
 it('books nothing for a promotional card that is returned, and credits the money that was paid', function () {
     ($this->promotionalItem)();

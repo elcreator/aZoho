@@ -5,6 +5,13 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**Gift cards by treatment.** With aFina 0.1.85 and a gift card package that says how a card is treated, a multi-purpose card pays the
+invoice from an account of its own, a promotional card is a discount line and no payment, and the part a single-purpose card paid is
+not taxed again. A card of unknown treatment sends nothing to Zoho until a person decides it in aFina's Reviews. An issued invoice is
+never changed. Nothing is booked for expired cards. Before you update the gift card package, add the mappings: an order that needs a
+missing one waits. Payments without a treatment and an older aFina work as before. See
+[Gift cards used to pay](docs/payments.md#gift-cards-used-to-pay).
+
 **Returns recorded in the shop.** With aFina 0.1.85 a return of cash or a transfer that a person records in sCommerce corrects the
 invoice like a refund of a gateway payment: a credit note, a task for the accountant or a wait for a decision, by the same settings,
 once for each return, settled in aFina's correction ledger by that refund. aZoho needed no change for it; tests now cover it with

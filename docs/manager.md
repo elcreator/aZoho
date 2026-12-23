@@ -27,6 +27,7 @@ For each connection the tab lists what the invoice export needs and links to whe
 | Payment methods | `payment_mode` and `azoho.deposit_account` map every payment method aFina can take payments with now, or `*`. Not asked for with `payments.export` = `false`; the account not with `payments.allow_default_account`. |
 | Taxes | Every country, customer kind and line kind in use has a complete `azoho.tax` mapping ([Taxes](taxes.md)). `readiness.countries` sets the countries. |
 | Service items | `azoho.account` maps `shipping` when the shop can charge for delivery ([below](#the-shipping-item)); `adjustment` with `cost_mismatch.policy` = `adjustment_line`; `adhoc` with `items.mode` = `adhoc`. |
+| Gift cards used to pay | Only with a gift card package: the [mappings for gift cards](payments.md#the-mappings) are there. A missing one is a warning, as your shop may not have cards of that kind. A minimisation policy of the site that hides the treatment blocks. |
 | Order routing | Without `azoho.route` mappings, no other connection of the environment exports. With them, one leads to this connection and none names a connection that does not exist. |
 
 Two more points always show as **Not confirmed** and never block, because aZoho has nothing to check them with yet: your

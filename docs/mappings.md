@@ -13,10 +13,12 @@ another environment.
 | `azoho.language` | shop language | Zoho `language_code` |
 | `azoho.item` | `sku:{SKU}`, `product:{id}` | Zoho `item_id` |
 | `azoho.route` | `order:{id}`, `domain:{domain}`, `country:{ISO-2}`, `currency:{ISO}`, `default` | connection key |
-| `azoho.account` | `shipping`, `adjustment`, `adhoc`, `rounding`, `refund_line`, `advance` | Zoho item or account id |
+| `azoho.account` | `shipping`, `adjustment`, `adhoc`, `rounding`, `refund_line`, `advance`, `promotional_use`, `single_purpose_use` | Zoho item or account id |
 | `azoho.tax`, `azoho.tax_code`, `azoho.tax_rate` | tax rule key | object, for example `{"tax_id": "…"}` |
 | `azoho.tax_class` | `sku:{SKU}`, `product:{id}`, `category:{id}`, `default` | tax class |
 | `payment_mode`, `azoho.deposit_account`, `azoho.fee_account` | payment method | Zoho payment mode, account id; the first two are also used for refunds |
+| `azoho.voucher_account` | `multi_purpose`, `single_purpose`, `customer_credit` or `*` | Zoho account id of [gift card](payments.md#gift-cards-used-to-pay) money |
+| `azoho.voucher_treatment` | aFina's payment id | `multi_purpose`, `single_purpose`, `promotional`, `customer_credit`: decided in aFina's Reviews |
 | `azoho.template` | `{language}\|invoice`, language or `*` | Zoho `template_id` |
 | `azoho.trigger` | `default` or a payment method | `on_order`, `on_payment`, `on_shipment`, `on_completion`, `manual` |
 | `azoho.proforma` | `default` or a payment method | `none`, `retainer`, `estimate` |

@@ -23,7 +23,7 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 - **Invoices**: one invoice per order, on payment, on order or by hand; never a second one after a lost answer; links to it, its contact and the organization in aFina. See [Invoices](docs/invoices.md).
 - **Cancellations**: a cancelled order voids its unpaid invoice; one with payments or credits waits for you. See [When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
 - **Status**: aZoho reads back when an invoice was sent, paid, voided or deleted in Zoho; aFina's document follows a sent and a void one. See [Status of exported invoices](docs/status.md).
-- **Payments**: a captured payment is recorded on the invoice of its order with your payment mode and account, so the invoice closes by itself. See [Payments](docs/payments.md).
+- **Payments**: a captured payment is recorded on the invoice of its order with your payment mode and account, so the invoice closes by itself; gift cards are booked by their treatment. See [Payments](docs/payments.md).
 - **Refunds** (off by default): a refund becomes a credit note of the invoice, applied and refunded in Zoho once. See [Refunds and credit notes](docs/refunds.md).
 - **Mappings**: currencies, countries, items, accounts, routes and tax rows, with JSON import and export. See [Mappings](docs/mappings.md).
 - **API limits**: a shared request budget below Zoho's limits; waits cost no delivery attempts. See [Zoho API limits](docs/rate-limits.md).
@@ -82,6 +82,7 @@ To pause temporarily, pause the package consumer in Manager (Deliveries): the qu
 - [Environments and routing](docs/routing.md)
 - [Contacts and items](docs/contacts-and-items.md)
 - [Taxes](docs/taxes.md)
+- [Legal basis](docs/legal-basis.md)
 - [Invoices](docs/invoices.md)
 - [Status of exported invoices](docs/status.md)
 - [Mappings](docs/mappings.md)

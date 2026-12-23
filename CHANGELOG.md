@@ -6,9 +6,9 @@ All notable changes to this package are recorded here. The format follows
 ## [Unreleased]
 
 **A withdrawn credit note and aFina's refund.** With aFina 0.1.85 a withdrawn correction no longer holds its refund, so the credit
-note recorded in place of one voided in Zoho is settled by the same refund. With aFina 0.1.84 the refund stays with the withdrawn
-one, as before; after an update, `azoho:corrections:backfill {connection} --apply` settles the replacement of a matched task. The
-test suite passes on both. See [Refunds](docs/refunds.md#recording-older-credit-notes).
+note your accountant makes in place of one voided in Zoho is settled by the same refund. With aFina 0.1.84 the refund stays with the
+withdrawn one, as before; after an update, `azoho:corrections:backfill {connection} --apply` settles the replacement of a matched or
+approved task. The test suite passes on both. See [Refunds](docs/refunds.md#afinas-correction-ledger).
 
 **aFina 0.1.84's ledger calls for Zoho payments.** With aFina 0.1.84 or later a payment entered in Zoho binds to the invoice
 reference itself, so no `zoho.books.invoice_order` reference is written any more (the rows written before stay). Before aZoho holds

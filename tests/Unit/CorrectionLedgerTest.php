@@ -19,6 +19,7 @@ use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Refunds\LedgerCorrections;
 use Elcreator\aZoho\Refunds\RefundExporter;
+use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -322,9 +323,15 @@ it('withdraws the accountant\'s credit note voided in Zoho and records the one m
         ->and($document($first)->status())->toBe(DocumentStatus::CANCELLED)
         ->and($withdrawn)->toMatchObject(['key' => $this->key, 'documentId' => $document($first)->id, 'status' => CorrectionRecord::WITHDRAWN, 'withdrawnReason' => LedgerCorrections::VOIDED])
         ->and($issued)->toMatchObject(['key' => $this->key . '/2', 'documentId' => $document($second)->id, 'status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL])
-        // aFina's refund stays allocated to the withdrawn one, whose settlement the ledger leaves for a person to move.
-        ->and($withdrawn->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId, 'amountMinor' => 12300])
-        ->and($issued->settlements)->toBe([]);
+        // The withdrawn one keeps the record of its settlement, for a person to look at, on every aFina.
+        ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $withdrawn->settlements))->toBe([[Settlement::REFUND, $refundId, 12300]])
+        // Only an aFina that frees the refund of a withdrawn correction (ACC-12y) lets the replacement be settled by it.
+        ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $issued->settlements))->toBe(azohoFreesWithdrawnRefund() ? [[Settlement::REFUND, $refundId, 12300]] : [])
+        // What waits in the ledger: the withdrawn one's settlement for a person, and, where the refund stays with it, the replacement's too.
+        ->and(array_map(fn ($d) => [$d->kind, $d->code, $d->correctionId, $d->amountMinor], (new CorrectionQueries())->position($this->original)->duties))->toBe(array_merge(
+            [['review', 'withdrawn_settled', $withdrawn->id, 12300]], azohoFreesWithdrawnRefund() ? [] : [['settlement_due', null, $issued->id, 12300]]))
+        // aZoho's own task is closed and none of its reviews waits.
+        ->and(DB::table(Reviews::TABLE)->pluck('status')->unique()->values()->all())->toBe([Reviews::RESOLVED]);
 });
 
 it('withdraws the accountant\'s credit note voided or deleted in Zoho after it stopped fitting its task, when no task holds it', function (bool $deleted) {
@@ -828,6 +835,12 @@ function azohoNeedsWithdraw(object $t): void
     if (!method_exists(CorrectionLedger::class, 'withdraw') || !defined(Settlement::class . '::APPLIED')) {
         $t->markTestSkipped('This aFina cannot withdraw a correction or settle an applied credit (ACC-12w, ACC-12s).');
     }
+}
+
+/** Whether a withdrawn correction stops holding its refund (ACC-12y), told by the refund refs that came with it. */
+function azohoFreesWithdrawnRefund(): bool
+{
+    return method_exists(Settlement::class, 'refundId');
 }
 
 /** The invoice in Zoho with its shipping line at 5%: 100.00 at 23% and 23.00 at 5%, prices with tax. */

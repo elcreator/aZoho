@@ -219,8 +219,13 @@ Not covered yet:
 - **A top-up under the same aFina refund**: when the accountant refunds more from a credit note settled before by that refund, such as
   the rest of an approved difference, the ledger keeps the first amount, and the rest stays outstanding there. aZoho logs
   `top_up_unsupported`.
-- **A withdrawn credit note keeps what settled it**: aFina's refund stays allocated to it, and the ledger asks a person where that money
-  belongs (`withdrawn_settled`). Until then, the credit note recorded in its place is not settled by the same refund.
+- **A withdrawn credit note and aFina's refund.** On every aFina the withdrawn correction keeps the record of what settled it, and the
+  ledger asks a person where that money belongs (`withdrawn_settled`). What happens to the credit note recorded in its place depends on
+  aFina:
+  - **0.1.85 or later:** the withdrawn correction no longer holds the refund, so the replacement is settled by the same refund.
+  - **0.1.84:** the refund stays allocated to the withdrawn correction, so the ledger refuses to settle the replacement by it and shows
+    the replacement as due for settlement. After aFina is updated, `azoho:corrections:backfill {connection} --apply` settles a matched
+    or approved task's replacement.
 - **A voided credit note opened again in Zoho**, aZoho's or the accountant's, stays cancelled in aFina and withdrawn from the ledger, which cannot count it again. The
   next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for

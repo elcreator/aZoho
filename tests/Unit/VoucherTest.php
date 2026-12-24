@@ -331,6 +331,60 @@ it('shares a discount so that no tax gets more than its goods cost', function (a
     'beside a line below zero' => [['100.00', '100.00', '-150.00'], 4000, [['1', '-20.00'], ['2', '-20.00']]],
 ]);
 
+it('counts the adjustment line in what a gift card may cover', function (string $kind, int $total, int $minor, ?string $tax, bool $fits) {
+    ($this->promotionalItem)();
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $tax === null || ($this->map)(MappingDomains::TAX, 'SK|*|b2c|adjustment', ['tax_id' => $tax]);
+    $this->shop = azohoShop([azohoSimpleOrder(['total' => new Money($total, 'EUR')])]);
+    $outcome = ($this->deliver)(($this->card)($kind, $minor), ['cost_mismatch' => ['policy' => 'adjustment_line']]);
+
+    expect([$outcome->kind, $outcome->code])->toBe($fits ? [DeliveryOutcome::SUCCEEDED, ''] : [DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_UNPLACED']);
+
+    if (!$fits) {
+        expect(($this->records)('invoices'))->toBe([]);
+
+        return;
+    }
+
+    $card = $minor / 100;
+    $lines = $kind === 'promotional' ? [[-$card, '9000000000111']] : [[-$card, '9000000000111'], [$card, '9000000000114']];
+
+    expect(array_map(static fn (array $line) => array_slice($line, 1), ($this->extra)()))->toEqual($lines)
+        ->and(($this->records)('invoices')[0]['total'])->toEqual($kind === 'promotional' ? ($total - $minor) / 100 : $total / 100)
+        ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
+})->with([
+    'a discount of all of a lowered order' => ['promotional', 11000, 11000, null, true],
+    'a discount above a lowered order' => ['promotional', 11000, 11001, null, false],
+    'a discount of all of a raised order' => ['promotional', 13000, 13000, null, true],
+    'a discount above a raised order' => ['promotional', 13000, 13001, null, false],
+    'a discount of all of an order lowered at another tax' => ['promotional', 11000, 11000, '9000000000112', true],
+    'a discount above an order lowered at another tax' => ['promotional', 11000, 11001, '9000000000112', false],
+    'a single-purpose card for all of a lowered order' => ['single_purpose', 11000, 11000, null, true],
+    'a single-purpose card above a lowered order' => ['single_purpose', 11000, 11001, null, false],
+    'a single-purpose card for all of a raised order' => ['single_purpose', 13000, 13000, null, true],
+    'a single-purpose card for all of an order lowered at another tax' => ['single_purpose', 11000, 11000, '9000000000112', true],
+    'a single-purpose card above an order lowered at another tax' => ['single_purpose', 11000, 11001, '9000000000112', false],
+]);
+
+it('asks which tax a single-purpose card was sold with when the adjustment line has another one', function () {
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX, 'SK|*|b2c|adjustment', ['tax_id' => '9000000000112']);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $this->shop = azohoShop([azohoSimpleOrder(['total' => new Money(13000, 'EUR')])]);
+    $package = ['cost_mismatch' => ['policy' => 'adjustment_line']];
+    $event = ($this->card)('single_purpose', 4000);
+    $waits = ($this->deliver)($event, $package);
+    azohoUnmap(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, $this->id);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000111']);
+
+    expect([$waits->kind, $waits->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_UNPLACED'])
+        ->and(($this->deliver)($event, $package)->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_column(($this->extra)(), 2))->toBe(['9000000000111', '9000000000114']);
+});
+
 it('rewrites no draft while the treatment of a card is not known', function () {
     ($this->promotionalItem)();
     $package = ['invoice' => ['create_as_draft_only' => true, 'trigger' => 'on_order']];

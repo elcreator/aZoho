@@ -147,6 +147,11 @@ final class InvoiceBuilder
             $parts[] = ['tax' => $taxes->shipping, 'amount' => $shipping['amount']];
         }
 
+        // An adjustment line has a tax: it is part of what the order costs. A rounding adjustment has none.
+        if ($adjustment !== null) {
+            $parts[] = ['tax' => $adjustment, 'amount' => $gap];
+        }
+
         // After the check of the total: the order is right, its gift cards change what the invoice shows of it.
         [$used, $untaxed] = (new VoucherLines($this->mappings, $this->taxes))->of($vouchers, $order, $connection, $parts, $inclusive, $precision);
 

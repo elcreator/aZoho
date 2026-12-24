@@ -7,7 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 **Gift cards by treatment.** With aFina 0.1.85 and a gift card package that says how a card is treated, a multi-purpose card pays the
 invoice from an account of its own, a promotional card is a discount line and no payment, and the part a single-purpose card paid is
-not taxed again. A card of unknown treatment sends nothing to Zoho until a person decides it in aFina's Reviews. An issued invoice is
+not taxed again. An adjustment line of `cost_mismatch.policy` counts as part of what the order costs. A card of unknown treatment sends nothing to Zoho until a person decides it in aFina's Reviews. An issued invoice is
 never changed. Nothing is booked for expired cards. Before you update the gift card package, add the mappings: an order that needs a
 missing one waits. Payments without a treatment and an older aFina work as before. See
 [Gift cards used to pay](docs/payments.md#gift-cards-used-to-pay).

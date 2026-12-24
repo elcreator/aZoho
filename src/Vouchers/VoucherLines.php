@@ -39,7 +39,7 @@ final class VoucherLines
     }
 
     /**
-     * @param list<array{tax: TaxDecision, amount: string}> $parts the lines and the shipping of the order, as the document has its prices
+     * @param list<array{tax: TaxDecision, amount: string}> $parts the lines, shipping and adjustment line of the order, as the document has its prices
      * @return array{0: list<array{purpose: string, name: string, amount: string, tax: TaxDecision}>, 1: ?TaxDecision} the lines, and the mapped tax
      * @throws AZohoException
      */
@@ -86,8 +86,9 @@ final class VoucherLines
         // Goods without tax count, too: the card may have paid those.
         $paid = $soldWith === null ? $paid : array_values(array_filter($paid, static fn (array $group) => $group['tax']->taxId === $soldWith));
 
-        if (count($paid) !== 1 || $single > $paid[0]['gross']) {
-            throw self::unplaced($order, count($paid) === 1 ? 'The single-purpose gift card paid more than the lines with its tax cost.'
+        // A line below zero with another tax leaves the goods above what the order costs.
+        if (count($paid) !== 1 || $single > min($paid[0]['gross'], array_sum(array_column($groups, 'gross')))) {
+            throw self::unplaced($order, count($paid) === 1 ? 'The single-purpose gift card paid more than the order, or its lines with the card\'s tax, cost.'
                 : 'The order has lines with several taxes, or none with the tax the card was sold with, so which of them the single-purpose gift card paid is not known.');
         }
 

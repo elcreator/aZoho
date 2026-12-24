@@ -8,7 +8,8 @@ All notable changes to this package are recorded here. The format follows
 **A changed day is left to aFina.** With aFina 0.1.86 and its migrations run, another day in Zoho for a counted payment is asked
 about by aFina alone, and a question aZoho had asked about it closes at the next reading. An older aFina is asked about as before.
 The day reported for a payment no longer depends on when it is read: east of UTC, a payment entered early in the local day waits
-until that day begins in UTC instead of being counted with the day before. See
+until that day begins in UTC instead of being counted with the day before. A payment an earlier version counted with the day
+before raises no question while its day in Zoho stays the same. Run the migrations (`azoho_payments.day_changed`). See
 [With aFina's ledger of external money](docs/payments.md#with-afinas-ledger-of-external-money).
 
 **A person's decision on Zoho money counts at once.** With aFina 0.1.86, when a person decides in aFina's Reviews on a payment entered

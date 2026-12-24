@@ -225,6 +225,10 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   (`EXTERNAL_MONEY_CASH_REDATED`) and aZoho raises nothing of its own. A question aZoho asked before the upgrade closes at
   the next reading of the invoice. With an older aFina aZoho asks (*A recorded payment was changed in Zoho*); the question
   closes when the day is back.
+- aFina is told the day of a counted payment only once Zoho shows another one than aZoho recorded, and from then on
+  (`azoho_payments.day_changed`; run the migrations). An earlier version could date a payment the day before when it read it
+  east of UTC early in the local day, and an unchanged day must not look like a change. Such a payment keeps aFina's question
+  after a change and back, as aFina counted the earlier day; settle it there.
 - Zoho keeps a day without a time. aFina's ledger is told noon of that day in the organization's time zone, the same at every
   reading. Where that time zone is ahead of UTC and the day has not begun in UTC yet, a new payment waits and is read again
   soon, as Finance takes no time ahead.

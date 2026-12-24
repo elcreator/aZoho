@@ -665,7 +665,7 @@ final class PaymentImporter
                 return PaymentRows::WAITING;
             }
 
-            $captured = $block === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
+            $captured = $block === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state, $row) : null;
 
             if (is_array($captured)) {
                 return $this->captured($connection, $document, $save, $captured, $payment, $state);
@@ -859,9 +859,10 @@ final class PaymentImporter
     /**
      * @param array<string, mixed> $payment
      * @param array<string, mixed> $state
+     * @param object|null $row the row of a payment the ledger knows already, as it was before this reading
      * @return array<string, mixed>|string the values of the row, or why Finance refused
      */
-    private function capture(Connection $connection, object $document, array $payment, string $method, array $state): array|string
+    private function capture(Connection $connection, object $document, array $payment, string $method, array $state, ?object $row = null): array|string
     {
         $order = $state['order'];
         $total = min($order->total->amount_minor, $state['invoice_total']);
@@ -873,6 +874,14 @@ final class PaymentImporter
         // aFina compares the day a movement is reported with, so for its ledger that is always the day of the local noon, however
         // early it is read. A time ahead on a later day only reaches a payment already counted: {@see self::early()} holds others back.
         $occurred = Timestamp::format($ledger === null || $noon->format('Y-m-d') === $now->format('Y-m-d') ? min($noon, $now) : $noon);
+        // A counted payment's day is told only once Zoho showed another one than recorded: an earlier version could date it a
+        // UTC day before, which naming the unchanged day now would report as a change.
+        $counted = $ledger !== null && $row !== null && $ledger->standing($connection, $payment['id'], $payment['invoice_id']) === ExternalMoney::COUNTED;
+        $changed = $counted && (!empty($row->day_changed) || substr((string) $row->paid_on, 0, 10) !== $payment['paid_on']);
+
+        if ($counted && !$changed) {
+            $occurred = null;
+        }
 
         try {
             if ($ledger !== null) {
@@ -880,7 +889,10 @@ final class PaymentImporter
                 $result = DB::connection()->transaction(fn () => $ledger->observe($connection, $order, $document, $payment['id'], new Money($payment['amount'], $payment['currency']),
                     $occurred, $method, $kind, $payment['reference'] ?? null, $this->parts($connection)));
 
-                return self::outcome($result) + ['ledger_kind' => $kind];
+                // Kept only where the ledger took the day, so one told before it could is not repeated to it later.
+                $told = $changed && property_exists($row, 'day_changed') && $ledger->asksDay() ? ['day_changed' => true] : [];
+
+                return self::outcome($result) + ['ledger_kind' => $kind] + $told;
             }
 
             $capture = new InternalCapture(self::SOURCE, self::reference($connection, $payment['id'], $payment['invoice_id']), new Money($payment['amount'], $payment['currency']),
@@ -960,10 +972,14 @@ final class PaymentImporter
             return true;
         }
 
-        $result = $this->capture($connection, $document, $payment, (string) $row->method_code, $state);
+        $result = $this->capture($connection, $document, $payment, (string) $row->method_code, $state, $row);
 
         if (!is_array($result)) {
             return false;
+        }
+
+        if (isset($result['day_changed']) && !$row->day_changed) {
+            $this->rows->update($row, ['day_changed' => true]);
         }
 
         $asked = $ledger->asksDay();

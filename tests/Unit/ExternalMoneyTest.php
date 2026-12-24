@@ -638,6 +638,83 @@ it('closes its own question about a changed day once aFina has been told the day
         ->and(($this->movements)()[0]->code)->toBe('EXTERNAL_MONEY_CASH_REDATED');
 });
 
+/**
+ * A movement as the previous version left it: read at 09:00 on the 11th in Sydney and dated by that moment, still the 10th
+ * in UTC, while the row keeps the 11th of Zoho.
+ */
+function azohoDatedEarly(): void
+{
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-10 22:00:00.000', 'reported_occurred_at' => null, 'settled_occurred_at' => null]);
+}
+
+it('tells aFina no day of a payment counted a day early by an earlier version until Zoho shows another one', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice);
+    azohoDatedEarly();
+    $finance = DB::table('afina_payments')->get()->all();
+    $redated = fn (): int => DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'redated')->count();
+    azohoReadAt($this, '2026-12-11T03:00:00Z', $invoice);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice);
+    // Moved to another customer and back: the payment returns to the ledger, still with no other day.
+    $customer = $this->fake->record('customerpayments', $payment)['customer_id'];
+    ($this->edit)('customerpayments', $payment, ['customer_id' => '1']);
+    azohoReadAt($this, '2026-12-12T13:00:00Z', $invoice);
+    ($this->edit)('customerpayments', $payment, ['customer_id' => $customer]);
+    azohoReadAt($this, '2026-12-12T14:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'reported_occurred_at' => null])
+        ->and($redated())->toBe(0)->and(($this->open)())->toBe([]);
+
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-08']);
+    azohoReadAt($this, '2026-12-13T08:00:00Z', $invoice);
+    $first = ($this->movements)()[0];
+    azohoReadAt($this, '2026-12-14T08:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['code' => 'EXTERNAL_MONEY_CASH_REDATED', 'opened_at' => $first->opened_at])
+        ->and($redated())->toBe(1)->and(($this->open)())->toBe([])->and(DB::table('afina_payments')->get()->all())->toEqual($finance);
+
+    // Set back, aFina is still told: the day it counted is the earlier one, so its question stays.
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-15T08:00:00Z', $invoice);
+
+    expect(substr((string) ($this->movements)()[0]->reported_occurred_at, 0, 10))->toBe('2026-12-11')->and($redated())->toBe(2);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow())
+    ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
+it('tells aFina no other day of a payment a person counted a day early before aZoho read it again', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice, $package);
+    azohoDatedEarly();
+    [$movement] = ($this->movements)();
+    ($this->ledger)()->decide((int) $movement->id, (int) $movement->revision, ExternalMoneyLedger::ADOPT, 'manager:1', 'bank statement', ['target' => 'scommerce:order:813', 'confirm' => true]);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice, $package);
+
+    expect(($this->row)()->status)->toBe('captured')->and(($this->captures)())->toBe([2300])
+        ->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'reported_occurred_at' => null]);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow())
+    ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
+it('tells aFina the day of a payment that still waits there, so it is counted with the day Zoho shows', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice, $package);
+    azohoDatedEarly();
+    azohoReadAt($this, '2026-12-11T03:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe('2026-12-11');
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow())
+    ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
 it('asks about a changed day itself while aFina\'s migration for the days has not run', function () {
     ($this->older)(false);
     \Illuminate\Support\Facades\Schema::table(ExternalMoneyLedger::TABLE, fn ($table) => $table->dropColumn(['reported_occurred_at', 'settled_occurred_at']));
@@ -648,7 +725,9 @@ it('asks about a changed day itself while aFina\'s migration for the days has no
     ($this->touch)($invoice);
     ($this->poll)();
 
-    expect(($this->open)())->toBe(['ZOHO_PAYMENT_CHANGED'])->and(($this->row)()->problem)->toBe('day:2026-12-08');
+    // Not marked as told: aFina kept no day, so a later upgrade must not be told the unchanged one.
+    expect(($this->open)())->toBe(['ZOHO_PAYMENT_CHANGED'])->and(($this->row)()->problem)->toBe('day:2026-12-08')
+        ->and((bool) (($this->row)()->day_changed ?? false))->toBeFalse();
 })->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina has no columns for the days.');
 
 it('keeps the attempt open when Zoho refuses a payment after an earlier request got no answer', function () {

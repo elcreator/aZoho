@@ -122,9 +122,11 @@ final class ExternalMoney
     /**
      * Reports a payment applied to one invoice of an order.
      *
+     * @param string|null $occurredAt null says nothing about the day: the ledger keeps what it has
+     *
      * @return array{status: string, state: string, movement: string, payment: ?string, code: ?string}
      */
-    public function observe(Connection $connection, OrderSnapshot $order, object $document, string $paymentId, Money $money, string $occurredAt, string $method, string $kind,
+    public function observe(Connection $connection, OrderSnapshot $order, object $document, string $paymentId, Money $money, ?string $occurredAt, string $method, string $kind,
         ?string $reference, bool $partialAllowed): array
     {
         $invoiceId = (string) $document->zoho_id;

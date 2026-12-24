@@ -506,8 +506,10 @@ it('reports an adopted payment moved to another customer in Zoho as taken off th
     expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])->and(DB::table('afina_payments')->get()->all())->toEqual($finance);
 })->with($kernels);
 
-it('asks about an adopted payment whose day changed in Zoho, as aFina\'s ledger cannot be told of it, and Finance keeps it', function (bool $older) {
+it('asks about an adopted payment whose day changed in Zoho once, itself or through aFina\'s ledger, and Finance keeps it', function (bool $older) {
     ($this->older)($older);
+    // aFina 0.1.86 asks itself, whatever aZoho takes it for; with an older one, aZoho does, from aFina 0.1.84.
+    $kernel = defined(ExternalMoneyLedger::class . '::CASH_REDATED');
     $invoice = ($this->export)();
     $payment = ($this->enter)([$invoice => 123.0]);
     ($this->poll)();
@@ -516,15 +518,246 @@ it('asks about an adopted payment whose day changed in Zoho, as aFina\'s ledger 
     ($this->touch)($invoice);
     ($this->poll)();
 
-    expect(($this->open)())->toBe($older ? [] : ['ZOHO_PAYMENT_CHANGED'])->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])
-        ->and(DB::table('afina_payments')->get()->all())->toEqual($finance)->and(($this->row)()->problem)->toBe($older ? null : 'day:2026-12-08');
+    expect(($this->open)())->toBe($older || $kernel ? [] : ['ZOHO_PAYMENT_CHANGED'])
+        ->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => $kernel ? 'EXTERNAL_MONEY_CASH_REDATED' : null])
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($finance)->and(($this->row)()->problem)->toBe($older || $kernel ? null : 'day:2026-12-08');
 
     ($this->edit)('customerpayments', $payment, ['date' => '2026-12-10']);
     ($this->touch)($invoice);
     ($this->poll)();
 
-    expect(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull();
+    expect(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull()->and(($this->movements)()[0]->code)->toBeNull();
 })->with($kernels);
+
+/** Reads at a moment, for the client's clock and the one Finance checks times against. */
+function azohoReadAt(object $test, string $at, ?string $invoice, array $package = []): void
+{
+    \Illuminate\Support\Carbon::setTestNow($at);
+    $test->fake->freeze($at);
+
+    if ($invoice !== null) {
+        ($test->touch)($invoice);
+    }
+
+    ($test->poll)($package, 0);
+}
+
+/** An organization ahead of UTC, so the local day starts before the UTC one. */
+function azohoEast(object $test, string $zone = 'Australia/Sydney'): void
+{
+    $test->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['organization']['time_zone'] = $zone;
+    $test->services['organizations']->refreshMetadata($test->connection->id());
+}
+
+it('reports the day Zoho shows however early the payment is read, so a later reading asks nothing', function (string $zone) {
+    ($this->older)(false);
+    azohoEast($this, $zone);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    // East of UTC already the 11th there, still the 10th in UTC.
+    azohoReadAt($this, '2026-12-10T22:00:00Z', $invoice);
+
+    expect(($this->movements)())->toBe([])->and(($this->captures)())->toBe([])->and(($this->row)()->status)->toBe('waiting')->and(($this->open)())->toBe([]);
+
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice);
+
+    expect(($this->captures)())->toBe([12300])->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])
+        ->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe('2026-12-11')
+        ->and(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull();
+})->with(['Australia/Sydney', 'noon there is the UTC day before' => 'Pacific/Auckland', 'UTC+14' => 'Pacific/Kiritimati'])
+    ->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('reads again soon a payment the ledger holds that comes back before its day begins in UTC', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice, $package);
+    $customer = $this->fake->record('customerpayments', $payment)['customer_id'];
+    ($this->edit)('customerpayments', $payment, ['customer_id' => '1']);
+    azohoReadAt($this, '2026-12-11T00:40:00Z', $invoice, $package);
+
+    expect(($this->row)()->status)->not->toBe('external')->and(($this->movements)()[0]->state)->toBe('deallocated');
+
+    ($this->edit)('customerpayments', $payment, ['customer_id' => $customer, 'date' => '2026-12-12']);
+    // 09:00 on the 12th in Sydney.
+    azohoReadAt($this, '2026-12-11T22:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('deallocated')
+        ->and((string) DB::table('azoho_documents')->where('zoho_id', $invoice)->value('payments_next_at'))->toStartWith('2026-12-11 22:10');
+
+    // Nothing changes in Zoho: the scheduled reading alone brings it back.
+    azohoReadAt($this, '2026-12-12T00:30:00Z', null, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')->and(($this->row)()->status)->toBe('external')->and(($this->captures)())->toBe([]);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('closes the open question about a payment while its new day has not begun in UTC, so nobody counts it with the old day', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T04:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')->and(($this->row)()->status)->toBe('external');
+
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-12']);
+    // 09:00 on the 12th in Sydney.
+    azohoReadAt($this, '2026-12-11T22:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('deallocated')->and(($this->captures)())->toBe([])->and(($this->open)())->toBe([])
+        ->and((string) DB::table('azoho_documents')->where('zoho_id', $invoice)->value('payments_next_at'))->toStartWith('2026-12-11 22:10');
+
+    // Read again before the day begins, then after: the scheduled reading alone asks again, with the new day.
+    azohoReadAt($this, '2026-12-11T22:20:00Z', null, $package);
+    expect(($this->movements)()[0]->state)->toBe('deallocated');
+    azohoReadAt($this, '2026-12-12T00:30:00Z', null, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')
+        // An aFina before 0.1.86 keeps the first day it was told of a payment that waits.
+        ->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe(defined(ExternalMoneyLedger::class . '::CASH_REDATED') ? '2026-12-12' : '2026-12-11')
+        ->and(($this->row)()->status)->toBe('external')->and(($this->captures)())->toBe([]);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('reports a payment moved to a day ahead with that day on every reading, so it is asked about once', function () {
+    ($this->older)(false);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    $kernel = defined(ExternalMoneyLedger::class . '::CASH_REDATED');
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-20']);
+    azohoReadAt($this, '2026-12-12T08:00:00Z', $invoice);
+    $first = ($this->movements)()[0];
+    $reviews = DB::table('azoho_reviews')->get()->all();
+    azohoReadAt($this, '2026-12-13T08:00:00Z', $invoice);
+    $second = ($this->movements)()[0];
+
+    expect($second->code)->toBe($kernel ? 'EXTERNAL_MONEY_CASH_REDATED' : null)->and(($this->open)())->toBe($kernel ? [] : ['ZOHO_PAYMENT_CHANGED'])
+        ->and(DB::table('azoho_reviews')->count())->toBe(count($reviews))->and(($this->captures)())->toBe([12300]);
+
+    if ($kernel) {
+        expect(substr((string) $second->reported_occurred_at, 0, 10))->toBe('2026-12-20')->and($second->opened_at)->toBe($first->opened_at)
+            ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'redated')->count())->toBe(1);
+    }
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('closes its own question about a changed day once aFina has been told the day and asks itself', function () {
+    ($this->older)(false);
+
+    if (!defined(ExternalMoneyLedger::class . '::CASH_REDATED')) {
+        $this->markTestSkipped('This aFina does not ask about a changed day.');
+    }
+
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-08']);
+    // As before the upgrade: aZoho's question is open and the ledger has not heard of the day.
+    $row = ($this->row)();
+    DB::table('azoho_payments')->where('id', $row->id)->update(['problem' => 'day:2026-12-08']);
+    (new \Elcreator\aZoho\Review\Reviews($this->services['clients']->clock()))->raise($this->connection, 'ZOHO_PAYMENT_CHANGED',
+        PaymentImporter::subject($invoice, $payment), ['paid_on_now' => '2026-12-08']);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull()
+        ->and(($this->movements)()[0]->code)->toBe('EXTERNAL_MONEY_CASH_REDATED');
+});
+
+/**
+ * A movement as the previous version left it: read at 09:00 on the 11th in Sydney and dated by that moment, still the 10th
+ * in UTC, while the row keeps the 11th of Zoho.
+ */
+function azohoDatedEarly(): void
+{
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-10 22:00:00.000', 'reported_occurred_at' => null, 'settled_occurred_at' => null]);
+}
+
+it('tells aFina no day of a payment counted a day early by an earlier version until Zoho shows another one', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice);
+    azohoDatedEarly();
+    $finance = DB::table('afina_payments')->get()->all();
+    $redated = fn (): int => DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'redated')->count();
+    azohoReadAt($this, '2026-12-11T03:00:00Z', $invoice);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice);
+    // Moved to another customer and back: the payment returns to the ledger, still with no other day.
+    $customer = $this->fake->record('customerpayments', $payment)['customer_id'];
+    ($this->edit)('customerpayments', $payment, ['customer_id' => '1']);
+    azohoReadAt($this, '2026-12-12T13:00:00Z', $invoice);
+    ($this->edit)('customerpayments', $payment, ['customer_id' => $customer]);
+    azohoReadAt($this, '2026-12-12T14:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'reported_occurred_at' => null])
+        ->and($redated())->toBe(0)->and(($this->open)())->toBe([]);
+
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-08']);
+    azohoReadAt($this, '2026-12-13T08:00:00Z', $invoice);
+    $first = ($this->movements)()[0];
+    azohoReadAt($this, '2026-12-14T08:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['code' => 'EXTERNAL_MONEY_CASH_REDATED', 'opened_at' => $first->opened_at])
+        ->and($redated())->toBe(1)->and(($this->open)())->toBe([])->and(DB::table('afina_payments')->get()->all())->toEqual($finance);
+
+    // Set back, aFina is still told: the day it counted is the earlier one, so its question stays.
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-15T08:00:00Z', $invoice);
+
+    expect(substr((string) ($this->movements)()[0]->reported_occurred_at, 0, 10))->toBe('2026-12-11')->and($redated())->toBe(2);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow())
+    ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
+it('tells aFina no other day of a payment a person counted a day early before aZoho read it again', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice, $package);
+    azohoDatedEarly();
+    [$movement] = ($this->movements)();
+    ($this->ledger)()->decide((int) $movement->id, (int) $movement->revision, ExternalMoneyLedger::ADOPT, 'manager:1', 'bank statement', ['target' => 'scommerce:order:813', 'confirm' => true]);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice, $package);
+
+    expect(($this->row)()->status)->toBe('captured')->and(($this->captures)())->toBe([2300])
+        ->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'reported_occurred_at' => null]);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow())
+    ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
+it('tells aFina the day of a payment that still waits there, so it is counted with the day Zoho shows', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice, $package);
+    azohoDatedEarly();
+    azohoReadAt($this, '2026-12-11T03:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe('2026-12-11');
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow())
+    ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
+it('asks about a changed day itself while aFina\'s migration for the days has not run', function () {
+    ($this->older)(false);
+    \Illuminate\Support\Facades\Schema::table(ExternalMoneyLedger::TABLE, fn ($table) => $table->dropColumn(['reported_occurred_at', 'settled_occurred_at']));
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-08']);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    // Not marked as told: aFina kept no day, so a later upgrade must not be told the unchanged one.
+    expect(($this->open)())->toBe(['ZOHO_PAYMENT_CHANGED'])->and(($this->row)()->problem)->toBe('day:2026-12-08')
+        ->and((bool) (($this->row)()->day_changed ?? false))->toBeFalse();
+})->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina has no columns for the days.');
 
 it('keeps the attempt open when Zoho refuses a payment after an earlier request got no answer', function () {
     $this->fake->inject(\Elcreator\aZoho\Testing\Fault::timeout(), 'POST', '/books/v3/customerpayments');

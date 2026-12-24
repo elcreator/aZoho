@@ -5,6 +5,13 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A changed day is left to aFina.** With aFina 0.1.86 and its migrations run, another day in Zoho for a counted payment is asked
+about by aFina alone, and a question aZoho had asked about it closes at the next reading. An older aFina is asked about as before.
+The day reported for a payment no longer depends on when it is read: east of UTC, a payment entered early in the local day waits
+until that day begins in UTC instead of being counted with the day before. A payment an earlier version counted with the day
+before raises no question while its day in Zoho stays the same. Run the migrations (`azoho_payments.day_changed`). See
+[With aFina's ledger of external money](docs/payments.md#with-afinas-ledger-of-external-money).
+
 **A person's decision on Zoho money counts at once.** With aFina 0.1.86, when a person decides in aFina's Reviews on a payment entered
 in Zoho, aZoho takes the decision over at once instead of within a day: it marks the payment, closes its own question about it, wakes
 what waits for the money of the order, and queues a status check when other payments of the order still wait. A payment that
@@ -48,7 +55,7 @@ a payment back for another customer, currency or day, or for a cancelled order, 
 review that waits there, so nobody adopts the money in aFina; aZoho's own review opens instead. A payment aZoho sends to several
 invoices holds money of each order while Zoho's answer is missing, not only of the first (the first only while aFina's migrations
 have not made the allocations table). A counted payment moved to another customer in Zoho is reported as taken off the invoice,
-and one whose day changed opens aZoho's *A recorded payment was changed in Zoho*, as aFina's ledger cannot be told of a day;
+and one whose day changed opens aZoho's *A recorded payment was changed in Zoho* where aFina does not ask about it itself;
 Finance keeps the payment either way. With an older aFina everything works as before.
 See [Payments](docs/payments.md#with-afinas-ledger-of-external-money).
 

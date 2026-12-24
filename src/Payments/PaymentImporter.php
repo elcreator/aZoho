@@ -53,7 +53,7 @@ use Psr\Log\LoggerInterface;
  *   block the payment cannot be recorded at all.
  * - Finance is never changed or reversed from here: a recorded payment that differs in Zoho later is a review.
  * - With an aFina that keeps money recorded in an accounting service ({@see ExternalMoney}), a payment is reported to that ledger
- *   instead of being captured here, and its later changes in Zoho go there too. A payment aZoho captured itself before stays as it
+ *   instead of being captured here, and its later changes in Zoho go there too, the day included from aFina 0.1.86. A payment aZoho captured itself before stays as it
  *   is (its row has no `money_id`) and is never reported, so it is not counted twice.
  */
 final class PaymentImporter
@@ -659,7 +659,19 @@ final class PaymentImporter
         // aFina's review decides on a payment the ledger has; aZoho only tells it what Zoho shows now.
         if ($row->money_id !== null && $this->ledger() !== null) {
             $block = $this->block($connection, $payment, $state);
-            $captured = $block === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
+
+            // Whatever the row holds, the invoice is read again soon, once the day Zoho shows can be reported.
+            if ($block === null && $this->early($connection, $payment)) {
+                // Until then the question the ledger holds shows the day before the change: closed, so that nobody counts the payment with it.
+                if ($this->ledger()->standing($connection, $payment['id'], (string) $document->zoho_id) === ExternalMoney::WAITS) {
+                    $this->ledger()->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:date');
+                    $save(['status' => PaymentRows::GONE]);
+                }
+
+                return PaymentRows::WAITING;
+            }
+
+            $captured = $block === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state, $row) : null;
 
             if (is_array($captured)) {
                 return $this->captured($connection, $document, $save, $captured, $payment, $state);
@@ -696,6 +708,11 @@ final class PaymentImporter
 
         // An answer holds for the payment and the doubts the person saw.
         if ($block === null && array_diff($doubts, ($accepted[0] ?? null) === $as ? $accepted : []) === []) {
+            // Read again soon, once the day Zoho shows can be reported.
+            if ($this->early($connection, $payment)) {
+                return $save(['status' => PaymentRows::WAITING])->status;
+            }
+
             $captured = $this->capture($connection, $document, $payment, (string) $values['method_code'], $state);
 
             if (is_array($captured)) {
@@ -848,24 +865,40 @@ final class PaymentImporter
     /**
      * @param array<string, mixed> $payment
      * @param array<string, mixed> $state
+     * @param object|null $row the row of a payment the ledger knows already, as it was before this reading
      * @return array<string, mixed>|string the values of the row, or why Finance refused
      */
-    private function capture(Connection $connection, object $document, array $payment, string $method, array $state): array|string
+    private function capture(Connection $connection, object $document, array $payment, string $method, array $state, ?object $row = null): array|string
     {
         $order = $state['order'];
         $total = min($order->total->amount_minor, $state['invoice_total']);
         $kind = max($state['kept'], $state['own']) + $state['imported'] + $payment['amount'] >= $total ? 'final' : 'deposit';
         // Zoho keeps the day only. Finance refuses a time ahead.
-        $noon = (new \DateTimeImmutable($payment['paid_on'] . ' 12:00:00', InvoiceBuilder::zone($connection)))->setTimezone(new \DateTimeZone('UTC'));
-        $occurred = Timestamp::format(min($noon, Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'))));
+        $noon = self::noon($connection, $payment['paid_on']);
+        $now = self::now();
+        $ledger = $this->ledger();
+        // aFina compares the day a movement is reported with, so for its ledger that is always the day of the local noon, however
+        // early it is read. A time ahead on a later day only reaches a payment already counted: {@see self::early()} holds others back.
+        $occurred = Timestamp::format($ledger === null || $noon->format('Y-m-d') === $now->format('Y-m-d') ? min($noon, $now) : $noon);
+        // A counted payment's day is told only once Zoho showed another one than recorded: an earlier version could date it a
+        // UTC day before, which naming the unchanged day now would report as a change.
+        $counted = $ledger !== null && $row !== null && $ledger->standing($connection, $payment['id'], $payment['invoice_id']) === ExternalMoney::COUNTED;
+        $changed = $counted && (!empty($row->day_changed) || substr((string) $row->paid_on, 0, 10) !== $payment['paid_on']);
+
+        if ($counted && !$changed) {
+            $occurred = null;
+        }
 
         try {
-            if (($ledger = $this->ledger()) !== null) {
+            if ($ledger !== null) {
                 // A savepoint, as below.
                 $result = DB::connection()->transaction(fn () => $ledger->observe($connection, $order, $document, $payment['id'], new Money($payment['amount'], $payment['currency']),
                     $occurred, $method, $kind, $payment['reference'] ?? null, $this->parts($connection)));
 
-                return self::outcome($result) + ['ledger_kind' => $kind];
+                // Kept only where the ledger took the day, so one told before it could is not repeated to it later.
+                $told = $changed && property_exists($row, 'day_changed') && $ledger->asksDay() ? ['day_changed' => true] : [];
+
+                return self::outcome($result) + ['ledger_kind' => $kind] + $told;
             }
 
             $capture = new InternalCapture(self::SOURCE, self::reference($connection, $payment['id'], $payment['invoice_id']), new Money($payment['amount'], $payment['currency']),
@@ -878,6 +911,31 @@ final class PaymentImporter
         }
 
         return ['status' => PaymentRows::CAPTURED, 'finance_payment_id' => $result->paymentId, 'ledger_kind' => $kind];
+    }
+
+    /**
+     * Whether it is too early to tell aFina's ledger of a payment it has not counted: east of UTC the local day starts before
+     * the UTC day the ledger counts in, and Finance refuses a time ahead.
+     *
+     * @param array<string, mixed> $payment
+     */
+    private function early(Connection $connection, array $payment): bool
+    {
+        return $this->ledger() !== null && $payment['paid_on'] !== null && self::noon($connection, $payment['paid_on'])->format('Y-m-d') > self::now()->format('Y-m-d');
+    }
+
+    /** Noon of the day in the organization's time zone, but not before that day begins in UTC: more than 12 hours ahead noon is still the day before. */
+    private static function noon(Connection $connection, string $day): \DateTimeImmutable
+    {
+        $utc = new \DateTimeZone('UTC');
+        $noon = (new \DateTimeImmutable($day . ' 12:00:00', InvoiceBuilder::zone($connection)))->setTimezone($utc);
+
+        return max($noon, new \DateTimeImmutable($day . ' 00:00:00', $utc));
+    }
+
+    private static function now(): \DateTimeImmutable
+    {
+        return Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'));
     }
 
     /**
@@ -901,8 +959,9 @@ final class PaymentImporter
     /**
      * Tells the ledger what Zoho shows now of a payment it has adopted: another amount is its change, the same one nothing.
      * With aFina 0.1.84 or later, another customer than the invoice's is the payment taken off the invoice, which the
-     * ledger asks the accountant about, and another day is aZoho's own question, as the ledger cannot be told of it.
-     * Finance keeps the payment as it was recorded either way.
+     * ledger asks the accountant about. Another day is asked about by the ledger too where it does that
+     * ({@see ExternalMoney::asksDay()}, aFina 0.1.86), and by aZoho itself before. Finance keeps the payment as it was
+     * recorded either way.
      *
      * @param array<string, mixed> $payment
      * @param array<string, mixed> $state
@@ -923,15 +982,24 @@ final class PaymentImporter
             return true;
         }
 
-        $result = $this->capture($connection, $document, $payment, (string) $row->method_code, $state);
+        $result = $this->capture($connection, $document, $payment, (string) $row->method_code, $state, $row);
 
         if (!is_array($result)) {
             return false;
         }
 
-        $day = $payment['paid_on'] === substr((string) $row->paid_on, 0, 10) ? null : 'day:' . $payment['paid_on'];
+        if (isset($result['day_changed']) && !$row->day_changed) {
+            $this->rows->update($row, ['day_changed' => true]);
+        }
 
-        if ($current && ($day !== null || $row->problem !== null)) {
+        $asked = $ledger->asksDay();
+        $day = $asked || $payment['paid_on'] === substr((string) $row->paid_on, 0, 10) ? null : 'day:' . $payment['paid_on'];
+
+        // Asked by aZoho before aFina did it: closed now that the ledger has been told the day.
+        if ($asked && str_starts_with((string) $row->problem, 'day:')) {
+            $this->rows->update($row, ['problem' => null]);
+            $this->reviews->settled($connection, self::subject((string) $document->zoho_id, (string) $row->payment_id), 'aFina watches the day of this payment now.');
+        } elseif ($current && ($day !== null || $row->problem !== null)) {
             $this->problem($connection, $document, $row, $day, $day === null ? [] : ['now' => Minor::text($payment['amount'], $payment['currency']), 'paid_on_now' => $payment['paid_on']]);
         } elseif ($row->problem !== null) {
             $this->rows->update($row, ['problem' => null]);

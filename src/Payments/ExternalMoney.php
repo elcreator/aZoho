@@ -63,6 +63,8 @@ final class ExternalMoney
 
     private static ?bool $current = null;
 
+    private bool $dated = false;
+
     /** @param \Closure(): ExternalMoneyLedger $ledger the container's, which carries the recognisers of the shop's receipts */
     private function __construct(private readonly \Closure $ledger, private readonly ExternalReferenceRepository $references)
     {
@@ -94,6 +96,17 @@ final class ExternalMoney
         return self::current() && method_exists(SoftEvents::class, 'externalMoneyDecided');
     }
 
+    /**
+     * Whether aFina asks a person itself about another day of an adopted payment (0.1.86 and its migration run), from the
+     * day each {@see self::observe()} reports.
+     */
+    public function asksDay(): bool
+    {
+        // The kernel watches the day only with both columns; the constant alone is there before its migration runs.
+        return self::current() && defined(ExternalMoneyLedger::class . '::CASH_REDATED')
+            && ($this->dated = $this->dated || Schema::hasColumns(ExternalMoneyLedger::TABLE, ['reported_occurred_at', 'settled_occurred_at']));
+    }
+
     /** @internal for tests: act as with an aFina before 0.1.84 (true), or as the installed one (false). */
     public static function olderKernel(bool $older): void
     {
@@ -109,9 +122,11 @@ final class ExternalMoney
     /**
      * Reports a payment applied to one invoice of an order.
      *
+     * @param string|null $occurredAt null says nothing about the day: the ledger keeps what it has
+     *
      * @return array{status: string, state: string, movement: string, payment: ?string, code: ?string}
      */
-    public function observe(Connection $connection, OrderSnapshot $order, object $document, string $paymentId, Money $money, string $occurredAt, string $method, string $kind,
+    public function observe(Connection $connection, OrderSnapshot $order, object $document, string $paymentId, Money $money, ?string $occurredAt, string $method, string $kind,
         ?string $reference, bool $partialAllowed): array
     {
         $invoiceId = (string) $document->zoho_id;

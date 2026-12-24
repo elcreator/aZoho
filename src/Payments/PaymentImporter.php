@@ -196,6 +196,44 @@ final class PaymentImporter
         return $result;
     }
 
+    /**
+     * Takes over what a person decided in aFina's ledger on a payment entered in Zoho, as the ledger holds it now. It tells
+     * the ledger nothing and does not ask Zoho. Call it in a transaction.
+     *
+     * @param object $row of `azoho_payments`
+     * @return array{status: string, order: ?array{0: string, 1: string}}|null the new status and the order the payment counts for; null when nothing changed
+     */
+    public function takeUp(Connection $connection, object $row): ?array
+    {
+        $held = $row->money_id === null ? null : $this->ledger()?->held($connection, (string) $row->payment_id, (string) $row->invoice_id);
+
+        if ($held === null || $held['movement'] !== $row->money_id) {
+            return null;
+        }
+
+        if ($row->status === PaymentRows::CAPTURED) {
+            // Taken out of the shop's money. One the accountant settled otherwise keeps its order and still counts.
+            $out = in_array($held['state'], [ExternalMoney::REVERSED, ExternalMoney::DEALLOCATED], true) && $held['order'] === null && $held['payment'] === null;
+            $values = $out ? ['status' => PaymentRows::GONE, 'problem' => null] : null;
+        } else {
+            $values = in_array($row->status, [PaymentRows::WAITING, PaymentRows::HELD, PaymentRows::EXTERNAL], true) ? array_diff_key(self::outcome($held), ['matched' => true]) : null;
+            $values = $values === null || $values['status'] === PaymentRows::EXTERNAL ? null
+                : $values + ['doubts' => null] + ($values['status'] === PaymentRows::CAPTURED ? ['ledger_kind' => $held['kind']] : []);
+        }
+
+        if ($values === null || !$this->rows->change($row, $values)) {
+            return null;
+        }
+
+        $this->reviews->settled($connection, self::subject((string) $row->invoice_id, (string) $row->payment_id), match ($values['status']) {
+            PaymentRows::CAPTURED => 'The payment is recorded.',
+            PaymentRows::GONE => 'The payment was taken out of the order in aFina.',
+            default => 'aFina does not count the payment.',
+        });
+
+        return ['status' => $values['status'], 'order' => $held['order']];
+    }
+
     /** Whether all that was paid on the invoice is what aZoho sent, by what it knows already. */
     private function explained(Connection $connection, object $document): bool
     {
@@ -392,6 +430,16 @@ final class PaymentImporter
             $this->reviews->settled($connection, self::subject($id, (string) $paymentId), 'aZoho sent this payment itself.');
         }
 
+        // Counted here or for another invoice, but taken out by a person in aFina: the event was lost.
+        $counted = array_filter($this->rows->ofInvoice($connection, $id), static fn (object $row) => $row->status === PaymentRows::CAPTURED);
+        $wake = [];
+
+        foreach ([...array_values($counted), ...$this->rows->countedElsewhere($connection, array_keys($listed['payments']), $id)] as $row) {
+            if ($this->takeUp($connection, $row) !== null) {
+                $wake[] = [substr((string) $row->local_type, 0, -strlen('.order')), (string) $row->local_id];
+            }
+        }
+
         $rows = $this->rows->ofInvoice($connection, $id);
         $payments = [];
 
@@ -437,8 +485,12 @@ final class PaymentImporter
         $this->rows->read($document, $modified, $readAt, $wait === [] ? null : $this->clients->clock()->now()->modify('+' . min($wait) . ' seconds'));
 
         if ($recorded > 0) {
+            $wake[] = [$order['order']->source, $order['order']->localId];
+        }
+
+        foreach (array_unique($wake, SORT_REGULAR) as [$source, $local]) {
             // After the events are published, as this takes the lock of the signals. A cancellation or refund that waits looks again.
-            Parking::wakeKey(DB::connection(), Subject::of(['source' => $order['order']->source, 'entity_type' => 'order', 'entity_id' => $order['order']->localId])->key(), Carbon::now());
+            Parking::wakeKey(DB::connection(), Subject::of(['source' => $source, 'entity_type' => 'order', 'entity_id' => $local])->key(), Carbon::now());
         }
 
         return $recorded;

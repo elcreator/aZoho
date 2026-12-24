@@ -5,6 +5,13 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A person's decision on Zoho money counts at once.** With aFina 0.1.86, when a person decides in aFina's Reviews on a payment entered
+in Zoho, aZoho takes the decision over at once instead of within a day: it marks the payment, closes its own question about it, wakes
+what waits for the money of the order, and queues a status check when other payments of the order still wait. A payment taken out
+of an order in aFina no longer counts as recorded there, so the same payment moved to another invoice is recorded for that one without
+a question about it. If aFina's message is lost, the next reading of the invoice takes the decision over, as with an older aFina. See
+[With aFina's ledger of external money](docs/payments.md#with-afinas-ledger-of-external-money).
+
 **Gift cards by treatment.** With aFina 0.1.85 and a gift card package that says how a card is treated, a multi-purpose card pays the
 invoice from an account of its own, a promotional card is a discount line and no payment, and the part a single-purpose card paid is
 not taxed again. An adjustment line of `cost_mismatch.policy` counts as part of what the order costs. A card of unknown treatment sends nothing to Zoho until a person decides it in aFina's Reviews. An issued invoice is

@@ -45,7 +45,7 @@ final class PaymentRows
     /** Entered before payments were taken over. */
     public const HISTORY = 'history';
 
-    /** Removed in Zoho before it was recorded. */
+    /** Removed in Zoho before it was recorded, or taken out of the shop's money by a person in aFina. */
     public const GONE = 'gone';
 
     public function __construct(private readonly Clock $clock)
@@ -155,10 +155,63 @@ final class PaymentRows
         return DB::table(self::TABLE)->where(['connection_id' => $connectionId, 'payment_id' => $paymentId, 'invoice_id' => $invoiceId, 'status' => self::HELD])->first();
     }
 
+    /** A payment entered in Zoho as aFina's ledger names it: the invoice is its allocation. */
+    public function entered(string $connectionId, string $environment, string $organization, string $paymentId, string $invoiceId): ?object
+    {
+        return DB::table(self::TABLE)->where(['environment' => $environment, 'organization_id' => $organization, 'payment_id' => $paymentId, 'invoice_id' => $invoiceId,
+            'connection_id' => $connectionId, 'origin' => self::ZOHO])->first();
+    }
+
+    /**
+     * The rows of Zoho payments that count for other invoices, as aFina's ledger recorded them.
+     *
+     * @param list<array-key> $paymentIds
+     * @return list<object>
+     */
+    public function countedElsewhere(Connection $connection, array $paymentIds, string $invoiceId): array
+    {
+        return $paymentIds === [] ? [] : DB::table(self::TABLE)->where(['environment' => $connection->environment(), 'organization_id' => self::organization($connection), 'connection_id' => $connection->id(),
+            'origin' => self::ZOHO, 'status' => self::CAPTURED])->whereIn('payment_id', array_map('strval', $paymentIds))->where('invoice_id', '<>', $invoiceId)->whereNotNull('money_id')->orderBy('id')->get()->all();
+    }
+
+    /**
+     * Reads the invoices again in the next check on which this payment, or one of these orders, has a payment that waits.
+     *
+     * @param non-empty-list<array{0: string, 1: string}> $orders source and local id
+     * @return int invoices
+     */
+    public function againOpen(Connection $connection, string $paymentId, array $orders): int
+    {
+        $invoices = DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'origin' => self::ZOHO])->whereIn('status', [self::WAITING, self::HELD, self::EXTERNAL])
+            ->where(static function (Builder $q) use ($paymentId, $orders): void {
+                $q->where('payment_id', $paymentId);
+
+                foreach ($orders as [$source, $id]) {
+                    $q->orWhere(static fn (Builder $q) => $q->where(['local_type' => $source . '.order', 'local_id' => $id]));
+                }
+            })->distinct()->orderBy('invoice_id')->pluck('invoice_id')->all();
+
+        foreach ($invoices as $invoice) {
+            $this->again($connection->id(), (string) $invoice);
+        }
+
+        return count($invoices);
+    }
+
     /** @param array<string, mixed> $values */
     public function update(object $row, array $values): void
     {
         DB::table(self::TABLE)->where('id', $row->id)->update($values + ['updated_at' => $this->now()]);
+    }
+
+    /**
+     * Updates a payment that still has the status it was read with.
+     *
+     * @param array<string, mixed> $values
+     */
+    public function change(object $row, array $values): bool
+    {
+        return DB::table(self::TABLE)->where(['id' => $row->id, 'status' => $row->status])->update($values + ['updated_at' => $this->now()]) > 0;
     }
 
     /**

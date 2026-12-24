@@ -4,6 +4,7 @@
 
 namespace Elcreator\aZoho;
 
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
@@ -83,6 +84,7 @@ use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Organization\OrganizationClaims;
 use Elcreator\aZoho\Organization\OrganizationService;
 use Elcreator\aZoho\Payments\ExternalMoney;
+use Elcreator\aZoho\Payments\MoneyDecisions;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Payments\PaymentMethodCodes;
@@ -314,6 +316,17 @@ class aZohoServiceProvider extends ServiceProvider
             $app->bound('log') ? $app->make('log') : null,
             ExternalMoney::make(static fn (string $class) => $app->make($class), $app->make(ExternalReferenceRepository::class)),
         ));
+        $this->app->singleton(MoneyDecisions::class, static fn ($app) => new MoneyDecisions(
+            $app->make(PaymentRows::class),
+            $app->make(PaymentImporter::class),
+            static fn (string $id): Connection => $app->make(ConnectionRepository::class)->get($id),
+            static fn (string $source, string $order) => $app->make(Parking::class)->wake(['source' => $source, 'entity_type' => 'order', 'entity_id' => $order]),
+            static function (Connection $connection) use ($app): void {
+                if ($app->bound(TaskQueue::class) && $app->make(StatusPoller::class)->wanted($connection) && $app->make(PaymentImporter::class)->mode($connection) !== PaymentImporter::OFF) {
+                    $app->make(TaskQueue::class)->enqueue(StatusJob::request($connection));
+                }
+            },
+        ));
         $this->app->singleton(RefundExporter::class, static fn ($app) => new RefundExporter(
             $app->make(InvoiceExporter::class),
             $app->make(PaymentExporter::class),
@@ -482,6 +495,7 @@ class aZohoServiceProvider extends ServiceProvider
 
         if ($this->app->bound('events')) {
             $this->app->make('events')->listen(SoftEvents::COLLECT_BYPASS, new EdgeBypass());
+            $this->app->make('events')->listen(MoneyDecisions::EVENT, fn (array $decided) => $this->app->make(MoneyDecisions::class)->handle($decided));
         }
 
         if ($this->app->bound('router')) {

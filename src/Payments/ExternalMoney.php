@@ -148,6 +148,20 @@ final class ExternalMoney
         };
     }
 
+    /**
+     * What the ledger holds of the movement of a payment on an invoice, as {@see self::observe()} tells it, with the order it
+     * counts or counted for. Null when it never saw the payment, or with an aFina before 0.1.84.
+     *
+     * @return array{status: string, state: string, movement: string, payment: ?string, kind: ?string, order: ?array{0: string, 1: string}}|null
+     */
+    public function held(Connection $connection, string $paymentId, string $invoiceId): ?array
+    {
+        $state = self::current() ? ($this->ledger)()->find($connection->environment(), $connection->id(), PaymentRows::organization($connection), ExternalMovement::PAYMENT, $paymentId, $invoiceId) : null;
+
+        return $state === null ? null : ['status' => self::UNCHANGED, 'state' => $state->state, 'movement' => $state->movementId, 'payment' => $state->paymentId, 'kind' => $state->ledgerKind,
+            'order' => $state->order === null ? null : [$state->order->source, $state->order->localId]];
+    }
+
     /** Binds the invoice to the order as the ledger reads orders; null when the invoice id does not fit a reference. */
     private function bind(Connection $connection, OrderSnapshot $order, object $document): ?ExternalIdentity
     {

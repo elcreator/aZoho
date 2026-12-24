@@ -220,8 +220,14 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   the invoice's payments that came back short, or shop payments not known yet, never close it.
 - With aFina 0.1.84 or later, a counted payment that Zoho moves to another customer is reported as taken off the invoice: aFina
   keeps the payment and asks the accountant (*an adopted payment was taken off its invoice*), and it counts again when the customer is
-  back. aFina's ledger cannot be told of another day, so aZoho asks you about it itself (*A recorded payment was changed in
-  Zoho*); the question closes when the day is back. Finance keeps the payment as recorded either way.
+  back. Finance keeps the payment as recorded either way.
+- Another day in Zoho for a counted payment: from aFina 0.1.86 (with its migrations run) aFina asks the accountant itself
+  (`EXTERNAL_MONEY_CASH_REDATED`) and aZoho raises nothing of its own. A question aZoho asked before the upgrade closes at
+  the next reading of the invoice. With an older aFina aZoho asks (*A recorded payment was changed in Zoho*); the question
+  closes when the day is back.
+- Zoho keeps a day without a time. aFina's ledger is told noon of that day in the organization's time zone, the same at every
+  reading. Where that time zone is ahead of UTC and the day has not begun in UTC yet, a new payment waits and is read again
+  soon, as Finance takes no time ahead.
 - Payments aZoho sends to Zoho are recorded as aFina's own (`ExternalOrigins`), so they are never adopted back, also when they
   are read before aZoho knows their answer. A payment applied to several invoices is recorded with each invoice's order and
   amount, so aFina holds each part while Zoho's answer is missing (aFina 0.1.84 or later and its migrations run; before, the

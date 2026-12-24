@@ -918,9 +918,13 @@ final class PaymentImporter
         return $this->ledger() !== null && $payment['paid_on'] !== null && self::noon($connection, $payment['paid_on'])->format('Y-m-d') > self::now()->format('Y-m-d');
     }
 
+    /** Noon of the day in the organization's time zone, but not before that day begins in UTC: more than 12 hours ahead noon is still the day before. */
     private static function noon(Connection $connection, string $day): \DateTimeImmutable
     {
-        return (new \DateTimeImmutable($day . ' 12:00:00', InvoiceBuilder::zone($connection)))->setTimezone(new \DateTimeZone('UTC'));
+        $utc = new \DateTimeZone('UTC');
+        $noon = (new \DateTimeImmutable($day . ' 12:00:00', InvoiceBuilder::zone($connection)))->setTimezone($utc);
+
+        return max($noon, new \DateTimeImmutable($day . ' 00:00:00', $utc));
     }
 
     private static function now(): \DateTimeImmutable

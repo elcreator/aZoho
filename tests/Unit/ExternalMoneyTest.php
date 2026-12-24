@@ -543,18 +543,18 @@ function azohoReadAt(object $test, string $at, ?string $invoice, array $package 
 }
 
 /** An organization ahead of UTC, so the local day starts before the UTC one. */
-function azohoEast(object $test): void
+function azohoEast(object $test, string $zone = 'Australia/Sydney'): void
 {
-    $test->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['organization']['time_zone'] = 'Australia/Sydney';
+    $test->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['organization']['time_zone'] = $zone;
     $test->services['organizations']->refreshMetadata($test->connection->id());
 }
 
-it('reports the day Zoho shows however early the payment is read, so a later reading asks nothing', function () {
+it('reports the day Zoho shows however early the payment is read, so a later reading asks nothing', function (string $zone) {
     ($this->older)(false);
-    azohoEast($this);
+    azohoEast($this, $zone);
     $invoice = ($this->export)();
     ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
-    // 09:00 on the 11th in Sydney, still the 10th in UTC: noon there is a day ahead.
+    // East of UTC already the 11th there, still the 10th in UTC.
     azohoReadAt($this, '2026-12-10T22:00:00Z', $invoice);
 
     expect(($this->movements)())->toBe([])->and(($this->captures)())->toBe([])->and(($this->row)()->status)->toBe('waiting')->and(($this->open)())->toBe([]);
@@ -565,7 +565,8 @@ it('reports the day Zoho shows however early the payment is read, so a later rea
     expect(($this->captures)())->toBe([12300])->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])
         ->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe('2026-12-11')
         ->and(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull();
-})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+})->with(['Australia/Sydney', 'noon there is the UTC day before' => 'Pacific/Auckland', 'UTC+14' => 'Pacific/Kiritimati'])
+    ->after(fn () => \Illuminate\Support\Carbon::setTestNow());
 
 it('reads again soon a payment the ledger holds that comes back before its day begins in UTC', function () {
     ($this->older)(false);

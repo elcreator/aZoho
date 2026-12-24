@@ -205,7 +205,7 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   that one order and the amount fits what the order still owes. Otherwise it waits in aFina's Reviews under *Money recorded in
   an accounting service*, where a person counts it for an order or not.
 - aZoho takes over what the person decided at once with aFina 0.1.86 or later, which tells it: the payment is marked as recorded,
-  not counted or taken out of the order, aZoho's own question about it closes, and a cancellation or refund of the order that waits
+  not counted, or, when it left the invoice, taken out of the order, aZoho's own question about it closes, and a cancellation or refund of the order that waits
   looks again. Zoho is not asked for it. When other payments of the order, or the same payment on another invoice, still wait, a
   status check that reads them again is queued. aFina's message can be lost and an older aFina sends none: aZoho then takes the
   decision over when it reads the invoice again, within a day for a payment that waits.

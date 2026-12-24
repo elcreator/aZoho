@@ -207,6 +207,10 @@ it('wakes both orders when a person counts the payment for another one, and has 
 });
 
 it('records a moved payment for its new order once a person took it out of the old one, also when the event is lost', function (bool $heard) {
+    if (!ExternalMoney::tells()) {
+        $this->markTestSkipped('With this aFina a payment taken out keeps its row.');
+    }
+
     [$payment, $first, $second] = ($this->moved)();
     ($this->decide)($payment, $first, ExternalMoneyLedger::TAKE_OUT);
     $heard && ($this->listener)()->handle(($this->event)($payment, $first));
@@ -219,6 +223,34 @@ it('records a moved payment for its new order once a person took it out of the o
     expect(($this->row)($payment, $first)->status)->toBe('gone')->and(($this->row)($payment, $second)->status)->toBe('captured')->and([($this->waked)('813'), ($this->waked)('814')])->toBe([1, 1])
         ->and(DB::table('azoho_reviews')->where('status', 'open')->count())->toBe(0)
         ->and(DB::table('afina_payments')->where('order_local_id', '814')->value('captured_minor'))->toEqual(12300);
+})->with(['heard' => [true], 'lost' => [false]]);
+
+it('asks nothing more about a payment taken out that is still on the invoice', function (bool $heard) {
+    $invoice = ($this->export)();
+    $payment = ($this->enter)($invoice, 123.0);
+    ($this->poll)();
+    ($this->edit)('customerpayments', $payment, ['customer_id' => 'other-customer']);
+    ($this->touch)($invoice);
+    ($this->poll)();
+    ($this->decide)($payment, $invoice, ExternalMoneyLedger::TAKE_OUT);
+    $heard && ($this->listener)()->handle(($this->event)($payment, $invoice));
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->row)($payment, $invoice)->status)->toBe('captured')->and(DB::table('azoho_reviews')->count())->toBe(0);
+})->with(['heard' => [true], 'lost' => [false]]);
+
+it('tells the ledger of an amount Zoho changed before the person decided', function (bool $heard) {
+    [$payment, $invoice] = ($this->waiting)();
+    ($this->edit)('customerpayments', $payment, ['amount' => 20.0, 'invoices' => [['amount_applied' => 20.0] + $this->fake->record('customerpayments', $payment)['invoices'][0]]]);
+    ($this->decide)($payment, $invoice, ExternalMoneyLedger::ADOPT);
+    $heard && ($this->listener)()->handle(($this->event)($payment, $invoice));
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->row)($payment, $invoice))->toMatchObject(['status' => 'captured', 'finance_payment_id' => DB::table('afina_payments')->value('uuid')])
+        ->and(($this->movement)($payment, $invoice)->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(DB::table('afina_payments')->pluck('captured_minor')->map(fn ($v) => (int) $v)->all())->toBe([2300]);
 })->with(['heard' => [true], 'lost' => [false]]);
 
 it('keeps a payment as recorded that the accountant settled otherwise', function () {

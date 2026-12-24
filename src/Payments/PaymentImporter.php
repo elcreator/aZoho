@@ -212,8 +212,9 @@ final class PaymentImporter
         }
 
         if ($row->status === PaymentRows::CAPTURED) {
-            // Taken out of the shop's money. One the accountant settled otherwise keeps its order and still counts.
-            $out = in_array($held['state'], [ExternalMoney::REVERSED, ExternalMoney::DEALLOCATED], true) && $held['order'] === null && $held['payment'] === null;
+            // Gone from the invoice and taken out of the shop's money. One the accountant settled otherwise keeps its order and
+            // still counts; one still on the invoice stays as it is, as its next reading would ask about it once more.
+            $out = $row->problem === 'removed' && ExternalMoney::tells() && in_array($held['state'], [ExternalMoney::REVERSED, ExternalMoney::DEALLOCATED], true) && $held['order'] === null && $held['payment'] === null;
             $values = $out ? ['status' => PaymentRows::GONE, 'problem' => null] : null;
         } else {
             $values = in_array($row->status, [PaymentRows::WAITING, PaymentRows::HELD, PaymentRows::EXTERNAL], true) ? array_diff_key(self::outcome($held), ['matched' => true]) : null;

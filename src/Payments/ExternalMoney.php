@@ -14,6 +14,7 @@ use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\External\MovementState;
 use Elcreator\aFina\Finance\External\OriginAllocation;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -85,6 +86,12 @@ final class ExternalMoney
     public static function current(): bool
     {
         return self::$current ??= class_exists(MovementState::class) && class_exists(OriginAllocation::class) && method_exists(ExternalMoneyLedger::class, 'find');
+    }
+
+    /** Whether aFina tells of a person's decision (0.1.86); with an older one a payment taken out keeps its row as before. */
+    public static function tells(): bool
+    {
+        return self::current() && method_exists(SoftEvents::class, 'externalMoneyDecided');
     }
 
     /** @internal for tests: act as with an aFina before 0.1.84 (true), or as the installed one (false). */

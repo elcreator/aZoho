@@ -230,8 +230,10 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   east of UTC early in the local day, and an unchanged day must not look like a change. Such a payment keeps aFina's question
   after a change and back, as aFina counted the earlier day; settle it there.
 - Zoho keeps a day without a time. aFina's ledger is told noon of that day in the organization's time zone, the same at every
-  reading (more than 12 hours ahead of UTC: the start of that day in UTC). Where that time zone is ahead of UTC and the day has not begun in UTC yet, a new payment waits and is read again
-  soon, as Finance takes no time ahead.
+  reading (more than 12 hours ahead of UTC: the start of that day in UTC). Where that time zone
+  is ahead of UTC and the day has not begun in UTC yet, a new payment waits and is read again soon, as Finance takes no time
+  ahead. A payment that waits in aFina's *Reviews* and is moved to such a day leaves the list and comes back with the new day
+  (an aFina before 0.1.86 keeps showing the first day it was told).
 - Payments aZoho sends to Zoho are recorded as aFina's own (`ExternalOrigins`), so they are never adopted back, also when they
   are read before aZoho knows their answer. A payment applied to several invoices is recorded with each invoice's order and
   amount, so aFina holds each part while Zoho's answer is missing (aFina 0.1.84 or later and its migrations run; before, the

@@ -594,6 +594,34 @@ it('reads again soon a payment the ledger holds that comes back before its day b
     expect(($this->movements)()[0]->state)->toBe('review')->and(($this->row)()->status)->toBe('external')->and(($this->captures)())->toBe([]);
 })->after(fn () => \Illuminate\Support\Carbon::setTestNow());
 
+it('closes the open question about a payment while its new day has not begun in UTC, so nobody counts it with the old day', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T04:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')->and(($this->row)()->status)->toBe('external');
+
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-12']);
+    // 09:00 on the 12th in Sydney.
+    azohoReadAt($this, '2026-12-11T22:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('deallocated')->and(($this->captures)())->toBe([])->and(($this->open)())->toBe([])
+        ->and((string) DB::table('azoho_documents')->where('zoho_id', $invoice)->value('payments_next_at'))->toStartWith('2026-12-11 22:10');
+
+    // Read again before the day begins, then after: the scheduled reading alone asks again, with the new day.
+    azohoReadAt($this, '2026-12-11T22:20:00Z', null, $package);
+    expect(($this->movements)()[0]->state)->toBe('deallocated');
+    azohoReadAt($this, '2026-12-12T00:30:00Z', null, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')
+        // An aFina before 0.1.86 keeps the first day it was told of a payment that waits.
+        ->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe(defined(ExternalMoneyLedger::class . '::CASH_REDATED') ? '2026-12-12' : '2026-12-11')
+        ->and(($this->row)()->status)->toBe('external')->and(($this->captures)())->toBe([]);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
 it('reports a payment moved to a day ahead with that day on every reading, so it is asked about once', function () {
     ($this->older)(false);
     $invoice = ($this->export)();

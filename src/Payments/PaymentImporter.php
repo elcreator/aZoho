@@ -662,6 +662,12 @@ final class PaymentImporter
 
             // Whatever the row holds, the invoice is read again soon, once the day Zoho shows can be reported.
             if ($block === null && $this->early($connection, $payment)) {
+                // Until then the question the ledger holds shows the day before the change: closed, so that nobody counts the payment with it.
+                if ($this->ledger()->standing($connection, $payment['id'], (string) $document->zoho_id) === ExternalMoney::WAITS) {
+                    $this->ledger()->withdraw($connection, $payment['id'], (string) $document->zoho_id, ExternalMoney::DEALLOCATED, 'zoho:date');
+                    $save(['status' => PaymentRows::GONE]);
+                }
+
                 return PaymentRows::WAITING;
             }
 

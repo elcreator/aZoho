@@ -298,6 +298,8 @@ Choices made without a trial organization. Each is the conservative option; all 
   `contacts.custom_field_evo_key` (§11.3 "used for dedupe if configured") is not implemented: the custom-field
   filter of `GET /contacts` is to verify. The field is written on create.
 - Ad-hoc lines with no `azoho.account` `adhoc` item go without `item_id` (see the invoice notes above).
+- A line with a negative `rate` (gift cards, `cost_mismatch.policy` = `adjustment_line`), an invoice whose total becomes 0 by one, and a
+  liability account as `account_id` of a customer payment are to verify. The fake accepts all of them.
 - Whether Zoho copies the contact's address into an invoice at creation, or reads it live, decides whether the
   address refresh before an invoice is needed. aZoho refreshes it (conservative).
 - Item and contact creates use the kernel operation runner with query recovery: after a lost answer aZoho

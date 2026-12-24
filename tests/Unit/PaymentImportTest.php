@@ -3,10 +3,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Carbon\Carbon;
+use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -18,6 +21,9 @@ use Elcreator\aZoho\Review\ZohoReviewSource;
 use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
+use Elcreator\aZoho\aZohoServiceProvider;
+use Illuminate\Container\Container;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -273,6 +279,21 @@ it('holds what is not certain, and records it when a person calls it real', func
     'excess' => [[], ['excess:700'], 30.0],
     'a mark of aZoho it does not know' => [['description' => 'stripe ch_1 / order SK-813 #0123456789ab'], ['origin']],
 ]);
+
+it('counts only the payments of the order itself, not those of a record of another type with the same id', function () {
+    azohoShopPayment(2300, 0);
+    azohoShopPayment(12300, 0, 'subscription');
+    $app = Container::getInstance();
+    $app->singleton(SubscriptionRegistry::class);
+    $app->singleton(EventPublisher::class, fn () => new OutboxPublisher(new SubscriptionRegistry(), 'eu'));
+    $app->bind(OperationRunner::class, fn () => new DatabaseOperationRunner());
+    $app->instance(Factory::class, new Factory());
+    (new aZohoServiceProvider($app))->register();
+    // The query is wired in the service provider.
+    $payments = (new ReflectionProperty(PaymentImporter::class, 'financePayments'))->getValue($app->make(PaymentImporter::class));
+
+    expect(array_column($payments($this->shop->orders['813']), 'capturedMinor'))->toBe([2300]);
+});
 
 it('never records a payment a person called a duplicate', function () {
     azohoShopPayment(12300, 0);

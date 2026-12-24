@@ -37,6 +37,7 @@ use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Minor;
 use Elcreator\aZoho\Support\Settings;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 
 /**
  * One captured payment becomes one Zoho customer payment applied to the invoices of its orders
@@ -77,6 +78,20 @@ final class PaymentExporter
     public function enabled(Connection $connection): bool
     {
         return (bool) Settings::get($connection, $this->package, 'payments.export', true);
+    }
+
+    /** @return string|null how the gift card a payment or refund is about is treated ({@see VoucherUses}); null for any other money */
+    public function voucher(Connection $connection, IntegrationEvent $event): ?string
+    {
+        return $this->invoices->vouchers()->ofEvent($connection, $event);
+    }
+
+    /** @throws PolicyException VOUCHER_TREATMENT */
+    public function assertVoucher(IntegrationEvent $event, string $voucher): void
+    {
+        if ($voucher === VoucherUses::UNKNOWN) {
+            throw new PolicyException(PolicyException::VOUCHER_TREATMENT, "Payment {$event->source_entity_id} was made with a gift card whose treatment is not known.", ['payment_id' => $event->source_entity_id]);
+        }
     }
 
     /** When a payment or refund stops waiting for its invoice (§16.5). */
@@ -125,6 +140,20 @@ final class PaymentExporter
      */
     public function record(Connection $connection, IntegrationEvent $event, array $orders, array $left = [], array $foreign = []): array
     {
+        $voucher = $this->voucher($connection, $event);
+        $voucher === null || $this->assertVoucher($event, $voucher);
+
+        if (in_array($voucher, [VoucherUses::PROMOTIONAL, VoucherUses::SINGLE_PURPOSE], true)) {
+            foreach ($orders as $order) {
+                $this->invoices->placeVoucher($order, $connection, $event->source_entity_id, $event);
+            }
+        }
+
+        // A promotional card is a discount on the invoice and no payment; the lines are right also when payments are not exported.
+        if ($voucher === VoucherUses::PROMOTIONAL || !$this->enabled($connection)) {
+            return ['skipped' => $voucher === VoucherUses::PROMOTIONAL ? 'voucher_discount' : 'payment_export_off', 'voucher' => $voucher, 'amount' => self::amount($event)->toDecimalString()];
+        }
+
         $fact = self::fact($event);
         $payment = $this->references->find($this->query($fact, $connection));
 
@@ -389,7 +418,7 @@ final class PaymentExporter
             'amount' => self::plain($total, $amount->currency),
             'currency' => $amount->currency,
             'mode' => $mode,
-            'account_id' => $this->account($method, $connection),
+            'account_id' => $this->account($method, $connection, $this->voucher($connection, $event)),
             'invoices' => $applied,
             'excess' => self::plain($left, $amount->currency),
         ];
@@ -591,9 +620,21 @@ final class PaymentExporter
             ?? throw new MappingException(MappingException::PAYMENT_MODE, 'No Zoho payment mode is mapped for the payment method ' . ($method === '' ? '*' : $method) . '.', ['method_code' => $method]);
     }
 
-    /** Where the money was received or returned from; null leaves the choice to Zoho, which the owner has to allow. */
-    public function account(string $method, Connection $connection): ?string
+    /**
+     * Where the money was received or returned from; null leaves the choice to Zoho, which the owner has to allow.
+     *
+     * @param string|null $voucher the treatment of the gift card, when it is one: its money never came to the account of the other methods
+     */
+    public function account(string $method, Connection $connection, ?string $voucher = null): ?string
     {
+        if ($voucher !== null) {
+            $own = $this->mapped(MappingDomains::VOUCHER_ACCOUNT, $voucher, $connection)
+                ?? ($method === '' ? null : $this->mappings->exact(MappingDomains::DEPOSIT_ACCOUNT, $method, $connection->id(), $connection->environment()));
+
+            return is_scalar($own) && trim((string) $own) !== '' ? trim((string) $own)
+                : throw new MappingException(MappingException::VOUCHER_ACCOUNT, "No Zoho account is mapped for money of a gift card (azoho.voucher_account {$voucher}).", ['voucher' => $voucher, 'method_code' => $method]);
+        }
+
         $account = $this->mapped(MappingDomains::DEPOSIT_ACCOUNT, $method, $connection);
 
         if ($account !== null) {

@@ -6,9 +6,13 @@ namespace Elcreator\aZoho\Payments;
 
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aZoho\Delivery\PaymentsSubscriber;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 use Illuminate\Contracts\Container\Container;
 
 /**
@@ -33,6 +37,26 @@ final class PaymentMethodCodes
         sort($codes);
 
         return $codes;
+    }
+
+    /** Whether a gift card package gives payments a treatment on this site. */
+    public function giftCards(): bool
+    {
+        return class_exists(CaptureTreatment::class) && $this->app->bound(ProviderRegistry::class) && $this->app->make(ProviderRegistry::class)->hasInternalSource(VoucherUses::SOURCE);
+    }
+
+    /** Whether a minimisation policy of the site keeps the treatment from the payments consumer of the connection. */
+    public function treatmentHidden(string $connectionId): bool
+    {
+        $policy = $this->app->bound('config') ? ((array) $this->app->make('config')->get('cms.settings.aFina.minimisation.recipients', []))[PaymentsSubscriber::consumer($connectionId)] ?? null : null;
+
+        if (!is_array($policy) || ($policy['mode'] ?? null) === Minimiser::FULL) {
+            return false;
+        }
+
+        $allow = ($policy['mode'] ?? null) === Minimiser::ALLOWLIST ? (array) ($policy['allow'] ?? []) : [];
+
+        return array_intersect(['/treatment', '/treatment/*'], $allow) === [] && array_diff(['/treatment/role', '/treatment/voucher_treatment'], $allow) !== [];
     }
 
     /** @return list<string> */

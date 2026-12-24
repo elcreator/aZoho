@@ -36,14 +36,23 @@ final class Reviews
     /** A credit note made in Zoho for a customer of the shop that belongs to no refund of the shop. Nothing is refunded in the shop. */
     public const CREDIT_NOTE_UNMATCHED = 'ZOHO_CREDIT_NOTE_UNMATCHED';
 
+    /** A gift card paid an order, and nobody has decided how that payment is treated. */
+    public const VOUCHER_TREATMENT = 'ZOHO_VOUCHER_TREATMENT';
+
     /** Closed only by what they ask for, never by a general button. */
-    public const SELF_CLOSING = [self::PAYMENT_DECISION, self::CREDIT_NOTE_TASK, self::CREDIT_NOTE_DIFFERS];
+    public const SELF_CLOSING = [self::PAYMENT_DECISION, self::CREDIT_NOTE_TASK, self::CREDIT_NOTE_DIFFERS, self::VOUCHER_TREATMENT];
 
     /** Who closed a review whose cause is gone. */
     public const ITSELF = 'azoho';
 
     public function __construct(private readonly Clock $clock)
     {
+    }
+
+    /** The subject of a question about the gift card of a payment. */
+    public static function voucher(string $payment): string
+    {
+        return 'voucher:' . $payment;
     }
 
     /**

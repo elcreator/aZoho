@@ -34,6 +34,15 @@ final class PolicyException extends AZohoException
     /** A payment in a foreign currency goes at the rate of its invoice, and Zoho did not tell that rate. */
     public const PAYMENT_RATE = 'azoho.policy.payment_rate';
 
+    /** A gift card paid and its treatment is not known: a person decides, and nothing of it goes to Zoho before. */
+    public const VOUCHER_TREATMENT = 'azoho.policy.voucher_treatment';
+
+    /** A promotional or single-purpose gift card was used after the invoice was issued, which aZoho never rewrites. */
+    public const VOUCHER_INVOICED = 'azoho.policy.voucher_invoiced';
+
+    /** The lines of a gift card cannot be told: it paid more than they cost, several taxes fit, or a tax rate is not known. */
+    public const VOUCHER_UNPLACED = 'azoho.policy.voucher_unplaced';
+
     /** The invoice of a refunded order is still a draft: nothing was invoiced that a credit note could correct. */
     public const REFUND_ON_DRAFT = 'azoho.policy.refund_on_draft';
 

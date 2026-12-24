@@ -35,6 +35,7 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Vouchers\OrderVouchers;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
@@ -379,10 +380,13 @@ final class InvoiceLedger
         $contacts = $this->builder->knownContacts($order, $connection) ?: ($exported !== '' && InvoiceExporter::sameCustomer($order, $reference->metadata) ? [$exported] : []);
         $customer = in_array($exported, $contacts, true) ? $exported : ($contacts[0] ?? InvoiceFields::NEW_CUSTOMER);
 
+        // Those it was made with: a gift card used since is no edit made in Zoho.
+        $vouchers = OrderVouchers::applied($reference->metadata);
+
         try {
-            $draft = $this->builder->preview($order, $connection, $customer, (string) ($reference->metadata['date'] ?? ''));
+            $draft = $this->builder->preview($order, $connection, $customer, (string) ($reference->metadata['date'] ?? ''), $vouchers);
         } catch (AZohoException $e) {
-            return [InvoiceFields::local([], self::known($order, $customer, Decimal::round($order->total->toDecimalString(), InvoiceBuilder::precision($connection, $order->currency)), $void)), $e];
+            return [InvoiceFields::local([], self::known($order, $customer, $vouchers->total($order, InvoiceBuilder::precision($connection, $order->currency)), $void)), $e];
         }
 
         return [InvoiceFields::local($draft->payload, self::known($order, $customer, self::align($draft->orderTotal, $draft->tolerance, $total), $void)), null];

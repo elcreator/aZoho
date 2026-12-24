@@ -80,7 +80,7 @@ final class DifferenceAcceptor
         $seen = StatusPoller::seen($invoice);
         $this->documents->observe($connection, $row, $seen, $readAt, Decimal::of(Settings::get($connection, $this->package, 'rounding.tolerance_max', 0.05)), $reference);
         $precision = InvoiceBuilder::precision($connection, $order->currency);
-        $total = Decimal::round($order->total->toDecimalString(), $precision);
+        $total = $this->invoices->total($order, $connection, $reference);
         $shown = static fn (string $amount, string $now): bool => is_numeric($amount) && Decimal::cmp(Decimal::round($amount, $precision), Decimal::round($now, $precision)) === 0;
 
         $accepted = DB::connection()->transaction(function () use ($order, $row, $seen, $readAt, $hash, $total, $shown, $orderTotal, $invoiceTotal, $user, $name, $reason): int|\Exception {

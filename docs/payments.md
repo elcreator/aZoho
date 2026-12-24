@@ -32,6 +32,85 @@ mapping. `payments.export = false` keeps aZoho from recording payments at all.
 - The share of an order cancelled before it got an invoice is not recorded. While that invoice is on its way, the payment is retried.
 - Provider fees are not recorded.
 
+## Gift cards used to pay
+
+With aFina 0.1.85 or later and a gift card package that says how each card is treated (aVoucher), aZoho books the use of a card by
+that treatment. A gift card payment without a treatment, and every one with an older aFina, is an ordinary payment as before.
+
+So is a card payment from before the connection existed, whatever its treatment: aZoho got no event of it and cannot read the
+treatment. An invoice made later has no line for the card, and nobody is asked. The payment itself is not sent either. If the card was
+promotional or single-purpose, correct that invoice in Zoho with your accountant.
+
+| Treatment | On the invoice | Payment in Zoho | What to map |
+| --- | --- | --- | --- |
+| Multi-purpose card, customer credit | nothing: the order is taxed as usual | yes, to the account of gift cards | `azoho.voucher_account` |
+| Promotional card | a discount line that lowers the total | none | `azoho.account` `promotional_use` |
+| Single-purpose card | the part it paid is taken off at the tax of the goods and put back with the tax you map, so the total stays and that part is not taxed again | yes, to the account of gift cards | `azoho.voucher_account`, `azoho.account` `single_purpose_use`, `azoho.tax_code` `voucher:single_purpose` |
+| Not known | nothing is sent | nothing is sent | a person decides ([below](#a-card-of-unknown-treatment)) |
+
+**Not confirmed by a tax adviser.** How each treatment is taxed and booked is aZoho's reading of
+[the rules](legal-basis.md), not advice. Show your accountant this table and an invoice of each kind before you use it. That Zoho
+takes a line with a negative price, and a liability account for a payment, is not verified against a real organization either.
+
+### The mappings
+
+- **`azoho.voucher_account`**: `multi_purpose`, `single_purpose`, `customer_credit` or `*` to the id of a Zoho account, for example the
+  liability for gift cards sold. Without one, the `azoho.deposit_account` of exactly the card's payment method (`giftcard`) is taken. The
+  `*` row of `azoho.deposit_account` and `payments.default_account_id` never are: that is where real money arrives. `payment_mode` works
+  as for any other method. A refund of the payment comes from the same account.
+- **`azoho.account`** `promotional_use` and `single_purpose_use`: the Zoho item of the added lines. Its income account decides where the
+  discount is booked.
+- **`azoho.tax_code`** `voucher:single_purpose`: the 0 % tax or the exemption of the part a single-purpose card paid, for example
+  `{"tax_id": "…", "exemption_reason": "…"}`; the reason goes into the notes of the invoice. A tax above 0 % is refused. When an order
+  has lines with several taxes (goods or delivery without tax count, too), aZoho cannot tell which of them the card paid: add
+  `"sold_with_tax_id": "…"`, the tax your cards are sold with, or the order waits.
+
+An order with no tax, or 0 %, on every line, delivery and adjustment line included, gets no lines for a single-purpose card, so their
+item and tax need no mapping for it. The card must still have paid no more than the order costs, or the order waits
+(`AZOHO_POLICY_VOUCHER_UNPLACED`).
+
+A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery and the
+[adjustment line](invoices.md) included. aZoho does not know which lines of an order sell a gift card, so such a line takes part,
+too. An adjustment line that raises the order with a tax of its own is one more tax of the order: a single-purpose card then needs
+`sold_with_tax_id`. One that lowers the order is not one of the taxes to choose from.
+
+### When the invoice exists already
+
+aZoho looks at all payments of an order when it makes the invoice, so the order in which they arrive does not matter. A draft gets the
+lines of a card used later. An issued invoice is never changed: the payment waits with `AZOHO_POLICY_VOUCHER_INVOICED`. Correct the
+invoice in Zoho with your accountant, enter the payment there unless the card was promotional, and ignore the delivery.
+
+`payments.export` = `false` stops the payments only; the lines of the invoice are made all the same.
+
+### A card of unknown treatment
+
+Nothing of the order goes to Zoho that is not there yet: no invoice, no payment, also none of its other payments. aFina's **Reviews**
+asks *A gift card paid an order and it is not known how it is treated*. Choose one of the four treatments with your accountant; it holds for this one payment
+and is kept as an `azoho.voucher_treatment` mapping of the payment id. The deliveries go on by themselves. Classifying the card later in
+the gift card package changes nothing for a payment already made.
+
+If your site has its own minimisation policy in aFina for the consumer `azoho/<connection>/payments.v1`, allow `/treatment/role`,
+`/treatment/voucher_treatment` and `/treatment/movement_ref` in it. Without the first two every such card is unknown and waits
+for a person; the readiness check of the connection says so.
+
+### A card in another currency than the order
+
+A card payment with a treatment, known or decided, whose currency is not the one of the order stops the order with the same
+`AZOHO_POLICY_VOUCHER_TREATMENT`: aZoho does not convert the amount. The message says that the treatment is not known, but no decision
+and no `azoho.voucher_treatment` mapping clears it, and Reviews asks nothing when the treatment is known. Compare the currency
+of the payment with the one of the order. If they differ, make the invoice and its payments in Zoho by hand with your accountant and ignore the waiting
+deliveries of the order and its payments.
+
+### Refunds
+
+The return of a promotional card books nothing: nobody paid the discount. The money paid for the rest is credited as usual. With
+`refund.export` = `auto`, a refund of a part of an invoice with gift card lines waits for a person, as the part of the tax in it is not known.
+
+### Expired cards
+
+aZoho books **nothing** when a gift card expires. The liability stays in your books until a person releases it, and no income is recorded by
+itself: when that is allowed differs by country. Ask your accountant and make the entry in Zoho by hand.
+
 ## When a payment waits for you
 
 It is parked in aFina's Deliveries with the reason:
@@ -39,6 +118,10 @@ It is parked in aFina's Deliveries with the reason:
 | Code | What happened |
 | --- | --- |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED` | a mapping is missing |
+| `AZOHO_VOUCHER_ACCOUNT_UNMAPPED`, `AZOHO_VOUCHER_ITEM_UNMAPPED`, `AZOHO_VOUCHER_TAX_UNMAPPED` | a mapping for [gift cards](#gift-cards-used-to-pay) is missing |
+| `AZOHO_POLICY_VOUCHER_TREATMENT` | a gift card paid the order and nobody has decided how it is treated, or it paid in [another currency](#a-card-in-another-currency-than-the-order) than the order |
+| `AZOHO_POLICY_VOUCHER_INVOICED` | a gift card that changes the invoice was used after it was issued |
+| `AZOHO_POLICY_VOUCHER_UNPLACED` | the lines of a gift card cannot be told: a promotional card is worth more than the order; a single-purpose card paid more than the order, or than its lines with the card's tax, cost; several taxes fit, or no line has the `sold_with_tax_id` tax; the mapped tax is not 0 %; or the organization data has no rate of a Zoho tax |
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |
 | `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft whose order changed or whose [content](invoices.md#changes-made-in-zoho) you changed in Zoho, or drafts are left to you (`payments.finalize_draft_on_payment`). Edits aZoho does not compare, such as the notes, are kept and do not stop the payment |
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |

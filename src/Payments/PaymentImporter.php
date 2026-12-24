@@ -37,6 +37,8 @@ use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Minor;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Sync\StatusPoller;
+use Elcreator\aZoho\Vouchers\OrderVouchers;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
@@ -531,6 +533,8 @@ final class PaymentImporter
             'own' => $own,
             'sum' => $made !== null && $own + $foreign <= $made,
             'invoice_total' => Minor::of($invoice['total'] ?? null, $currency),
+            // What promotional gift cards took off the invoice; Finance counts them as money of the order.
+            'discount' => 0,
             'shop' => null, 'kept' => null, 'imported' => null, 'counted' => [],
         ];
 
@@ -538,11 +542,13 @@ final class PaymentImporter
             return $state;
         }
 
+        $vouchers = OrderVouchers::applied($this->invoices->reference($order, $connection)?->metadata);
+        $discounts = $vouchers->discounts();
         $shop = $kept = $imported = 0;
         $counted = [];
 
         foreach ($records as $record) {
-            if ($record->capturedMinor <= 0) {
+            if ($record->capturedMinor <= 0 || in_array($record->id, $discounts, true)) {
                 continue;
             }
 
@@ -561,7 +567,7 @@ final class PaymentImporter
             }
         }
 
-        return ['shop' => $shop, 'kept' => $kept, 'imported' => $imported, 'counted' => $counted] + $state;
+        return ['discount' => $vouchers->used(VoucherUses::PROMOTIONAL), 'shop' => $shop, 'kept' => $kept, 'imported' => $imported, 'counted' => $counted] + $state;
     }
 
     /**
@@ -765,7 +771,7 @@ final class PaymentImporter
             'withheld' => $payment['withheld'],
             'sum' => !$state['sum'],
             'moved:' . $elsewhere => $elsewhere > 0 && $elsewhere + $payment['amount'] > $payment['total'],
-            'paid:' . $before => $before + $payment['amount'] > max($order->total->amount_minor, $state['invoice_total']),
+            'paid:' . $before => $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
             // The shop has money Zoho does not show: perhaps this payment is that money, entered by hand.
             'shop:' . $missing => $missing > 0,
         ]));

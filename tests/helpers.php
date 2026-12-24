@@ -670,7 +670,8 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
 
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
-        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $ledger, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims);
+        new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $ledger, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims,
+        reviews: new \Elcreator\aZoho\Review\Reviews($services['clients']->clock()));
 }
 
 /**
@@ -724,7 +725,7 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
     $clock = $services['clients']->clock();
     $importer = new \Elcreator\aZoho\Payments\PaymentImporter(new \Elcreator\aZoho\Payments\PaymentRows($clock), new \Elcreator\aZoho\Review\Reviews($clock), $exporter, $orders,
         $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()),
-        static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, limit: 500),
+        static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, 'order', 500),
         azohoPackage($package), $services['logger'], $money);
 
     ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package, corrections: $corrections);
@@ -755,11 +756,11 @@ function azohoAcceptor(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     return new \Elcreator\aZoho\Differences\DifferenceAcceptor($exporter, $documents, $orders, $services['clients'], $ledger, azohoPackage($package));
 }
 
-/** A payment of order 813 in aFina's ledger. */
-function azohoShopPayment(int $captured, int $refunded): void
+/** A payment of order 813, or of a record of another type with that id, in aFina's ledger. */
+function azohoShopPayment(int $captured, int $refunded, string $type = 'order'): void
 {
     $id = \Elcreator\aFina\Events\IntegrationEvent::newId();
     \Illuminate\Support\Facades\DB::table('afina_payments')->insert(['uuid' => $id, 'connection_id' => '', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce',
-        'order_local_type' => 'order', 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => $captured, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured',
+        'order_local_type' => $type, 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => $captured, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured',
         'captured_minor' => $captured, 'refunded_minor' => $refunded, 'create_operation_key' => $id]);
 }

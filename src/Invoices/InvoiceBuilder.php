@@ -24,6 +24,9 @@ use Elcreator\aZoho\Tax\LineKind;
 use Elcreator\aZoho\Tax\OrderTaxes;
 use Elcreator\aZoho\Tax\OrderTaxResult;
 use Elcreator\aZoho\Tax\TaxDecision;
+use Elcreator\aZoho\Vouchers\OrderVouchers;
+use Elcreator\aZoho\Vouchers\VoucherLines;
+use Elcreator\aZoho\Vouchers\VoucherUses;
 use Illuminate\Contracts\Events\Dispatcher;
 
 /**
@@ -46,6 +49,8 @@ final class InvoiceBuilder
     /** Longest line name Zoho accepts (to verify for invoice lines). */
     private const MAX_NAME = 100;
 
+    private ?VoucherUses $vouchers = null;
+
     /**
      * @param array<string, mixed> $package `cms.settings.aZoho`
      * @param (\Closure(): ?Dispatcher)|null $events resolved when a payload is built
@@ -58,6 +63,12 @@ final class InvoiceBuilder
         private readonly array $package,
         private readonly ?\Closure $events = null,
     ) {
+    }
+
+    /** The gift cards that paid orders, as this connection sees them. */
+    public function vouchers(): VoucherUses
+    {
+        return $this->vouchers ??= new VoucherUses($this->mappings);
     }
 
     /**
@@ -74,11 +85,12 @@ final class InvoiceBuilder
      * @param \DateTimeImmutable|null $paidAt when the payment that triggered it was captured
      * @param string|null $date the date of an invoice that exists already; it never moves
      * @param string|null $operationKey written to `dedupe.custom_field_api_name`
+     * @param OrderVouchers $vouchers the gift cards that change its lines
      * @throws AZohoException
      */
-    public function build(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $at, ?\DateTimeImmutable $paidAt = null, ?string $date = null, ?string $operationKey = null): InvoiceDraft
+    public function build(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $at, ?\DateTimeImmutable $paidAt = null, ?string $date = null, ?string $operationKey = null, OrderVouchers $vouchers = new OrderVouchers()): InvoiceDraft
     {
-        return $this->compose($order, $connection, $at, $paidAt, $date, $operationKey, null);
+        return $this->compose($order, $connection, $at, $paidAt, $date, $operationKey, null, $vouchers);
     }
 
     /**
@@ -87,15 +99,16 @@ final class InvoiceBuilder
      *
      * @param string $customer the Zoho contact to name
      * @param string $date the date of the invoice, '' when it is not known
+     * @param OrderVouchers $vouchers the gift cards it was made with
      * @throws AZohoException
      */
-    public function preview(OrderSnapshot $order, Connection $connection, string $customer, string $date): InvoiceDraft
+    public function preview(OrderSnapshot $order, Connection $connection, string $customer, string $date, OrderVouchers $vouchers = new OrderVouchers()): InvoiceDraft
     {
-        return $this->compose($order, $connection, new \DateTimeImmutable($order->createdAt), null, $date === '' ? null : $date, null, $customer);
+        return $this->compose($order, $connection, new \DateTimeImmutable($order->createdAt), null, $date === '' ? null : $date, null, $customer, $vouchers);
     }
 
     /** @param string|null $customer the contact of a preview; null finds or creates the contact and the items */
-    private function compose(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $at, ?\DateTimeImmutable $paidAt, ?string $date, ?string $operationKey, ?string $customer): InvoiceDraft
+    private function compose(OrderSnapshot $order, Connection $connection, \DateTimeImmutable $at, ?\DateTimeImmutable $paidAt, ?string $date, ?string $operationKey, ?string $customer, OrderVouchers $vouchers): InvoiceDraft
     {
         $currencyId = $this->currency($order, $connection);
         $precision = self::precision($connection, $order->currency);
@@ -103,7 +116,7 @@ final class InvoiceBuilder
         $taxes = $this->taxes->resolve($order, $connection, DocumentType::INVOICE, new \DateTimeImmutable($date, self::zone($connection)));
         $inclusive = $taxes->document->pricesIncludeTax;
 
-        [$lines, $sum] = $this->lines($order, $connection, $taxes, $precision);
+        [$lines, $sum, $parts] = $this->lines($order, $connection, $taxes, $precision);
         $shipping = $this->shipping($order, $connection, $taxes, $precision);
         $document = $shipping['document'] ?? [];
 
@@ -130,6 +143,22 @@ final class InvoiceBuilder
             }
         }
 
+        if ($shipping !== []) {
+            $parts[] = ['tax' => $taxes->shipping, 'amount' => $shipping['amount']];
+        }
+
+        // An adjustment line has a tax: it is part of what the order costs. A rounding adjustment has none.
+        if ($adjustment !== null) {
+            $parts[] = ['tax' => $adjustment, 'amount' => $gap];
+        }
+
+        // After the check of the total: the order is right, its gift cards change what the invoice shows of it.
+        [$used, $untaxed] = (new VoucherLines($this->mappings, $this->taxes))->of($vouchers, $order, $connection, $parts, $inclusive, $precision);
+
+        foreach ($used as $row) {
+            $lines[] = $this->extraLine($row['purpose'], $row['name'], $row['amount'], $row['tax'], $connection);
+        }
+
         $payload = array_filter([
             'currency_id' => $currencyId,
             'exchange_rate' => $this->rate($order, $connection),
@@ -141,7 +170,7 @@ final class InvoiceBuilder
             'tax_treatment' => $taxes->document->taxTreatment,
             'place_of_supply' => $taxes->document->placeOfSupply,
             'tax_exemption_id' => $taxes->document->taxExemptionId,
-            'notes' => $this->notes($order, $connection, $taxes, $adjustment),
+            'notes' => $this->notes($order, $connection, $taxes, $adjustment, $untaxed),
             'terms' => $this->text($connection, 'invoice.terms', $order->lang),
             'template_id' => $this->template($order, $connection),
             'custom_fields' => $this->customFields($order, $connection, $operationKey),
@@ -178,7 +207,7 @@ final class InvoiceBuilder
 
         $payload['line_items'] = $lines;
 
-        return new InvoiceDraft($this->hook($payload, $order, $connection), $query, $total, $tolerance);
+        return new InvoiceDraft($this->hook($payload, $order, $connection), $query, $vouchers->total($order, $precision), $tolerance, $vouchers->uses);
     }
 
     /** Whether the shop gives the invoice numbers (`evo`) instead of Zoho. */
@@ -218,15 +247,15 @@ final class InvoiceBuilder
     }
 
     /**
-     * The product lines without their items, and their sum.
+     * The product lines without their items, their sum, and each one's tax and amount.
      *
-     * @return array{0: list<array<string, mixed>>, 1: string}
+     * @return array{0: list<array<string, mixed>>, 1: string, 2: list<array{tax: TaxDecision, amount: string}>}
      */
     private function lines(OrderSnapshot $order, Connection $connection, OrderTaxResult $taxes, int $precision): array
     {
         $inclusive = $taxes->document->pricesIncludeTax;
         $template = (string) $this->setting($connection, 'invoice.line_description_template', '');
-        $lines = [];
+        $lines = $parts = [];
         $sum = '0';
 
         foreach ($order->lines as $line) {
@@ -239,7 +268,9 @@ final class InvoiceBuilder
             }
 
             $rate = Decimal::round($price->toDecimalString(), $precision);
-            $sum = Decimal::add($sum, Decimal::round(Decimal::sub(Decimal::mul($rate, $line->quantity), $discount), $precision));
+            $amount = Decimal::round(Decimal::sub(Decimal::mul($rate, $line->quantity), $discount), $precision);
+            $sum = Decimal::add($sum, $amount);
+            $parts[] = ['tax' => $taxes->lines[$line->lineKey], 'amount' => $amount];
             $lines[] = array_filter([
                 'name' => self::lineName($line),
                 'description' => $template === '' ? null : self::describe($template, $line),
@@ -249,7 +280,7 @@ final class InvoiceBuilder
             ] + self::tax($taxes->lines[$line->lineKey]), static fn ($value) => $value !== null && $value !== '');
         }
 
-        return [$lines, $sum];
+        return [$lines, $sum, $parts];
     }
 
     /** The unit price an order line has on an invoice with such prices; null when the shop stored only the other one. */
@@ -394,9 +425,9 @@ final class InvoiceBuilder
         return $date->setTimezone(self::zone($connection))->format('Y-m-d');
     }
 
-    private function notes(OrderSnapshot $order, Connection $connection, OrderTaxResult $taxes, ?TaxDecision $adjustment): string
+    private function notes(OrderSnapshot $order, Connection $connection, OrderTaxResult $taxes, ?TaxDecision ...$extra): string
     {
-        $decisions = array_filter([...array_values($taxes->lines), $taxes->shipping, $adjustment]);
+        $decisions = array_filter([...array_values($taxes->lines), $taxes->shipping, ...$extra]);
         $reasons = array_map(static fn (TaxDecision $tax) => trim((string) $tax->exemptionReason), $decisions);
 
         return implode("\n", array_unique(array_filter([

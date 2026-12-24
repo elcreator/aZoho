@@ -75,6 +75,16 @@ final class OrderTaxes
         return $this->extra(LineKind::REFUND, $context, $amount, $connection);
     }
 
+    /**
+     * A tax decided outside the resolver, checked like one of its own.
+     *
+     * @throws AZohoException TaxMappingException
+     */
+    public function checked(TaxDecision $tax, Connection $connection, string $line): TaxDecision
+    {
+        return $this->validator->check($tax, $connection, ['line' => $line]);
+    }
+
     private function extra(LineKind $kind, TaxContext $document, string $amount, Connection $connection): TaxDecision
     {
         $context = new TaxContext(...array_replace(get_object_vars($document), ['lineKind' => $kind, 'amount' => $amount, 'lineTaxData' => null]));

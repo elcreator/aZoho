@@ -65,9 +65,14 @@ takes a line with a negative price, and a liability account for a payment, is no
   has lines with several taxes (goods or delivery without tax count, too), aZoho cannot tell which of them the card paid: add
   `"sold_with_tax_id": "…"`, the tax your cards are sold with, or the order waits.
 
+An order with no tax, or 0 %, on every line, delivery and adjustment line included, gets no lines for a single-purpose card, so their
+item and tax need no mapping for it. The card must still have paid no more than the order costs, or the order waits
+(`AZOHO_POLICY_VOUCHER_UNPLACED`).
+
 A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery and the
 [adjustment line](invoices.md) included. aZoho does not know which lines of an order sell a gift card, so such a line takes part,
-too. An adjustment line with a tax of its own is one more tax of the order: a single-purpose card then needs `sold_with_tax_id`.
+too. An adjustment line that raises the order with a tax of its own is one more tax of the order: a single-purpose card then needs
+`sold_with_tax_id`. One that lowers the order is not one of the taxes to choose from.
 
 ### When the invoice exists already
 
@@ -116,7 +121,7 @@ It is parked in aFina's Deliveries with the reason:
 | `AZOHO_VOUCHER_ACCOUNT_UNMAPPED`, `AZOHO_VOUCHER_ITEM_UNMAPPED`, `AZOHO_VOUCHER_TAX_UNMAPPED` | a mapping for [gift cards](#gift-cards-used-to-pay) is missing |
 | `AZOHO_POLICY_VOUCHER_TREATMENT` | a gift card paid the order and nobody has decided how it is treated, or it paid in [another currency](#a-card-in-another-currency-than-the-order) than the order |
 | `AZOHO_POLICY_VOUCHER_INVOICED` | a gift card that changes the invoice was used after it was issued |
-| `AZOHO_POLICY_VOUCHER_UNPLACED` | the lines of a gift card cannot be told: several taxes fit, the card paid more than the lines cost, or the mapped tax is not 0 % |
+| `AZOHO_POLICY_VOUCHER_UNPLACED` | the lines of a gift card cannot be told: a promotional card is worth more than the order; a single-purpose card paid more than the order, or than its lines with the card's tax, cost; several taxes fit, or no line has the `sold_with_tax_id` tax; the mapped tax is not 0 %; or the organization data has no rate of a Zoho tax |
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |
 | `AZOHO_POLICY_PAYMENT_ON_DRAFT` | the invoice is a draft whose order changed or whose [content](invoices.md#changes-made-in-zoho) you changed in Zoho, or drafts are left to you (`payments.finalize_draft_on_payment`). Edits aZoho does not compare, such as the notes, are kept and do not stop the payment |
 | `AZOHO_POLICY_PAYMENT_ON_VOID` | the invoice was voided or deleted in Zoho |

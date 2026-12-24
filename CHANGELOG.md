@@ -9,8 +9,14 @@ All notable changes to this package are recorded here. The format follows
 invoice from an account of its own, a promotional card is a discount line and no payment, and the part a single-purpose card paid is
 not taxed again. An adjustment line of `cost_mismatch.policy` counts as part of what the order costs. A card of unknown treatment sends nothing to Zoho until a person decides it in aFina's Reviews. An issued invoice is
 never changed. Nothing is booked for expired cards. Before you update the gift card package, add the mappings: an order that needs a
-missing one waits. Payments without a treatment and an older aFina work as before. See
+missing one waits. Gift card payments without a treatment, and every one with an older aFina, are booked as before. See
 [Gift cards used to pay](docs/payments.md#gift-cards-used-to-pay).
+
+**Only the order's own payments.** The import of a payment entered in Zoho and the check before the unpaid rest of a cancelled
+order is credited counted also the payments of a record of another type with the order's id. Such money could make a payment
+entered in Zoho look like one the shop had already recorded, or keep the rest from being credited. Only the order's own payments
+count now. The check before the credit also reads all of them, not only the newest 500, so money the shop holds from an older
+payment is no longer missed.
 
 **Returns recorded in the shop.** With aFina 0.1.85 a return of cash or a transfer that a person records in sCommerce corrects the
 invoice like a refund of a gateway payment: a credit note, a task for the accountant or a wait for a decision, by the same settings,

@@ -530,12 +530,16 @@ it('asks about an adopted payment whose day changed in Zoho once, itself or thro
 })->with($kernels);
 
 /** Reads at a moment, for the client's clock and the one Finance checks times against. */
-function azohoReadAt(object $test, string $at, string $invoice): void
+function azohoReadAt(object $test, string $at, ?string $invoice, array $package = []): void
 {
     \Illuminate\Support\Carbon::setTestNow($at);
     $test->fake->freeze($at);
-    ($test->touch)($invoice);
-    ($test->poll)([], 0);
+
+    if ($invoice !== null) {
+        ($test->touch)($invoice);
+    }
+
+    ($test->poll)($package, 0);
 }
 
 /** An organization ahead of UTC, so the local day starts before the UTC one. */
@@ -561,6 +565,32 @@ it('reports the day Zoho shows however early the payment is read, so a later rea
     expect(($this->captures)())->toBe([12300])->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null])
         ->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe('2026-12-11')
         ->and(($this->open)())->toBe([])->and(($this->row)()->problem)->toBeNull();
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('reads again soon a payment the ledger holds that comes back before its day begins in UTC', function () {
+    ($this->older)(false);
+    azohoEast($this);
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice, $package);
+    $customer = $this->fake->record('customerpayments', $payment)['customer_id'];
+    ($this->edit)('customerpayments', $payment, ['customer_id' => '1']);
+    azohoReadAt($this, '2026-12-11T00:40:00Z', $invoice, $package);
+
+    expect(($this->row)()->status)->not->toBe('external')->and(($this->movements)()[0]->state)->toBe('deallocated');
+
+    ($this->edit)('customerpayments', $payment, ['customer_id' => $customer, 'date' => '2026-12-12']);
+    // 09:00 on the 12th in Sydney.
+    azohoReadAt($this, '2026-12-11T22:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('deallocated')
+        ->and((string) DB::table('azoho_documents')->where('zoho_id', $invoice)->value('payments_next_at'))->toStartWith('2026-12-11 22:10');
+
+    // Nothing changes in Zoho: the scheduled reading alone brings it back.
+    azohoReadAt($this, '2026-12-12T00:30:00Z', null, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review')->and(($this->row)()->status)->toBe('external')->and(($this->captures)())->toBe([]);
 })->after(fn () => \Illuminate\Support\Carbon::setTestNow());
 
 it('reports a payment moved to a day ahead with that day on every reading, so it is asked about once', function () {

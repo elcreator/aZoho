@@ -659,7 +659,13 @@ final class PaymentImporter
         // aFina's review decides on a payment the ledger has; aZoho only tells it what Zoho shows now.
         if ($row->money_id !== null && $this->ledger() !== null) {
             $block = $this->block($connection, $payment, $state);
-            $captured = $block === null && !$this->early($connection, $payment) ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
+
+            // Whatever the row holds, the invoice is read again soon, once the day Zoho shows can be reported.
+            if ($block === null && $this->early($connection, $payment)) {
+                return PaymentRows::WAITING;
+            }
+
+            $captured = $block === null ? $this->capture($connection, $document, $payment, (string) $values['method_code'], $state) : null;
 
             if (is_array($captured)) {
                 return $this->captured($connection, $document, $save, $captured, $payment, $state);

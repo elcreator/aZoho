@@ -14,6 +14,7 @@ use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\External\MovementState;
 use Elcreator\aFina\Finance\External\OriginAllocation;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -87,6 +88,12 @@ final class ExternalMoney
         return self::$current ??= class_exists(MovementState::class) && class_exists(OriginAllocation::class) && method_exists(ExternalMoneyLedger::class, 'find');
     }
 
+    /** Whether aFina tells of a person's decision (0.1.86); with an older one a payment taken out keeps its row as before. */
+    public static function tells(): bool
+    {
+        return self::current() && method_exists(SoftEvents::class, 'externalMoneyDecided');
+    }
+
     /** @internal for tests: act as with an aFina before 0.1.84 (true), or as the installed one (false). */
     public static function olderKernel(bool $older): void
     {
@@ -146,6 +153,20 @@ final class ExternalMoney
             $state?->order !== null => self::COUNTED,
             default => self::IDLE,
         };
+    }
+
+    /**
+     * What the ledger holds of the movement of a payment on an invoice, as {@see self::observe()} tells it, with the order it
+     * counts or counted for. Null when it never saw the payment, or with an aFina before 0.1.84.
+     *
+     * @return array{status: string, state: string, movement: string, payment: ?string, kind: ?string, order: ?array{0: string, 1: string}}|null
+     */
+    public function held(Connection $connection, string $paymentId, string $invoiceId): ?array
+    {
+        $state = self::current() ? ($this->ledger)()->find($connection->environment(), $connection->id(), PaymentRows::organization($connection), ExternalMovement::PAYMENT, $paymentId, $invoiceId) : null;
+
+        return $state === null ? null : ['status' => self::UNCHANGED, 'state' => $state->state, 'movement' => $state->movementId, 'payment' => $state->paymentId, 'kind' => $state->ledgerKind,
+            'order' => $state->order === null ? null : [$state->order->source, $state->order->localId]];
     }
 
     /** Binds the invoice to the order as the ledger reads orders; null when the invoice id does not fit a reference. */

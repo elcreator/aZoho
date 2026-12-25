@@ -9,6 +9,7 @@ use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Payments\PaymentRows;
 use Elcreator\aZoho\Support\Lang;
@@ -17,7 +18,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * aZoho's reviews in aFina's Reviews tab. Whether a payment entered in Zoho is recorded is decided with its own actions only, so that
- * no general button records or drops money.
+ * no general button records or drops money. How a gift card is treated is decided by a person only.
  */
 final class ZohoReviewSource implements ResolvesWithAction
 {
@@ -32,7 +33,7 @@ final class ZohoReviewSource implements ResolvesWithAction
      * @param \Closure(): PaymentRows $rows
      * @param \Closure(string): bool $takesPayments whether the connection with this id takes payments over at all
      * @param \Closure(string): void $check asks for a status check of the connection with this id
-     * @param (\Closure(string, string, string): void)|null $decide keeps the treatment of a gift card payment: connection id, payment id, treatment
+     * @param (\Closure(string, string, string, string, string): void)|null $decide keeps the treatment of a gift card payment: connection id, payment id, treatment, actor, reason
      */
     public function __construct(
         private readonly \Closure $reviews,
@@ -88,6 +89,9 @@ final class ZohoReviewSource implements ResolvesWithAction
         $details = self::details($review);
 
         if ($review->code === Reviews::VOUCHER_TREATMENT) {
+            // Not left to the flag of the actions: an older aFina does not know it.
+            self::byPerson($actor) || throw new ReviewException(Lang::get('review_person_only'));
+
             if (!in_array($action, array_map(static fn (ReviewAction $offered) => $offered->key, $this->actions($review)), true)) {
                 throw new ReviewException(Lang::get('review_action_refused'));
             }
@@ -95,7 +99,7 @@ final class ZohoReviewSource implements ResolvesWithAction
             DB::connection()->transaction(function () use ($review, $details, $action, $actor, $reason): void {
                 // Closed first: of two people deciding at once only one is heard.
                 ($this->reviews)()->close((int) $review->id, Reviews::RESOLVED, $actor, $reason, $action) || throw self::notOpen();
-                ($this->decide)((string) $review->connection_id, (string) $details['payment_id'], $action);
+                ($this->decide)((string) $review->connection_id, (string) $details['payment_id'], $action, $actor, $reason);
             });
 
             return;
@@ -175,7 +179,10 @@ final class ZohoReviewSource implements ResolvesWithAction
     private function actions(object $review): array
     {
         if ($review->code === Reviews::VOUCHER_TREATMENT) {
-            return $this->decide === null ? [] : array_map(static fn (string $treatment) => new ReviewAction($treatment, Lang::get('review_action_voucher_' . $treatment), Lang::get('review_action_voucher_confirm')), VoucherUses::DECISIONS);
+            $flag = self::knowsPeopleOnly() ? ['peopleOnly' => true] : [];
+
+            return $this->decide === null ? [] : array_map(static fn (string $treatment) => new ReviewAction($treatment, Lang::get('review_action_voucher_' . $treatment),
+                Lang::get('review_action_voucher_confirm'), ...$flag), VoucherUses::DECISIONS);
         }
 
         if ($review->code !== Reviews::PAYMENT_DECISION) {
@@ -186,6 +193,17 @@ final class ZohoReviewSource implements ResolvesWithAction
 
         return (self::details($review)['recordable'] ?? false) === true
             ? [new ReviewAction(self::REAL, Lang::get('review_action_real'), Lang::get('review_action_real_confirm')), $duplicate] : [$duplicate];
+    }
+
+    /** aFina names a signed-in manager `manager:<id>` and an agent `mcp:<id>`; an actor of any other form is no known person. */
+    private static function byPerson(string $actor): bool
+    {
+        return preg_match('~^manager:[1-9]\d*$~D', $actor) === 1;
+    }
+
+    private static function knowsPeopleOnly(): bool
+    {
+        return defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true);
     }
 
     private static function shown(object $review, object $row): bool

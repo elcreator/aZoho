@@ -37,6 +37,7 @@ use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Reconciliation\ReconciliationSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
@@ -434,11 +435,12 @@ class aZohoServiceProvider extends ServiceProvider
                 $app->bound(TaskQueue::class) && $app->make(TaskQueue::class)->enqueue(StatusJob::request($app->make(ConnectionRepository::class)->get($id)));
             },
             // Saving a mapping also wakes the deliveries that wait for it.
-            static function (string $id, string $payment, string $treatment) use ($app): void {
+            static function (string $id, string $payment, string $treatment, string $actor, string $reason) use ($app): void {
                 $mappings = $app->make(MappingRepository::class);
                 $environment = $app->make(ConnectionRepository::class)->get($id)->environment();
                 $row = $mappings->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $payment, $id, $environment));
-                $mappings->put(new MappingChange(MappingDomains::VOUCHER_TREATMENT, $payment, $treatment, $id, $environment, expectedRevision: $row?->revision));
+                $mappings->put(new MappingChange(MappingDomains::VOUCHER_TREATMENT, $payment, $treatment, $id, $environment, expectedRevision: $row?->revision,
+                    metadata: ['saved_by' => $actor, 'reason' => SecretMask::redact($reason, 200)]));
             },
         )));
         // Payments entered in Zoho are captured into Finance as this internal source.

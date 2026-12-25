@@ -2,6 +2,9 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
@@ -29,6 +32,7 @@ use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Review\ZohoReviewSource;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Tax\TaxDecision;
 use Elcreator\aZoho\Vouchers\OrderVouchers;
 use Elcreator\aZoho\Vouchers\VoucherLines;
@@ -444,6 +448,64 @@ it('keeps the decision taken in Reviews as a mapping, over one made by hand too'
     expect((new MappingRepository())->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, $this->id, 'live'))->value)->toBe('promotional')
         ->and(($this->reviews)())->toBe([]);
 })->with(['none yet' => [null], 'another one' => ['multi_purpose']]);
+
+/** The question about a card of unknown treatment, in the review source the package registers itself. */
+function azohoVoucherQuestion(object $test): array
+{
+    $app = Container::getInstance();
+    $app->singleton(ReviewSources::class);
+    DB::connection()->setTransactionManager(new DatabaseTransactionsManager());
+    (new aZohoServiceProvider($app))->register();
+    $card = ($test->card)('unknown', 2000);
+    ($test->deliver)($card);
+    $source = $app->make(ReviewSources::class)->get('zoho');
+
+    return [$source, $source->open(1)[0], fn () => (new MappingRepository())->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, $test->id, 'live'))];
+}
+
+it('takes a treatment from no actor but a signed-in manager', function (string $actor) {
+    [$source, $item, $stored] = azohoVoucherQuestion($this);
+    $refused = azohoCatch(fn () => $source->resolveWith($item->id, 'promotional', $actor, 'It looks like a promotion.'));
+    $after = [$stored(), ($this->reviews)()];
+    $source->resolveWith($item->id, 'multi_purpose', 'manager:5', 'The accountant said so.');
+
+    expect([$refused::class, $refused->getMessage()])->toBe([ReviewException::class, Lang::get('review_person_only')])
+        ->and($after)->toBe([null, [Reviews::VOUCHER_TREATMENT]])
+        ->and($stored()->value)->toBe('multi_purpose')
+        ->and($stored()->metadata)->toBe(['saved_by' => 'manager:5', 'reason' => 'The accountant said so.'])
+        ->and(($this->reviews)())->toBe([]);
+})->with(['mcp:5', 'agent', 'system', '', 'manager:0', 'manager:', "manager:5\n"]);
+
+it('marks the treatments as decisions for people where aFina knows such a mark', function () {
+    [, $item] = azohoVoucherQuestion($this);
+    $known = defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true);
+
+    expect($item->actions)->toHaveCount(4)
+        ->and(array_map(fn ($action) => $action->toArray()['people_only'] ?? false, $item->actions))->toBe(array_fill(0, 4, $known));
+});
+
+it('refuses the treatment through the agent channel of aFina and takes it from the manager', function () {
+    [, $item, $stored] = azohoVoucherQuestion($this);
+    $app = Container::getInstance();
+    $_SESSION['mgrRole'] = 1;
+
+    try {
+        $input = ['source' => 'zoho', 'id' => $item->id, 'action' => 'promotional', 'reason' => 'The accountant said so.', 'confirm' => true];
+        $agent = new Operations($app, new Access(5, Access::MCP));
+        $refused = [azohoCatch(fn () => $agent->reviewAct($input, true)), azohoCatch(fn () => $agent->reviewAct($input)), azohoCatch(fn () => $agent->reviewResolve($input)),
+            azohoCatch(fn () => $agent->reviewDismiss($input))];
+        $after = [$stored(), ($this->reviews)()];
+        (new Operations($app, new Access(5)))->reviewAct($input);
+    } finally {
+        unset($_SESSION['mgrRole']);
+    }
+
+    expect(array_map(fn (\Throwable $e) => $e::class, $refused))->toBe(array_fill(0, 4, AdminFailure::class))
+        ->and($refused[0]->getMessage())->toContain('Only a person')
+        ->and($after)->toBe([null, [Reviews::VOUCHER_TREATMENT]])
+        ->and($stored()->value)->toBe('promotional')
+        ->and($stored()->metadata['saved_by'])->toBe('manager:5');
+});
 
 it('closes the question by itself when the treatment is mapped by hand', function () {
     ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);

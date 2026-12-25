@@ -19,6 +19,7 @@ use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\PolicyException;
@@ -804,9 +805,22 @@ final class PaymentImporter
             !$payment['customer'] => 'customer',
             $payment['currency'] === '' || $payment['currency'] !== $state['currency'] || $payment['currency'] !== strtoupper($state['order']->currency) => 'currency',
             $payment['amount'] === null => 'amount',
-            $payment['paid_on'] === null || $payment['paid_on'] > $this->clients->clock()->now()->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d') => 'date',
+            $payment['paid_on'] === null || $payment['paid_on'] > $this->today($connection) => 'date',
             default => null,
         };
+    }
+
+    /**
+     * The latest day a payment may have without being an error. In Zoho that is the organization's; a day that has begun on
+     * the website counts too where aFina keeps the website's days. One that has begun in the organization only is no error
+     * either: {@see self::early()} waits for it.
+     */
+    private function today(Connection $connection): string
+    {
+        $now = $this->clients->clock()->now();
+        $day = $now->setTimezone(InvoiceBuilder::zone($connection))->format('Y-m-d');
+
+        return $this->ledger()?->takesDay() ? max($day, SiteDay::of($now)) : $day;
     }
 
     /**
@@ -877,7 +891,8 @@ final class PaymentImporter
         $noon = self::noon($connection, $payment['paid_on']);
         $now = self::now();
         $ledger = $this->ledger();
-        // aFina compares the day a movement is reported with, so for its ledger that is always the day of the local noon, however
+        $daily = $ledger !== null && $ledger->takesDay();
+        // aFina before 0.1.87 compares the day of the time a movement is reported with, so for its ledger that is always the day of the local noon, however
         // early it is read. A time ahead on a later day only reaches a payment already counted: {@see self::early()} holds others back.
         $occurred = Timestamp::format($ledger === null || $noon->format('Y-m-d') === $now->format('Y-m-d') ? min($noon, $now) : $noon);
         // A counted payment's day is told only once Zoho showed another one than recorded: an earlier version could date it a
@@ -889,11 +904,14 @@ final class PaymentImporter
             $occurred = null;
         }
 
+        // The day as Zoho shows it: aFina finds the time for Finance itself, by the website's time zone.
+        $day = $daily && $occurred !== null ? $payment['paid_on'] : null;
+
         try {
             if ($ledger !== null) {
                 // A savepoint, as below.
                 $result = DB::connection()->transaction(fn () => $ledger->observe($connection, $order, $document, $payment['id'], new Money($payment['amount'], $payment['currency']),
-                    $occurred, $method, $kind, $payment['reference'] ?? null, $this->parts($connection)));
+                    $daily ? null : $occurred, $method, $kind, $payment['reference'] ?? null, $this->parts($connection), $day));
 
                 // Kept only where the ledger took the day, so one told before it could is not repeated to it later.
                 $told = $changed && property_exists($row, 'day_changed') && $ledger->asksDay() ? ['day_changed' => true] : [];
@@ -914,14 +932,19 @@ final class PaymentImporter
     }
 
     /**
-     * Whether it is too early to tell aFina's ledger of a payment it has not counted: east of UTC the local day starts before
-     * the UTC day the ledger counts in, and Finance refuses a time ahead.
+     * Whether it is too early to tell aFina's ledger of a payment it has not counted, as Finance refuses a time ahead: its day
+     * has not begun on the website, or with an aFina before 0.1.87, in UTC.
      *
      * @param array<string, mixed> $payment
      */
     private function early(Connection $connection, array $payment): bool
     {
-        return $this->ledger() !== null && $payment['paid_on'] !== null && self::noon($connection, $payment['paid_on'])->format('Y-m-d') > self::now()->format('Y-m-d');
+        if (($ledger = $this->ledger()) === null || $payment['paid_on'] === null) {
+            return false;
+        }
+
+        return $ledger->takesDay() ? !SiteDay::hasBegun($payment['paid_on'])
+            : self::noon($connection, $payment['paid_on'])->format('Y-m-d') > self::now()->format('Y-m-d');
     }
 
     /** Noon of the day in the organization's time zone, but not before that day begins in UTC: more than 12 hours ahead noon is still the day before. */

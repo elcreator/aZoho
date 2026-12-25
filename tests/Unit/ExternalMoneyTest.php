@@ -16,6 +16,9 @@ use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Illuminate\Support\Facades\DB;
 
+/** Where aFina 0.1.87 keeps the days of a movement as the website has them. */
+const AZOHO_SITE_DAY_COLUMNS = ['occurred_on', 'reported_on', 'settled_on', 'day_zone'];
+
 beforeEach(function () {
     if (!class_exists(ExternalMoneyLedger::class)) {
         $this->markTestSkipped('This aFina has no ledger of external money.');
@@ -673,7 +676,8 @@ it('closes its own question about a changed day once aFina has been told the day
  */
 function azohoDatedEarly(): void
 {
-    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-10 22:00:00.000', 'reported_occurred_at' => null, 'settled_occurred_at' => null]);
+    $columns = array_filter(AZOHO_SITE_DAY_COLUMNS, fn (string $column) => \Illuminate\Support\Facades\Schema::hasColumn(ExternalMoneyLedger::TABLE, $column));
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-10 22:00:00.000', 'reported_occurred_at' => null, 'settled_occurred_at' => null] + array_fill_keys($columns, null));
 }
 
 it('tells aFina no day of a payment counted a day early by an earlier version until Zoho shows another one', function () {
@@ -743,6 +747,151 @@ it('tells aFina the day of a payment that still waits there, so it is counted wi
     expect(($this->movements)()[0]->state)->toBe('review')->and(substr((string) ($this->movements)()[0]->occurred_at, 0, 10))->toBe('2026-12-11');
 })->after(fn () => \Illuminate\Support\Carbon::setTestNow())
     ->skip(fn () => !class_exists(ExternalMoneyLedger::class) || !defined(ExternalMoneyLedger::class . '::CASH_REDATED'), 'This aFina does not ask about a changed day.');
+
+/** An organization and a website in time zones of their own. Only for an aFina that counts days at the website. */
+function azohoZones(object $test, string $organization, string $site): void
+{
+    ($test->older)(false);
+
+    if (!class_exists(\Elcreator\aFina\Support\SiteDay::class)) {
+        $test->markTestSkipped('This aFina counts days in UTC.');
+    }
+
+    AzohoTestCore::$config['site_timezone'] = $site;
+    azohoEast($test, $organization);
+}
+
+it('counts a payment dated today at once when the day has begun on the site, whatever the organization\'s day is', function (string $organization, string $site, string $at) {
+    azohoZones($this, $organization, $site);
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    azohoReadAt($this, $at, $invoice);
+
+    expect(($this->captures)())->toBe([12300])->and(($this->row)()->status)->toBe('captured')
+        ->and(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-11', 'day_zone' => $site]);
+
+    azohoReadAt($this, '2026-12-11T12:00:00Z', $invoice);
+    azohoReadAt($this, '2026-12-13T12:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => null, 'reported_on' => null])->and(($this->captures)())->toBe([12300])
+        ->and(($this->open)())->toBe([]);
+})->with([
+    'both east of UTC' => ['Australia/Sydney', 'Australia/Sydney', '2026-12-10T13:01:00Z'],
+    'both at UTC+14' => ['Pacific/Kiritimati', 'Pacific/Kiritimati', '2026-12-10T10:01:00Z'],
+    'the organization is still on the day before' => ['UTC', 'Pacific/Auckland', '2026-12-10T11:01:00Z'],
+    'the site is behind' => ['Australia/Sydney', 'America/New_York', '2026-12-11T05:01:00Z'],
+])->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('waits without a question for a payment whose day has begun for the organization but not on the site', function () {
+    azohoZones($this, 'Australia/Sydney', 'America/New_York');
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    // The 11th in Sydney and in UTC, still 23:59 on the 10th in New York.
+    azohoReadAt($this, '2026-12-11T04:59:00Z', $invoice);
+
+    expect(($this->movements)())->toBe([])->and(($this->captures)())->toBe([])->and(($this->row)()->status)->toBe('waiting')->and(($this->open)())->toBe([])
+        ->and((string) DB::table('azoho_documents')->where('zoho_id', $invoice)->value('payments_next_at'))->toStartWith('2026-12-11 05:09');
+
+    // The scheduled reading alone counts it.
+    azohoReadAt($this, '2026-12-11T05:10:00Z', null);
+
+    expect(($this->captures)())->toBe([12300])->and(($this->movements)()[0]->occurred_on)->toBe('2026-12-11');
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('asks about a payment dated ahead both on the site and for the organization', function () {
+    azohoZones($this, 'UTC', 'Pacific/Auckland');
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-12']);
+    azohoReadAt($this, '2026-12-10T12:00:00Z', $invoice);
+
+    expect(($this->captures)())->toBe([])->and(($this->row)())->toMatchObject(['status' => 'held', 'doubts' => '["block:date"]'])
+        ->and(($this->open)())->toBe(['ZOHO_PAYMENT_DECISION']);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('closes the open question about a payment while its new day has not begun on the site', function () {
+    azohoZones($this, 'Australia/Sydney', 'America/New_York');
+    $invoice = ($this->export)();
+    $payment = ($this->enter)([$invoice => 23.0], o: ['date' => '2026-12-11']);
+    $package = ['payments' => ['import_parts' => false]];
+    azohoReadAt($this, '2026-12-11T06:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('review');
+
+    ($this->edit)('customerpayments', $payment, ['date' => '2026-12-12']);
+    azohoReadAt($this, '2026-12-12T04:00:00Z', $invoice, $package);
+
+    expect(($this->movements)()[0]->state)->toBe('deallocated')->and(($this->captures)())->toBe([])->and(($this->open)())->toBe([]);
+
+    azohoReadAt($this, '2026-12-12T05:30:00Z', null, $package);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'review', 'occurred_on' => '2026-12-12'])->and(($this->captures)())->toBe([]);
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('raises no question after the upgrade about payments reported with noon before it', function (string $organization, string $site) {
+    azohoZones($this, $organization, $site);
+    $package = ['payments' => ['import_parts' => false]];
+    // Before the kernel's migration aZoho reports noon of the organization, as earlier versions did.
+    \Illuminate\Support\Facades\Schema::table(ExternalMoneyLedger::TABLE, fn ($table) => $table->dropColumn(AZOHO_SITE_DAY_COLUMNS));
+    [$counted, $changed, $waiting] = [($this->export)(), ($this->export)('814'), ($this->export)('815')];
+    ($this->enter)([$counted => 123.0], o: ['date' => '2026-12-11']);
+    $moved = ($this->enter)([$changed => 123.0], o: ['date' => '2026-12-11']);
+    ($this->enter)([$waiting => 23.0], o: ['date' => '2026-12-11']);
+    $read = function (string $at) use ($counted, $changed, $waiting, $package): void {
+        array_map($this->touch, [$counted, $changed]);
+        azohoReadAt($this, $at, $waiting, $package);
+        array_map($this->touch, [$counted, $changed, $waiting]);
+        ($this->poll)($package, 0);
+    };
+    $read('2026-12-12T12:00:00Z');
+    ($this->edit)('customerpayments', $moved, ['date' => '2026-12-10']);
+    $read('2026-12-13T12:00:00Z');
+    $states = fn (): array => array_map(fn (object $row) => [$row->state, $row->code, $row->opened_at], ($this->movements)());
+    $events = fn (): int => DB::table(ExternalMoneyLedger::EVENTS)->count();
+    [$before, $told, $captures] = [$states(), $events(), DB::table('afina_payments')->get()->all()];
+
+    expect(array_column($before, 0))->toBe(['adopted', 'adopted', 'review'])->and(array_column($before, 1))->sequence(
+        fn ($code) => $code->toBeNull(), fn ($code) => $code->toBe('EXTERNAL_MONEY_CASH_REDATED'), fn ($code) => $code->not->toBeNull());
+
+    (require AZOHO_AFINA_PATH . '/database/migrations/2027_01_15_000001_add_afina_finance_external_money_site_days.php')->up();
+    $read('2026-12-14T12:00:00Z');
+    $read('2026-12-15T12:00:00Z');
+
+    expect($states())->toBe($before)->and($events())->toBe($told)->and(($this->open)())->toBe([])->and(DB::table('afina_payments')->get()->all())->toEqual($captures);
+})->with([['Australia/Sydney', 'America/New_York'], ['Pacific/Kiritimati', 'Pacific/Pago_Pago'], ['America/Los_Angeles', 'Pacific/Auckland']])
+    ->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('asks nothing about a payment that an earlier aZoho reported to a new aFina with noon, on another day at the site', function (int $told, ?string $code, int $events) {
+    azohoZones($this, 'Australia/Sydney', 'America/Los_Angeles');
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice);
+    // Noon of the 11th in Sydney is still the 10th in Los Angeles.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-11 01:00:00.000', 'occurred_on' => '2026-12-10']);
+    DB::table('azoho_payments')->update(['day_changed' => $told]);
+    azohoReadAt($this, '2026-12-13T12:00:00Z', $invoice);
+    azohoReadAt($this, '2026-12-14T12:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => $code])->and(($this->captures)())->toBe([12300])->and(($this->open)())->toBe([])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'redated')->count())->toBe($events);
+})->with([
+    'its day never changed in Zoho' => [0, null, 0],
+    // aFina kept the wrong day, so the day Zoho shows is asked about, once.
+    'its day changed there and back' => [1, 'EXTERNAL_MONEY_CASH_REDATED', 1],
+])->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
+it('waits for the day in UTC while aFina\'s migration for the website\'s days has not run', function () {
+    azohoZones($this, 'Australia/Sydney', 'Australia/Sydney');
+    \Illuminate\Support\Facades\Schema::table(ExternalMoneyLedger::TABLE, fn ($table) => $table->dropColumn(AZOHO_SITE_DAY_COLUMNS));
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-10T22:00:00Z', $invoice);
+
+    expect(($this->movements)())->toBe([])->and(($this->row)()->status)->toBe('waiting')->and(($this->open)())->toBe([]);
+
+    azohoReadAt($this, '2026-12-11T00:30:00Z', $invoice);
+
+    expect(($this->captures)())->toBe([12300])->and(($this->movements)()[0]->occurred_at)->toStartWith('2026-12-11 00:30');
+})->after(fn () => \Illuminate\Support\Carbon::setTestNow());
 
 it('asks about a changed day itself while aFina\'s migration for the days has not run', function () {
     ($this->older)(false);

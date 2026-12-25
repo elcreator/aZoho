@@ -19,6 +19,7 @@ use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Illuminate\Support\Facades\Schema;
@@ -65,6 +66,8 @@ final class ExternalMoney
 
     private bool $dated = false;
 
+    private bool $daily = false;
+
     /** @param \Closure(): ExternalMoneyLedger $ledger the container's, which carries the recognisers of the shop's receipts */
     private function __construct(private readonly \Closure $ledger, private readonly ExternalReferenceRepository $references)
     {
@@ -107,6 +110,16 @@ final class ExternalMoney
             && ($this->dated = $this->dated || Schema::hasColumns(ExternalMoneyLedger::TABLE, ['reported_occurred_at', 'settled_occurred_at']));
     }
 
+    /**
+     * Whether aFina takes a day without a time and counts days at the website (0.1.87 and its migration run). Before the
+     * migration it would take the day for midnight UTC, which may still be ahead on a site east of UTC.
+     */
+    public function takesDay(): bool
+    {
+        return self::current() && class_exists(SiteDay::class) && property_exists(ExternalMovement::class, 'occurredOn')
+            && ($this->daily = $this->daily || Schema::hasColumns(ExternalMoneyLedger::TABLE, ['occurred_on', 'reported_on', 'settled_on', 'day_zone']));
+    }
+
     /** @internal for tests: act as with an aFina before 0.1.84 (true), or as the installed one (false). */
     public static function olderKernel(bool $older): void
     {
@@ -123,17 +136,20 @@ final class ExternalMoney
      * Reports a payment applied to one invoice of an order.
      *
      * @param string|null $occurredAt null says nothing about the day: the ledger keeps what it has
+     * @param string|null $occurredOn the day (Y-m-d) instead of a time, only where {@see self::takesDay()}
      *
      * @return array{status: string, state: string, movement: string, payment: ?string, code: ?string}
      */
     public function observe(Connection $connection, OrderSnapshot $order, object $document, string $paymentId, Money $money, ?string $occurredAt, string $method, string $kind,
-        ?string $reference, bool $partialAllowed): array
+        ?string $reference, bool $partialAllowed, ?string $occurredOn = null): array
     {
         $invoiceId = (string) $document->zoho_id;
         $target = new AdoptionTarget(self::order($order), PaymentRows::organization($connection), strtoupper($order->currency), $order->total->amount_minor,
             $this->bind($connection, $order, $document), mb_strcut((string) $document->zoho_number, 0, 191));
         $result = ($this->ledger)()->observe(new ExternalMovement(PaymentImporter::SOURCE, $connection->id(), $connection->environment(), PaymentRows::organization($connection),
-            ExternalMovement::PAYMENT, $paymentId, $money, [$target], $invoiceId, partialAllowed: $partialAllowed, occurredAt: $occurredAt, methodCode: $method,
+            ExternalMovement::PAYMENT, $paymentId, $money, [$target], $invoiceId,
+            // An older aFina does not know the argument.
+            ...($occurredOn === null ? [] : ['occurredOn' => $occurredOn]), partialAllowed: $partialAllowed, occurredAt: $occurredAt, methodCode: $method,
             ledgerKind: $kind, reference: $reference === null || trim($reference) === '' ? null : mb_strcut(trim($reference), 0, 191)));
 
         return ['status' => $result->status, 'state' => $result->state, 'movement' => $result->movementId, 'payment' => $result->paymentId, 'code' => $result->code];

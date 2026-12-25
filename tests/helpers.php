@@ -55,7 +55,8 @@ function azohoBoot(bool $migrate = true): Container
     $container->instance('db.schema', $capsule->schema());
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
-    AzohoTestCore::$config = [];
+    // aFina 0.1.87 counts days at the website, else in the zone of the machine.
+    AzohoTestCore::$config = ['site_timezone' => 'UTC'];
     $container->instance(Crypt::class, new Crypt(Crypt::generateKey()));
     $container->singleton(ConnectionRepository::class);
     $container->singleton(\Elcreator\aFina\Reconciliation\Reconciliation::class, azohoReconciliation(...));

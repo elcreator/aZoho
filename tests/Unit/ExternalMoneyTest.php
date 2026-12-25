@@ -860,6 +860,25 @@ it('raises no question after the upgrade about payments reported with noon befor
 })->with([['Australia/Sydney', 'America/New_York'], ['Pacific/Kiritimati', 'Pacific/Pago_Pago'], ['America/Los_Angeles', 'Pacific/Auckland']])
     ->after(fn () => \Illuminate\Support\Carbon::setTestNow());
 
+it('asks nothing about a payment that an earlier aZoho reported to a new aFina with noon, on another day at the site', function (int $told, ?string $code, int $events) {
+    azohoZones($this, 'Australia/Sydney', 'America/Los_Angeles');
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0], o: ['date' => '2026-12-11']);
+    azohoReadAt($this, '2026-12-12T12:00:00Z', $invoice);
+    // Noon of the 11th in Sydney is still the 10th in Los Angeles.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-11 01:00:00.000', 'occurred_on' => '2026-12-10']);
+    DB::table('azoho_payments')->update(['day_changed' => $told]);
+    azohoReadAt($this, '2026-12-13T12:00:00Z', $invoice);
+    azohoReadAt($this, '2026-12-14T12:00:00Z', $invoice);
+
+    expect(($this->movements)()[0])->toMatchObject(['state' => 'adopted', 'code' => $code])->and(($this->captures)())->toBe([12300])->and(($this->open)())->toBe([])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'redated')->count())->toBe($events);
+})->with([
+    'its day never changed in Zoho' => [0, null, 0],
+    // aFina kept the wrong day, so the day Zoho shows is asked about, once.
+    'its day changed there and back' => [1, 'EXTERNAL_MONEY_CASH_REDATED', 1],
+])->after(fn () => \Illuminate\Support\Carbon::setTestNow());
+
 it('waits for the day in UTC while aFina\'s migration for the website\'s days has not run', function () {
     azohoZones($this, 'Australia/Sydney', 'Australia/Sydney');
     \Illuminate\Support\Facades\Schema::table(ExternalMoneyLedger::TABLE, fn ($table) => $table->dropColumn(AZOHO_SITE_DAY_COLUMNS));

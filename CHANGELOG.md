@@ -8,7 +8,8 @@ All notable changes to this package are recorded here. The format follows
 **A payment counts when its day begins on the site.** With aFina 0.1.87 and its migrations run, a payment entered in Zoho with
 today's date counts at once when that day has begun in the website's time zone, instead of waiting for it to begin in UTC. When the
 organization in Zoho has another time zone, the website's day decides: a payment whose day has not begun on the site yet waits
-without a question. Payments reported before the update raise no question about their day. With an older aFina nothing changes. See
+without a question. Payments reported before the update raise no question about their day; update aZoho together with aFina, as an
+earlier aZoho on aFina 0.1.87 can report a neighbouring day on a site many hours away. With an older aFina nothing changes. See
 [With aFina's ledger of external money](docs/payments.md#with-afinas-ledger-of-external-money).
 
 **A changed day is left to aFina.** With aFina 0.1.86 and its migrations run, another day in Zoho for a counted payment is asked

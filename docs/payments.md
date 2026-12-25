@@ -237,7 +237,9 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
     the new day;
   - a day that has begun for neither is a date ahead, which aZoho asks you about.
 
-  Payments reported before the update raise no question about their day.
+  Payments reported before the update raise no question about their day. One exception: an earlier aZoho on aFina 0.1.87 told it
+  noon, which on a site many hours away can fall on the day before or after. If the day of such a payment also changed in Zoho,
+  aFina asks about it once more; settle it there. Update aZoho together with aFina to avoid it.
 - With an older aFina, or before its migrations have run, the ledger is told noon of the day in the organization's time zone, the
   same at every reading (more than 12 hours ahead of UTC: the start of that day in UTC). Where that time zone is ahead of UTC, a
   new payment waits until its day begins in UTC, and one moved to such a day leaves aFina's *Reviews* until then (an aFina before

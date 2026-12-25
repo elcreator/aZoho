@@ -86,8 +86,17 @@ invoice in Zoho with your accountant, enter the payment there unless the card wa
 
 Nothing of the order goes to Zoho that is not there yet: no invoice, no payment, also none of its other payments. aFina's **Reviews**
 asks *A gift card paid an order and it is not known how it is treated*. Choose one of the four treatments with your accountant; it holds for this one payment
-and is kept as an `azoho.voucher_treatment` mapping of the payment id. The deliveries go on by themselves. Classifying the card later in
-the gift card package changes nothing for a payment already made.
+and is kept as an `azoho.voucher_treatment` mapping of the payment id, with the person and the reason. The deliveries go on by themselves.
+
+A person decides this, signed in to the manager: the invoice and the payment are booked by it. An AI agent sees the question in
+`afina.review.list` and can suggest an answer to you, but aZoho refuses its decision with every version of aFina. With aFina 0.1.86 or newer
+the four choices are also marked `people_only` for agents.
+
+[The import](mappings.md#import-and-export) of a mappings file, on the console or by `azoho:connections:sync`, neither sets nor changes a
+treatment. This does not guard aFina's own mapping store: whoever may save mappings there, an agent with that right included
+(`afina.mapping.save`), can still write the mapping itself. Leave this one to a person there, too.
+
+Classifying the card later in the gift card package changes nothing for a payment already made.
 
 If your site has its own minimisation policy in aFina for the consumer `azoho/<connection>/payments.v1`, allow `/treatment/role`,
 `/treatment/voucher_treatment` and `/treatment/movement_ref` in it. Without the first two every such card is unknown and waits

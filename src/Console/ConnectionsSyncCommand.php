@@ -39,9 +39,13 @@ class ConnectionsSyncCommand extends Command
             $file = is_array($declaration) && is_string($declaration['mappings_file'] ?? null) ? $declaration['mappings_file'] : '';
 
             if ($file !== '' && str_starts_with($report[(string) $key] ?? 'skipped', 'skipped') === false) {
-                [$ok, $line] = $this->mappingsFile($connections, $importer, (string) $key, $file);
+                [$ok, $line, $left] = $this->mappingsFile($connections, $importer, (string) $key, $file) + [2 => []];
                 $failed = $failed || !$ok;
                 $this->line("[azoho:connections:sync] {$key}: {$line}");
+
+                foreach ($left as $skipped) {
+                    $this->line("[azoho:connections:sync] {$key}: skipped: {$skipped}");
+                }
             }
         }
 
@@ -52,7 +56,7 @@ class ConnectionsSyncCommand extends Command
         return $failed ? self::FAILURE : self::SUCCESS;
     }
 
-    /** @return array{0: bool, 1: string} success and the report line */
+    /** @return array{0: bool, 1: string, 2?: list<string>} success, the report line and the rows left to a person */
     private function mappingsFile(ZohoConnections $connections, ?MappingImporter $importer, string $key, string $file): array
     {
         $path = preg_match('~^([A-Za-z]:)?[/\\\\]~', $file) === 1 || !defined('EVO_BASE_PATH') ? $file : rtrim(EVO_BASE_PATH, '/\\') . '/' . ltrim($file, '/\\');
@@ -87,6 +91,6 @@ class ConnectionsSyncCommand extends Command
 
         $from = $result['file_connection'] !== null ? ", written for {$result['file_connection']}" : '';
 
-        return [true, "mappings file imported ({$result['created']} new, {$result['updated']} changed, {$result['unchanged']} unchanged{$from})"];
+        return [true, "mappings file imported ({$result['created']} new, {$result['updated']} changed, {$result['unchanged']} unchanged{$from})", $result['left_to_person']];
     }
 }

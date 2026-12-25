@@ -18,8 +18,9 @@ use Illuminate\Support\Facades\DB;
  *
  * Every row is checked first (MappingDomains); one error, or with `$strict` one warning, and
  * nothing is written. A dry run reports what an import would do and writes nothing. Rows that
- * another manager owns (`managed_by` config or hosted) are skipped and reported. The rows are
- * written in one transaction.
+ * another manager owns (`managed_by` config or hosted) are skipped and reported. A gift card
+ * treatment that is new or differs from the stored one is never written: a file names no person,
+ * and only a person decides it. The rows are written in one transaction.
  */
 final class MappingImporter
 {
@@ -32,7 +33,7 @@ final class MappingImporter
      * @param Connection|null $target the connection to import into, which wins over the file's own key (copying
      *     mappings between connections); null takes the file's key, or the default scope when the file has none
      * @return array{connection: ?string, file_connection: ?string, environment: string, applied: bool, dry_run: bool,
-     *     created: int, updated: int, unchanged: int, skipped: list<string>, warnings: list<string>, errors: list<string>}
+     *     created: int, updated: int, unchanged: int, skipped: list<string>, left_to_person: list<string>, warnings: list<string>, errors: list<string>}
      *     `file_connection` is the file's key when the target overrode it, else null
      * @throws ValidationException MAPPINGS_FILE when the file's format or connection does not fit
      */
@@ -45,7 +46,7 @@ final class MappingImporter
         $environment = $target?->environment() ?? $environment;
         $report = ['connection' => $target?->accountKey(), 'file_connection' => $chosen !== null && $named !== null && $named !== $chosen->accountKey() ? $named : null,
             'environment' => $environment, 'applied' => false, 'dry_run' => $dryRun,
-            'created' => 0, 'updated' => 0, 'unchanged' => 0, 'skipped' => [], 'warnings' => [], 'errors' => []];
+            'created' => 0, 'updated' => 0, 'unchanged' => 0, 'skipped' => [], 'left_to_person' => [], 'warnings' => [], 'errors' => []];
         $snapshot = is_array($target?->config()['org_snapshot'] ?? null) ? $target->config()['org_snapshot'] : null;
         $keys = array_map(static fn (Connection $c) => $c->accountKey(), $this->connections->all());
         $rows = [];
@@ -85,6 +86,12 @@ final class MappingImporter
                     continue;
                 }
 
+                if ($domain === MappingDomains::VOUCHER_TREATMENT) {
+                    $report['left_to_person'][] = "{$domain} {$key}: not imported, a person decides this in aFina's Reviews";
+
+                    continue;
+                }
+
                 if ($existing !== null && $existing->managedBy !== 'local') {
                     $report['skipped'][] = "{$domain} {$key}: managed by {$existing->managedBy}";
 
@@ -105,7 +112,7 @@ final class MappingImporter
             // A concurrent edit of the same row: nothing of this import was kept.
             $report['errors'][] = $e->getMessage();
             $report['created'] = $report['updated'] = $report['unchanged'] = 0;
-            $report['skipped'] = [];
+            $report['skipped'] = $report['left_to_person'] = [];
 
             return $report;
         }

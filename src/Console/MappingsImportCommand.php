@@ -67,7 +67,7 @@ class MappingsImportCommand extends Command
             $this->line("[azoho:mappings:import] warning: {$line}");
         }
 
-        foreach ($report['skipped'] as $line) {
+        foreach ([...$report['skipped'], ...$report['left_to_person']] as $line) {
             $this->line("[azoho:mappings:import] skipped: {$line}");
         }
 

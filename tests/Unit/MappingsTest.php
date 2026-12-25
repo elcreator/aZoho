@@ -231,3 +231,45 @@ it('imports a declared mappings file on azoho:connections:sync once per content'
         ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'EUR', $kit))->toBe('9000000000101')
         ->and($kit->config()['mappings_file_sha256'])->toBe(hash_file('sha256', $path));
 });
+
+it('leaves a new or other gift card treatment to a person in azoho:mappings:import', function () {
+    $domain = MappingDomains::VOUCHER_TREATMENT;
+    azohoMapping($domain, 'pay-same', 'promotional', $this->sk->id());
+    azohoMapping($domain, 'pay-other', 'multi_purpose', $this->sk->id());
+    $path = AZOHO_TEST_ROOT . '/treatments.json';
+    file_put_contents($path, json_encode(($this->file)([
+        $domain => ['pay-same' => 'promotional', 'pay-other' => 'single_purpose', 'pay-new' => 'customer_credit'],
+        'azoho.currency' => ['EUR' => '9000000000101'],
+    ])));
+    $run = fn (array $options) => ($this->run)(new MappingsImportCommand(), ['file' => $path] + $options, $this->services['connections'], $this->resolvers['importer']);
+
+    [$dryCode, $dry] = $run(['--dry-run' => true]);
+    [$code, $out] = $run([]);
+
+    $skipped = "[azoho:mappings:import] skipped: {$domain} pay-other: not imported, a person decides this in aFina's Reviews\n"
+        . "[azoho:mappings:import] skipped: {$domain} pay-new: not imported, a person decides this in aFina's Reviews\n"
+        . '[azoho:mappings:import] shop-eu (live): ';
+
+    expect([$dryCode, $code])->toBe([0, 0])
+        ->and($dry)->toBe($skipped . 'dry run, 1 new, 0 changed, 1 unchanged.')
+        ->and($out)->toBe($skipped . 'imported, 1 new, 0 changed, 1 unchanged.')
+        ->and($this->mappings->resolve($domain, 'pay-other', $this->sk))->toBe('multi_purpose')
+        ->and($this->mappings->resolve($domain, 'pay-new', $this->sk))->toBeNull()
+        ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'EUR', $this->sk))->toBe('9000000000101');
+});
+
+it('leaves a gift card treatment of a declared mappings file to a person on azoho:connections:sync', function () {
+    $path = AZOHO_TEST_ROOT . '/kit.treatments.json';
+    file_put_contents($path, json_encode(['version' => 1, 'connection' => null, 'mappings' => [
+        MappingDomains::VOUCHER_TREATMENT => ['pay-new' => 'promotional'], 'azoho.currency' => ['EUR' => '9000000000101']]]));
+    Container::getInstance()->make('config')->set('cms.settings.aZoho.connections', ['kit' => ['data_centre' => 'eu', 'mappings_file' => $path]]);
+
+    [$code, $out] = ($this->run)(new ConnectionsSyncCommand(), [], $this->services['connections'], $this->resolvers['importer']);
+    $kit = $this->services['connections']->findByKey('kit');
+
+    expect($code)->toBe(0)
+        ->and($out)->toBe("[azoho:connections:sync] kit: created\n[azoho:connections:sync] kit: mappings file imported (1 new, 0 changed, 0 unchanged)\n"
+            . "[azoho:connections:sync] kit: skipped: azoho.voucher_treatment pay-new: not imported, a person decides this in aFina's Reviews")
+        ->and($this->mappings->resolve(MappingDomains::VOUCHER_TREATMENT, 'pay-new', $kit))->toBeNull()
+        ->and($this->mappings->resolve(MappingDomains::CURRENCY, 'EUR', $kit))->toBe('9000000000101');
+});

@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A person decides how a gift card is treated.** The question about a gift card of unknown treatment in aFina's Reviews takes its answer
+from a person signed in to the manager only, because the invoice and the payment are booked by it. An AI agent still sees the question;
+its decision is refused with every supported aFina, and with aFina 0.1.86 or newer the choices are marked `people_only`. The mapping keeps
+who decided and why. Decisions taken earlier stay as they are. `azoho:mappings:import` and a declared `mappings_file` no longer set or
+change a treatment: such rows are skipped and listed, the other rows are imported as before. See [A card of unknown treatment](docs/payments.md#a-card-of-unknown-treatment).
+
 **A payment counts when its day begins on the site.** With aFina 0.1.87 and its migrations run, a payment entered in Zoho with
 today's date counts at once when that day has begun in the website's time zone, instead of waiting for it to begin in UTC. When the
 organization in Zoho has another time zone, the website's day decides: a payment whose day has not begun on the site yet waits

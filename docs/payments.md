@@ -92,8 +92,9 @@ A person decides this, signed in to the manager: the invoice and the payment are
 `afina.review.list` and can suggest an answer to you, but aZoho refuses its decision with every version of aFina. With aFina 0.1.86 or newer
 the four choices are also marked `people_only` for agents.
 
-This guards the question in Reviews. Whoever may save mappings in aFina, an agent with that right included (`afina.mapping.save`), or runs
-[the import](mappings.md#import-and-export) on the console can still write the mapping itself: leave this one to a person there, too.
+[The import](mappings.md#import-and-export) of a mappings file, on the console or by `azoho:connections:sync`, neither sets nor changes a
+treatment. This does not guard aFina's own mapping store: whoever may save mappings there, an agent with that right included
+(`afina.mapping.save`), can still write the mapping itself. Leave this one to a person there, too.
 
 Classifying the card later in the gift card package changes nothing for a payment already made.
 

@@ -46,8 +46,13 @@ skipped and listed. Importing the same file twice changes nothing. Without `--co
 connection it names; with it, the named target wins, so an export of one connection can be copied to another (the
 command says so).
 
+A [gift card treatment](payments.md#a-card-of-unknown-treatment) (`azoho.voucher_treatment`) is never set or changed by a file, because
+a file names no person. The import skips each row that is new or differs from the stored one, lists its key and says that a person decides
+it in aFina's Reviews; the other rows are imported. A row equal to the stored one counts as unchanged. So an export copied to another
+connection or site does not carry these decisions.
+
 A connection declared in the config can name a `mappings_file` (relative to the site root). `azoho:connections:sync`
-imports it whenever its content changes.
+imports it whenever its content changes. Skipped rows are listed by the run that imports the file.
 
 One scope can hold up to 5,000 aZoho mappings for import and export, because the kernel lists mappings without a
 domain filter or paging; a larger scope is refused with `AZOHO_MAPPINGS_TOO_MANY`. A mapping screen follows with

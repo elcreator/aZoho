@@ -327,9 +327,10 @@ it('withdraws the accountant\'s credit note voided in Zoho and records the one m
         ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $withdrawn->settlements))->toBe([[Settlement::REFUND, $refundId, 12300]])
         // Only an aFina that frees the refund of a withdrawn correction (ACC-12y) lets the replacement be settled by it.
         ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $issued->settlements))->toBe(azohoFreesWithdrawnRefund() ? [[Settlement::REFUND, $refundId, 12300]] : [])
-        // What waits in the ledger: the withdrawn one's settlement for a person, and, where the refund stays with it, the replacement's too.
+        // What waits in the ledger: the withdrawn one's settlement for a person, until an aFina sees that the replacement took it over,
+        // and, where the refund stays with the withdrawn one, the replacement's too.
         ->and(array_map(fn ($d) => [$d->kind, $d->code, $d->correctionId, $d->amountMinor], (new CorrectionQueries())->position($this->original)->duties))->toBe(array_merge(
-            [['review', 'withdrawn_settled', $withdrawn->id, 12300]], azohoFreesWithdrawnRefund() ? [] : [['settlement_due', null, $issued->id, 12300]]))
+            azohoSeesRefundTakenOver() ? [] : [['review', 'withdrawn_settled', $withdrawn->id, 12300]], azohoFreesWithdrawnRefund() ? [] : [['settlement_due', null, $issued->id, 12300]]))
         // aZoho's own task is closed and none of its reviews waits.
         ->and(DB::table(Reviews::TABLE)->pluck('status')->unique()->values()->all())->toBe([Reviews::RESOLVED]);
 });
@@ -940,6 +941,12 @@ function azohoSettlements(CorrectionRecord $correction): array
 function azohoFreesWithdrawnRefund(): bool
 {
     return method_exists(Settlement::class, 'refundId');
+}
+
+/** Whether the review of a withdrawn correction closes once standing ones use the whole refund (aFina 0.1.87), told by a method that came with it. */
+function azohoSeesRefundTakenOver(): bool
+{
+    return method_exists(CorrectionLedger::class, 'identifySettlement');
 }
 
 /** The invoice in Zoho with its shipping line at 5%: 100.00 at 23% and 23.00 at 5%, prices with tax. */

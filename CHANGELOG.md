@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A request in flight stays one when the website's time zone changes.** Before it voids a draft, aZoho waits up to 10 minutes for a
+sending of the invoice that got no answer. After a change of the time zone to one further east it could take that sending for settled at
+once. With aFina 0.1.89 and its migrations run, aZoho counts from the moment aFina keeps; after a change to a zone further west it can
+wait longer, by up to the hours between the two zones. Stop the workers while you update. With an older aFina nothing changes. See
+[When the order is cancelled](docs/invoices.md#when-the-order-is-cancelled).
+
 **A person decides how a gift card is treated.** The question about a gift card of unknown treatment in aFina's Reviews takes its answer
 from a person signed in to the manager only, because the invoice and the payment are booked by it. An AI agent still sees the question;
 its decision is refused with every supported aFina, and with aFina 0.1.86 or newer the choices are marked `people_only`. The mapping keeps

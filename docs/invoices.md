@@ -168,7 +168,9 @@ sent, not longer.
 An export that is running when the order is cancelled, whether by an event, a payment or by hand, reads the order once more right before
 it creates the invoice and right before it sends it, and stops when the order is cancelled. When the request was on its way already,
 the cancellation is retried by itself until it can see what became of it, then decides by the table above. After a request
-that got no answer and left no trace in Zoho, that takes up to 10 minutes plus the pause to the next retry.
+that got no answer and left no trace in Zoho, that takes up to 10 minutes plus the pause to the next retry. With aFina 0.1.89 or later (with
+its migrations run) a change of the website's time zone meanwhile does not end that wait early; after a change to a zone further west it can
+last longer, by up to the hours between the two zones.
 
 An order taken back while its cancellation is being handled keeps its invoice: aZoho reads the order once more right before it
 voids. When the void was on its way already, the change that took the order back looks again every minute, until the invoice is void

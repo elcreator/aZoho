@@ -13,6 +13,7 @@ use Elcreator\aFina\Operations\OperationNotSentException;
 use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\OperationTimes;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aZoho\Exceptions\AZohoException;
@@ -75,10 +76,13 @@ final class ZohoOperations
      */
     public function open(array $keys): bool
     {
-        return DB::table('afina_operations')->whereIn('idempotency_key', $keys)
-            ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value])
-            ->where('last_dispatched_at', '>=', Carbon::now()->subSeconds(self::LANDING_SECONDS))
-            ->exists();
+        $open = DB::table('afina_operations')->whereIn('idempotency_key', $keys)
+            ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value]);
+
+        // Before aFina 0.1.89 only the local time of the website is kept, which a change of its time zone shifts.
+        return class_exists(OperationTimes::class)
+            ? $open->get()->contains(static fn (object $row) => self::mayStillLand(OperationTimes::lastDispatchedAt($row)))
+            : $open->where('last_dispatched_at', '>=', Carbon::now()->subSeconds(self::LANDING_SECONDS))->exists();
     }
 
     /**

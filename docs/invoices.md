@@ -106,6 +106,7 @@ the **E-mail** tab of aFina, for live and test separately. `invoice.send_email` 
 aFina newer than 0.1.93 shows it as sent elsewhere, whoever sends; an older one only stops Zoho, with `EMAIL_SENT_IN_ZOHO`. Use **Send again** if
 the buyer still needs it. aZoho goes by Zoho's `is_emailed`, and only for an invoice it did not mark as sent itself: whether marking sets that too
 is not known. So with `invoice.mark_sent` on, the default, an invoice that somebody also e-mails from Zoho may reach the buyer twice.
+aZoho looks when it fetches the PDF and at each status check, not at the moment aFina sends: what is e-mailed in Zoho in between is not seen in time.
 
 **The PDF on request.** An aFina newer than 0.1.93 asks for a PDF that is still missing, also for an e-mail that a person sends again. aZoho then fetches it again
 even if it had given up: at once for another e-mail, after 6 hours for the same one. A PDF that an erasure removed is not fetched again.

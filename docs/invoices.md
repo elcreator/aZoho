@@ -93,7 +93,7 @@ the **E-mail** tab of aFina, for live and test separately. `invoice.send_email` 
 
 - **An e-mail never finalizes an invoice.** In Zoho, emailing a draft would. So the e-mail goes out only after the invoice was
   finalized: by `invoice.mark_sent`, by a payment that opens it, or by a person in Zoho. aZoho finds the last one with the
-  [status check](status.md) or at the next export or payment of the order. aFina gives an e-mail up 3 days after it learned of the issue.
+  [status check](status.md) or when the order changes or is paid. aFina gives an e-mail up 3 days after it learned of the issue.
 - **On payment.** The e-mail about an invoice issued on payment waits up to an hour for the payment to be recorded in Zoho. Not when `payments.export` is off.
 - **Not e-mailed:** credit notes, the invoice of a cancelled order, and one that belongs to another contact in Zoho than the customer of the order.
 

@@ -54,13 +54,14 @@ it('is ready when every point is met, and calls no Zoho for it', function () {
         ->and($this->fake->calls())->toBe([]);
 });
 
-it('says that the old e-mail setting has no effect once aFina decides, without stopping the export', function (bool $set, bool $decided, bool $said) {
+it('says that the old e-mail setting has no effect once aFina decides, without stopping the export', function (bool $set, bool $decided, bool $said, bool $own = false) {
     azohoReadyMappings(azohoConnections()->get($this->id));
-    $readiness = azohoReadiness($this->services['connections'], new Clock(fn () => $this->fake->now()), ['invoice' => ['send_email' => $set]], mailsDecided: $decided)->check(azohoConnections()->get($this->id));
+    $own && ($this->change)(static fn (array $s) => ['azoho' => ['invoice.send_email' => $set]] + $s);
+    $readiness = azohoReadiness($this->services['connections'], new Clock(fn () => $this->fake->now()), $own ? [] : ['invoice' => ['send_email' => $set]], mailsDecided: $decided)->check(azohoConnections()->get($this->id));
 
     expect(array_filter($readiness->items, fn (ReadinessItem $item) => $item->key === 'buyer_mails') !== [])->toBe($said)
         ->and($readiness->ready())->toBeTrue();
-})->with(['on' => [true, true, true], 'off' => [false, true, false], 'older aFina' => [true, false, false]]);
+})->with(['on' => [true, true, true], 'on for the connection only' => [true, true, true, true], 'off' => [false, true, false], 'older aFina' => [true, false, false]]);
 
 it('names what a freshly connected connection lacks', function () {
     expect(array_map(fn (ReadinessItem $item) => $item->key, ($this->check)()->missing()))->toBe(['currencies', 'payment_methods', 'taxes', 'accounts'])

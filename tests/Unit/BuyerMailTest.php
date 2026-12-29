@@ -340,6 +340,31 @@ it('makes up for a run that ended before aFina was told, or while the migrations
     expect($this->shop->reads)->toBe($reads);
 })->with(['ended' => [true], 'not migrated' => [false]]);
 
+it('tells aFina outside every database transaction', function (string $path) {
+    $this->package = ['invoice' => ['mark_sent' => false]];
+    ($this->ledger)();
+    ($this->export)();
+    $levels = [];
+    $this->app->bind('azoho.test.mails', function () use (&$levels) {
+        $levels[] = DB::transactionLevel();
+
+        return $this->mail;
+    });
+    $exporter = fn () => azohoInvoices($this->services, $this->shop, $this->package)['exporter'];
+    $path === 'open' || ($this->edit)(['status' => 'sent']);
+    // An unchanged order whose invoice is a draft as far as aZoho knows is not read from Zoho; the poll finds that one.
+    $path === 'export' && $this->shop->orders['813'] = azohoSimpleOrder(['reference' => 'DEMO-813-B']);
+    ($this->travel)(3600);
+    match ($path) {
+        'export' => ($this->export)(),
+        'open' => $exporter()->openForPayment($this->shop->orders['813'], $this->connection),
+        'refresh' => $exporter()->refresh($this->connection, ($this->id)()),
+        'poll' => ($this->poll)(),
+    };
+
+    expect(array_values(array_unique($levels)))->toBe([0])->and(($this->row)()?->status)->toBe('waiting');
+})->with(['export', 'open', 'refresh', 'poll']);
+
 it('shows the e-mail among the writes of its order in the Sync log', function () {
     ($this->ledger)();
     ($this->export)();

@@ -31,7 +31,8 @@ For each connection the tab lists what the invoice export needs and links to whe
 | Order routing | Without `azoho.route` mappings, no other connection of the environment exports. With them, one leads to this connection and none names a connection that does not exist. |
 
 Two more points always show as **Not confirmed** and never block, because aZoho has nothing to check them with yet: your
-accountant's approval of the tax mappings, and how you handle deposits.
+accountant's approval of the tax mappings, and how you handle deposits. A third, **Invoice e-mails**, shows while `invoice.send_email` is on
+and aFina decides about e-mails, so that the setting [has no effect](invoices.md#e-mails-to-the-buyer).
 
 What the check cannot see:
 

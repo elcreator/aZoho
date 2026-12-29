@@ -79,6 +79,13 @@ it('hands Zoho to aFina as a sender of e-mails once aFina asks, and only while t
     expect($this->app->make(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class)->get('zoho') !== null)->toBe($enabled);
 })->with([true, false]);
 
+it('registers the job that fetches the PDF of an invoice', function () {
+    $this->app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    (new aZohoServiceProvider($this->app))->register();
+
+    expect($this->app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)->has('azoho.invoice_pdf'))->toBeTrue();
+});
+
 it('registers its translations and migrations on boot', function () {
     $paths = [];
     $this->app->instance('translator', new Translator(new FileLoader(new Filesystem(), azohoPath('lang')), 'en'));

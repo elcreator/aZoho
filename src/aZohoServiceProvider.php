@@ -6,6 +6,7 @@ namespace Elcreator\aZoho;
 
 use Elcreator\aFina\BuyerMail\BuyerMails;
 use Elcreator\aFina\BuyerMail\BuyerMailSenders;
+use Elcreator\aFina\BuyerMail\ProvidesDocumentFile;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -14,6 +15,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
@@ -68,6 +70,7 @@ use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceMails;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
+use Elcreator\aZoho\Invoices\ZohoMailFiles;
 use Elcreator\aZoho\Invoices\ZohoMailSender;
 use Elcreator\aZoho\Items\ItemResolver;
 use Elcreator\aZoho\Issuer\AnswerWatch;
@@ -459,7 +462,9 @@ class aZohoServiceProvider extends ServiceProvider
         }
 
         // By name: an older aFina has no such class, and the callback never runs.
-        $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, $app) => $senders->register($app->make(ZohoMailSender::class)));
+        $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, $app) => $senders->register(interface_exists(ProvidesDocumentFile::class)
+            ? new ZohoMailFiles($app->make(ZohoMailSender::class), $app->make(ZohoConnections::class), $app->make(DocumentQueries::class), $app->make(InvoiceMails::class))
+            : $app->make(ZohoMailSender::class)));
         $this->whenResolved(ReconciliationSources::class, static fn (ReconciliationSources $sources, $app) => $sources->get(ZohoConnections::PROVIDER) ?? $sources->add(
             new ZohoReconciliationSource(static fn () => $app->make(InvoiceLedger::class), $app->make(ZohoClientFactory::class), $app->make(ConnectionRepository::class)),
         ));

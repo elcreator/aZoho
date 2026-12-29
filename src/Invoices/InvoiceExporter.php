@@ -882,9 +882,15 @@ final class InvoiceExporter
             return;
         }
 
+        $operation = $mail ? self::EMAIL : self::MARK_SENT;
+
+        // Somebody finalized it in Zoho. An operation would say that aZoho did, and InvoiceMails goes by that.
+        if (!$open && !$this->operations->unsettled([$this->key($order, $connection, $operation)])) {
+            return;
+        }
+
         $client = $this->clients->forConnection($connection);
         $path = '/invoices/' . rawurlencode($reference->externalId);
-        $operation = $mail ? self::EMAIL : self::MARK_SENT;
         $ticket = $open ? $this->ledger->begin($seen, $this->key($order, $connection, $operation)) : null;
         $cancelled = new PolicyException(self::SKIPPED_STATUS, 'The order is not exportable any more.');
         $lost = false;

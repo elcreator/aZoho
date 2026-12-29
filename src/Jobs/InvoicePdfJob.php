@@ -4,6 +4,7 @@
 
 namespace Elcreator\aZoho\Jobs;
 
+use Carbon\Carbon;
 use Elcreator\aFina\BuyerMail\BuyerMail;
 use Elcreator\aFina\BuyerMail\BuyerMails;
 use Elcreator\aFina\Commerce\NotFoundException;
@@ -20,6 +21,8 @@ use Elcreator\aFina\Jobs\JobHandlerInterface;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFina\Jobs\JobStatus;
+use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Elcreator\aZoho\Connections\ZohoConnections;
@@ -34,6 +37,7 @@ use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Invoices\InvoiceMails;
 use Elcreator\aZoho\Orders\OrderSource;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The `azoho.invoice_pdf` job: fetches the PDF of an invoice that aFina itself is to e-mail, once, and attaches it to the
@@ -48,6 +52,9 @@ final class InvoicePdfJob implements JobHandlerInterface
 
     /** Until it is asked again whether the connection is active, which asks Zoho nothing. */
     private const WAIT_SECONDS = 300;
+
+    /** How long one that gave up is not begun again for the same e-mail, which aFina asks for every 15 minutes: the longest pause between two tries. */
+    private const AGAIN_SECONDS = 21600;
 
     public function __construct(
         private readonly InvoiceMails $mails,
@@ -71,7 +78,7 @@ final class InvoicePdfJob implements JobHandlerInterface
         return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'invoice_id' => $invoiceId, 'mail_id' => $mail->id],
             new ExecutionContext('azoho', $connection->id(), $connection->environment()), $connection->id() . ':' . $invoiceId,
             $mail->reason !== BuyerMail::AWAITS_PAYMENT ? '' : gmdate(DATE_ATOM, strtotime($document->issuedAt ?? $document->createdAt) + BuyerMails::PAID_WAIT_SECONDS),
-            retryPolicy: new RetryPolicy(24, 300, 21600), principal: PrincipalReference::system('azoho'));
+            retryPolicy: new RetryPolicy(24, 300, self::AGAIN_SECONDS), principal: PrincipalReference::system('azoho'));
     }
 
     /** Whether the document has a PDF, also one whose content an erasure removed: that one does not come back. */
@@ -79,6 +86,21 @@ final class InvoicePdfJob implements JobHandlerInterface
     {
         return array_filter([...$document->filesOf(DocumentFile::ORIGINAL), ...$document->filesOf(DocumentFile::VISUAL)],
             static fn (DocumentFile $file) => $file->mime === 'application/pdf') !== [];
+    }
+
+    /** Whether the last job of the invoice is about the same e-mail and still goes on, or gave up a short while ago. */
+    public static function recent(JobRequest $request): bool
+    {
+        $last = MetadataJob::lastRow(self::TYPE, $request->deduplicationKey);
+
+        if ($last === null) {
+            return false;
+        }
+
+        $payload = JobTable::decode(DB::table(JobTable::TABLE)->where('id', $last->id)->value('payload'));
+
+        return ($payload['mail_id'] ?? null) === $request->payload['mail_id'] && (in_array($last->status, JobStatus::ACTIVE, true)
+            || (in_array($last->status, [JobStatus::DEAD, JobStatus::CANCELLED], true) && Carbon::parse($last->updated_at)->addSeconds(self::AGAIN_SECONDS)->isFuture()));
     }
 
     public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
@@ -114,6 +136,12 @@ final class InvoicePdfJob implements JobHandlerInterface
 
             // aFina sends what is attached to the buyer of the order, so it must not be the invoice of somebody else.
             $this->invoices->assertCustomer($this->orders->get($mail->order->localId), $connection, InvoiceExporter::described($invoice));
+
+            if ($this->mails->seen($connection, $mail->order->localId, $invoice, $mail)) {
+                return $this->mails->ledger()?->find($mail->id)?->status === BuyerMail::WAITING
+                    ? JobOutcome::retry('The invoice was e-mailed in Zoho, and aFina could not be told yet.') : JobOutcome::succeeded(['skipped' => 'sent_elsewhere']);
+            }
+
             $pdf = $this->clients->forConnection($connection)->pdf('/invoices/' . rawurlencode($invoiceId), self::MAX_BYTES);
 
             if ($pdf === null) {

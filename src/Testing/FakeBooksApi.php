@@ -496,6 +496,10 @@ final class FakeBooksApi
                     $invoice = self::withInvoiceStatus($invoice);
                 }
 
+                if ($this->fake->markingSetsEmailed) {
+                    $invoice['is_emailed'] = true;
+                }
+
                 $message = 'Invoice status has been changed to Sent.';
                 break;
             case 'void':

@@ -10,6 +10,7 @@ use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Jobs\JobRequest;
@@ -63,6 +64,29 @@ final class InvoiceMails
         return ZohoOperations::key($connection->id(), 'invoice.email', $source . '.order-' . $order);
     }
 
+    /**
+     * Whether Zoho shows that somebody e-mailed the invoice without aZoho. Marking it as sent may set the flag too (to verify), so
+     * it says nothing once aZoho marked the invoice as sent or had it e-mailed, or may have. Nor about an e-mail that a person has sent again.
+     *
+     * @param array<string, mixed> $invoice as Zoho has it now
+     */
+    public static function emailedElsewhere(ZohoOperations $operations, Connection $connection, OrderSnapshot $order, array $invoice, ?BuyerMail $mail = null): bool
+    {
+        $email = self::oldKey($connection, $order->source, $order->localId);
+
+        return ($invoice['is_emailed'] ?? null) === true && $mail?->resendOf === null && !$operations->unsettled([
+            $email,
+            ZohoOperations::key($connection->id(), 'invoice.mark_sent', $order->source . '.order-' . $order->localId),
+            ...($mail === null ? [] : [ZohoOperations::key($connection->id(), 'invoice.email', $order->source . '.order-' . $order->localId, $mail->id)]),
+        ]);
+    }
+
+    /** Whether this aFina knows an e-mail that was sent without it. */
+    public static function knowsSentElsewhere(): bool
+    {
+        return defined(BuyerMail::class . '::SENT_ELSEWHERE');
+    }
+
     /** When the event that made this run issue the invoice happened. */
     public static function causedAt(?IntegrationEvent $cause): ?\DateTimeImmutable
     {
@@ -74,8 +98,9 @@ final class InvoiceMails
      *
      * @param object $row the invoice as stored
      * @param bool $paymentFollows whether a payment is about to be recorded on it, whatever its trigger is
+     * @param bool $sentElsewhere {@see emailedElsewhere()}; only when {@see knowsSentElsewhere()}
      */
-    public function tell(Connection $connection, OrderSnapshot $order, object $row, ?\DateTimeInterface $causedAt = null, bool $paymentFollows = false): void
+    public function tell(Connection $connection, OrderSnapshot $order, object $row, ?\DateTimeInterface $causedAt = null, bool $paymentFollows = false, bool $sentElsewhere = false): void
     {
         $status = (string) $row->status;
 
@@ -94,15 +119,17 @@ final class InvoiceMails
 
             $paid = $status === 'paid';
             $zone = (string) ($connection->config()['organization']['time_zone'] ?? '');
-            $mail = $ledger->documentIssued($document->id, $order,
+            // By name: an older aFina has no `sentElsewhere`.
+            $mail = $ledger->documentIssued($document->id, $order, ...[
                 // aZoho had it e-mailed itself before aFina decided, or may have: that is history, and never repeated by itself.
-                backfill: $this->operations->unsettled([self::oldKey($connection, $order->source, $order->localId)]),
-                causedAt: $causedAt,
-                awaitsPayment: !$paid && ($paymentFollows || ($row->trigger_name === InvoiceTrigger::ON_PAYMENT && (bool) Settings::get($connection, $this->package, 'payments.export', true))),
-                zone: EventTime::isZone($zone) ? $zone : null,
-                paid: $paid);
+                'backfill' => $this->operations->unsettled([self::oldKey($connection, $order->source, $order->localId)]),
+                'causedAt' => $causedAt,
+                'awaitsPayment' => !$paid && ($paymentFollows || ($row->trigger_name === InvoiceTrigger::ON_PAYMENT && (bool) Settings::get($connection, $this->package, 'payments.export', true))),
+                'zone' => EventTime::isZone($zone) ? $zone : null,
+                'paid' => $paid,
+            ] + ($sentElsewhere ? ['sentElsewhere' => true] : []));
 
-            if ($mail->status === BuyerMail::WAITING && $mail->sender === BuyerMail::AFINA && !InvoicePdfJob::held($document)) {
+            if (!$sentElsewhere && $mail->status === BuyerMail::WAITING && $mail->sender === BuyerMail::AFINA && !InvoicePdfJob::held($document)) {
                 $this->fetchPdf(InvoicePdfJob::request($connection, $mail, $document, (string) $row->zoho_id));
             }
 
@@ -134,6 +161,51 @@ final class InvoiceMails
             }
         } catch (\Throwable $e) {
             $this->logger?->warning('aZoho: the issued invoices could not be looked at for e-mails', ['connection_id' => $connection->id(), 'exception' => $e::class]);
+        }
+    }
+
+    /**
+     * Tells aFina when an invoice that was just read from Zoho was e-mailed there by somebody, so that an e-mail that still waits is not sent.
+     *
+     * @param array<string, mixed> $invoice as Zoho has it now
+     * @return bool whether it was e-mailed there; aFina may still not know, as for the invoice of a cancelled order
+     */
+    public function seen(Connection $connection, string $localId, array $invoice, ?BuyerMail $mail = null): bool
+    {
+        if (($invoice['is_emailed'] ?? null) !== true || !self::knowsSentElsewhere() || !$this->active()) {
+            return false;
+        }
+
+        try {
+            $order = $this->orders->get($localId);
+        } catch (NotFoundException) {
+            return false;
+        }
+
+        if (!self::emailedElsewhere($this->operations, $connection, $order, $invoice, $mail)) {
+            return false;
+        }
+
+        $row = $this->documents->find($connection, (string) ($invoice['invoice_id'] ?? ''));
+        // One aFina was not told of yet is told by the sweep, and looked at again before it is e-mailed.
+        ($row->mail_told ?? null) === null || $this->tell($connection, $order, $row, sentElsewhere: true);
+
+        return true;
+    }
+
+    /**
+     * Queues the PDF of an invoice for an e-mail of aFina that waits for it, also after an earlier job gave up. Asks Zoho nothing.
+     */
+    public function providePdf(Connection $connection, BuyerMail $mail, LegalDocument $document): void
+    {
+        if ($mail->status !== BuyerMail::WAITING || $mail->sender !== BuyerMail::AFINA || (string) $document->externalId === '' || $document->restrictedAt !== null || InvoicePdfJob::held($document)) {
+            return;
+        }
+
+        $request = InvoicePdfJob::request($connection, $mail, $document, (string) $document->externalId);
+
+        if (!InvoicePdfJob::recent($request)) {
+            $this->jobs === null || ($this->jobs)()?->enqueue($request);
         }
     }
 

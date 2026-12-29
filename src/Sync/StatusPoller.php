@@ -304,6 +304,7 @@ final class StatusPoller
                 $modified = $seen['modified'] ?? self::stored($row->zoho_last_modified_at);
                 $accepted === null || $this->documents->accepted->invoiceRead($accepted, $invoice, $modified, $readAt);
                 $this->ledger->check($connection, $row, $invoice, $token) && $this->documents->contentRead($row, $modified, $readAt);
+                $this->mails?->seen($connection, (string) $row->local_id, $invoice);
             } elseif ($this->documents->missing($row, $readAt)) {
                 $result['deleted']++;
                 $this->ledger->check($connection, $row, null, $token);

@@ -10,6 +10,7 @@ use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\JobWorker;
+use Elcreator\aZoho\Invoices\InvoiceMails;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
 use Elcreator\aZoho\Invoices\ZohoMailSender;
 use Elcreator\aZoho\Jobs\InvoicePdfJob;
@@ -181,15 +182,45 @@ it('does not email the invoice of another customer', function () {
 });
 
 it('does not repeat an e-mail a person sent from Zoho', function () {
+    $this->package['invoice'] = ['mark_sent' => false];
     ($this->ledger)();
     ($this->export)();
-    ($this->edit)(['is_emailed' => true]);
+    ($this->travel)(3600);
+    ($this->edit)(['status' => 'sent', 'is_emailed' => true]);
+    ($this->poll)();
     ($this->mail->run)();
-    expect(($this->mails)())->toBe([])->and(($this->row)())->toMatchObject(['status' => 'failed', 'error_code' => ZohoMailSender::SENT_IN_ZOHO]);
+    expect(($this->mails)())->toBe([])->and(($this->row)())->toMatchObject(InvoiceMails::knowsSentElsewhere()
+        ? ['status' => 'skipped', 'reason' => 'sent_elsewhere', 'error_code' => null] : ['status' => 'failed', 'error_code' => ZohoMailSender::SENT_IN_ZOHO]);
 
     $this->mail->ledger->resend(($this->row)()->uuid, 'manager:1');
     ($this->mail->run)();
     expect(($this->mails)())->toBe([[AZOHO_BUYER]]);
+});
+
+it('e-mails an invoice it marked as sent itself, should Zoho show that as e-mailed', function (string $sender, string $state) {
+    $this->fake->markingSetsEmailed = true;
+    ($this->ledger)(['invoice' => $sender]);
+    ($this->export)();
+    expect(DB::table('afina_operations')->where('target', 'invoice.mark_sent')->update(['state' => $state]))->toBe(1)
+        ->and(($this->remote)()['is_emailed'])->toBeTrue();
+    ($this->travel)(3600);
+    ($this->edit)([]);
+    ($this->poll)();
+    ($this->work)();
+    ($this->mail->run)();
+
+    expect(($this->row)()->status)->toBe('sent')->and(count(($this->mails)()) + count($this->mail->transport->sent))->toBe(1);
+})->with(['service', 'afina'])->with(['succeeded', 'unknown']);
+
+it('does not count an invoice a person e-mailed as one it marked as sent, when it finds that while marking it', function () {
+    $this->package['invoice'] = ['mark_sent' => false];
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    ($this->edit)(['status' => 'sent', 'is_emailed' => true]);
+    $this->package['invoice'] = ['mark_sent' => true];
+    ($this->export)();
+
+    expect(DB::table('afina_operations')->where('target', 'invoice.mark_sent')->count())->toBe(0)->and(($this->row)()->status)->toBe('waiting');
 });
 
 it('sends nothing for an order that was cancelled while the e-mail waited', function () {
@@ -197,7 +228,9 @@ it('sends nothing for an order that was cancelled while the e-mail waited', func
     ($this->export)();
     $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9]);
     ($this->mail->run)();
-    expect(($this->mails)())->toBe([])->and(($this->row)())->toMatchObject(['status' => 'waiting', 'error_code' => ZohoMailSender::ORDER_CANCELLED]);
+    expect(($this->mails)())->toBe([])->and(($this->row)())->toMatchObject(['status' => 'waiting'] + (InvoiceMails::knowsSentElsewhere()
+        // That aFina does not even ask Zoho.
+        ? ['reason' => 'order_cancelled'] : ['error_code' => ZohoMailSender::ORDER_CANCELLED]));
 
     // The cancellation voids the invoice.
     ($this->travel)(60);
@@ -542,3 +575,98 @@ it('begins no second time for a PDF that is too large, nor after an erasure', fu
     ($this->work)();
     expect(($this->pdfs)())->toBe(0);
 });
+
+// ---- With an aFina that knows an e-mail sent elsewhere, and asks for a missing PDF ----------
+
+$knows = static fn (): bool => class_exists(BuyerMails::class) && InvoiceMails::knowsSentElsewhere();
+$job = static fn (): Illuminate\Database\Query\Builder => DB::table(JobTable::TABLE)->where('job_type', InvoicePdfJob::TYPE);
+
+it('has aFina send nothing about an invoice a person e-mailed from Zoho, and fetches its PDF when a person asks', function () {
+    $this->package['invoice'] = ['mark_sent' => false];
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    ($this->travel)(3600);
+    ($this->edit)(['status' => 'sent', 'is_emailed' => true]);
+    ($this->poll)();
+    ($this->work)();
+    ($this->mail->run)();
+    expect(($this->row)())->toMatchObject(['status' => 'skipped', 'reason' => 'sent_elsewhere'])->and(($this->pdfs)())->toBe(0);
+
+    $this->mail->ledger->resend(($this->row)()->uuid, 'manager:1');
+    ($this->mail->run)();
+    ($this->work)();
+    ($this->travel)(1200);
+    ($this->poll)();
+    ($this->mail->run)();
+    expect($this->mail->transport->sent)->toHaveCount(1)->and($this->mail->transport->sent[0]->attachment)->toStartWith('%PDF-')->and(($this->pdfs)())->toBe(1);
+})->skip(fn () => !$knows(), 'This aFina does not know an e-mail sent elsewhere.');
+
+it('tells aFina of an invoice that a person e-mailed from Zoho after its PDF was fetched', function () {
+    $this->package['invoice'] = ['mark_sent' => false];
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    ($this->travel)(3600);
+    ($this->edit)(['status' => 'sent']);
+    ($this->poll)();
+    ($this->work)();
+    expect(($this->row)()->status)->toBe('waiting')->and(($this->files)())->toHaveCount(1);
+
+    ($this->travel)(600);
+    ($this->edit)(['is_emailed' => true]);
+    ($this->poll)();
+    ($this->mail->run)();
+    expect(($this->row)()->reason)->toBe('sent_elsewhere')->and($this->mail->transport->sent)->toBe([]);
+})->skip(fn () => !$knows(), 'This aFina does not know an e-mail sent elsewhere.');
+
+it('queues the PDF aFina asks for once, without a request to Zoho, also after a job that gave up', function () use ($job) {
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    $before = count($this->fake->calls());
+    ($this->mail->run)();
+    ($this->travel)(1200);
+    ($this->mail->run)();
+    expect($job()->count())->toBe(1)->and($job()->value('generation'))->toEqual(1)->and($this->fake->calls())->toHaveCount($before);
+
+    // Not every 15 minutes, as most causes stay.
+    $job()->update(['status' => 'dead', 'active_key' => null, 'updated_at' => Carbon::now()]);
+    ($this->travel)(1200);
+    ($this->mail->run)();
+    expect($job()->count())->toBe(1);
+
+    ($this->travel)(21600);
+    ($this->mail->run)();
+    ($this->travel)(1200);
+    ($this->mail->run)();
+    expect($job()->count())->toBe(2)->and($this->fake->calls())->toHaveCount($before);
+
+    ($this->work)();
+    ($this->travel)(1200);
+    ($this->mail->run)();
+    expect($this->mail->transport->sent)->toHaveCount(1);
+})->skip(fn () => !$knows(), 'This aFina does not ask for a file.');
+
+it('queues the PDF at once for an e-mail a person has sent again after its job gave up', function () use ($job) {
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    $job()->update(['status' => 'dead', 'active_key' => null]);
+    DB::table('afina_buyer_mails')->update(['status' => 'failed', 'reason' => 'refused']);
+    $this->mail->ledger->resend(($this->row)()->uuid, 'manager:1');
+    ($this->mail->run)();
+
+    expect($job()->count())->toBe(2)->and($job()->where('status', 'queued')->count())->toBe(1);
+})->skip(fn () => !$knows(), 'This aFina does not ask for a file.');
+
+it('queues no PDF for a file an erasure removed', function (string $table, array $values) use ($job) {
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    ($this->work)();
+    $job()->delete();
+    DB::table($table)->update($values);
+    $mail = $this->mail->ledger->find(($this->row)()->uuid);
+    $this->mail->senders->get('zoho')->provideFile($mail);
+
+    expect($mail->status)->toBe('waiting')->and($job()->count())->toBe(0);
+})->with([
+    'document restricted' => ['afina_documents', ['restricted_at' => '2026-12-10 10:00:00']],
+    'file removed' => ['afina_document_files', ['erased_at' => '2026-12-10 10:00:00']],
+])->skip(fn () => !$knows(), 'This aFina does not ask for a file.');

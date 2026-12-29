@@ -208,7 +208,6 @@ the payment was lost. Updating and emailing an invoice, and the points below, ar
 - `shipping_charge_tax_id`, sent with `shipping.mode=shipping_charge`: whether the field exists in every edition. An
   untaxed charge shows as a difference of the totals, so the invoice stays a draft.
 - `adjustment` and `adjustment_description` with inclusive taxes, and `item_order` starting at 1.
-- `POST /invoices/{id}/email` with `to_mail_ids`, whether it takes a draft and marks it as sent. The fake does.
 - The code of a duplicate `invoice_number` (the fake: 1001). aZoho does not read it: after a 400, 409 or 422 it asks
   for an invoice with the number.
 - Custom fields by `api_name` in the create body, and `custom_fields` with `api_name` in `GET /invoices/{id}`.
@@ -218,6 +217,21 @@ the payment was lost. Updating and emailing an invoice, and the points below, ar
 - Web app addresses `https://books.zoho.{dc}/app/{organization}#/invoices/{id}` and `#/contacts/{id}`: from use, not from
   Zoho's documentation. Verified in the EU data centre (a real organization, December 2026); the other
   data centres are to verify (Canada: `books.zohocloud.ca`).
+
+### E-mails and the PDF
+
+Read in [Zoho's documentation of invoices](https://www.zoho.com/books/api/v3/invoices/) on 2026-12-29. Nothing here was sent to a real organization.
+
+| Assumption | State | What aZoho does |
+| --- | --- | --- |
+| `POST /invoices/{id}/email` takes `to_mail_ids` (required) and answers `Your invoice has been sent.` | verified (docs) | Names the address of the order only, and leaves subject and text to Zoho |
+| It takes an invoice that is sent, overdue or paid already | to verify (not documented) | Sends it; a refusal is shown with Zoho's code and not repeated |
+| It finalizes a draft | to verify (not documented; the fake does) | Never sends it for a draft |
+| Zoho adds no other recipient, such as other contact persons, and attaches the PDF by itself | to verify (`cc_mail_ids` and `send_attachment` are optional) | Sends neither |
+| Which code a refused address gets | to verify | Shows the code; Zoho's message is neither stored nor logged, as it may hold the address |
+| `is_emailed` of an invoice: "Boolean check to see if the mail has been sent" | verified (docs); whether marking as sent sets it too: to verify | Before the first e-mail, `true` stops it with `EMAIL_SENT_IN_ZOHO`. It names no request and no recipient, so it proves nothing after a lost answer |
+| `GET /invoices/{id}/comments` shows an e-mail | to verify (the documentation has no example of one) | Not read |
+| `GET /invoices/{id}?accept=pdf` answers with the PDF | verified (docs: "formats such as json/ pdf/ html"); its headers and errors to verify | Takes what begins with `%PDF-`, at most 10 MB; anything else is tried again |
 
 ### Cancellations
 

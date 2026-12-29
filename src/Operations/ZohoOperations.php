@@ -85,6 +85,12 @@ final class ZohoOperations
             : $open->where('last_dispatched_at', '>=', Carbon::now()->subSeconds(self::LANDING_SECONDS))->exists();
     }
 
+    /** Whether this write is running or never got an answer, however long ago. */
+    public function unanswered(string $key): bool
+    {
+        return DB::table('afina_operations')->where('idempotency_key', $key)->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value])->exists();
+    }
+
     /**
      * Whether one of these writes may have been applied, however long ago. One that got its answer counts, too: the caller asks
      * because it has not stored that yet.

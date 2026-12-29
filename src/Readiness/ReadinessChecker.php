@@ -36,7 +36,10 @@ final class ReadinessChecker
 
     private const LISTED = 3;
 
-    /** @param array<string, mixed> $package `cms.settings.aZoho` */
+    /**
+     * @param array<string, mixed> $package `cms.settings.aZoho`
+     * @param (\Closure(): bool)|null $mailsDecided whether aFina decides about e-mails to buyers, so that `invoice.send_email` has no effect
+     */
     public function __construct(
         private readonly ZohoConnections $connections,
         private readonly Mappings $mappings,
@@ -45,6 +48,7 @@ final class ReadinessChecker
         private readonly DeliveryCharges $deliveries,
         private readonly array $package,
         private readonly Clock $clock,
+        private readonly ?\Closure $mailsDecided = null,
     ) {
     }
 
@@ -63,6 +67,8 @@ final class ReadinessChecker
             $this->item('taxes', ReadinessItem::FIX_MAPPINGS, fn () => $this->taxes($proposed)),
             $this->item('accounts', ReadinessItem::FIX_MAPPINGS, fn () => $this->accounts($proposed)),
             ...($this->methods->giftCards() ? [$this->item('gift_cards', ReadinessItem::FIX_MAPPINGS, fn () => $this->giftCards($proposed))] : []),
+            ...(($this->mailsDecided !== null && ($this->mailsDecided)() && (bool) Settings::get($connection, $this->package, 'invoice.send_email', false))
+                ? [new ReadinessItem('buyer_mails', ReadinessItem::UNCONFIRMED, Lang::get('readiness_buyer_mails_moved'))] : []),
             // Routes are shared rows, which aFina's Mappings tab does not edit: the text names the command.
             $this->item('routing', null, fn () => $this->routing($connection)),
             new ReadinessItem('accountant', ReadinessItem::UNCONFIRMED, Lang::get('readiness_accountant_unconfirmed')),

@@ -287,13 +287,14 @@ function azohoServices(FakeZohoBooks $fake, Factory $http, array $package = []):
 }
 
 /** The readiness check wired as the provider wires it; `$taxes` stands in for a project's own resolver. */
-function azohoReadiness(\Elcreator\aZoho\Connections\ZohoConnections $connections, \Elcreator\aZoho\Support\Clock $clock, array $package = [], ?\Elcreator\aZoho\Tax\TaxResolverInterface $taxes = null): \Elcreator\aZoho\Readiness\ReadinessChecker
+function azohoReadiness(\Elcreator\aZoho\Connections\ZohoConnections $connections, \Elcreator\aZoho\Support\Clock $clock, array $package = [], ?\Elcreator\aZoho\Tax\TaxResolverInterface $taxes = null, bool $mailsDecided = false): \Elcreator\aZoho\Readiness\ReadinessChecker
 {
     $mappings = new \Elcreator\aZoho\Mappings\Mappings(new \Elcreator\aFina\Mappings\MappingRepository());
     $package = \Elcreator\aZoho\aZohoServiceProvider::mergeConfig(require azohoPath('config/aZoho.php'), $package);
 
     return new \Elcreator\aZoho\Readiness\ReadinessChecker($connections, $mappings, $taxes ?? new \Elcreator\aZoho\Tax\MappedTaxResolver($connections, $mappings, $package),
-        new \Elcreator\aZoho\Payments\PaymentMethodCodes(Container::getInstance()), new \Elcreator\aZoho\Readiness\DeliveryCharges(), $package, $clock);
+        new \Elcreator\aZoho\Payments\PaymentMethodCodes(Container::getInstance()), new \Elcreator\aZoho\Readiness\DeliveryCharges(), $package, $clock,
+        static fn (): bool => $mailsDecided);
 }
 
 /** A pending connection holding the fake's OAuth client, without organization. */
@@ -597,9 +598,84 @@ function azohoInvoices(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     $ledger = new \Elcreator\aZoho\Differences\InvoiceLedger(azohoReconciliation(), new \Elcreator\aFina\Reconciliation\ReconciliationQueries(), $builder, $documents, $orders,
         new \Elcreator\aFina\References\ExternalReferenceRepository(), $services['logger']);
     $exporter = new \Elcreator\aZoho\Invoices\InvoiceExporter($builder, $documents, $services['clients'],
-        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, azohoIssuers($services)->claims, $ledger, $onCreated);
+        new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config, azohoIssuers($services)->claims, $ledger, $onCreated,
+        $mails = azohoMails($services, $documents, $orders, $config));
 
-    return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger];
+    return ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger, 'mails' => $mails];
+}
+
+/** What tells aFina's ledger of e-mails; without {@see azohoMailLedger()} it is as on an aFina that has none. */
+function azohoMails(array $services, \Elcreator\aZoho\Invoices\InvoiceDocuments $documents, \Elcreator\aZoho\Orders\OrderSource $orders, array $config): \Elcreator\aZoho\Invoices\InvoiceMails
+{
+    $app = Container::getInstance();
+
+    return new \Elcreator\aZoho\Invoices\InvoiceMails(static fn () => $app->bound('azoho.test.mails') ? $app->make('azoho.test.mails')->ledger : null, $documents,
+        new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()), $orders, $config,
+        static function (): \Elcreator\aFina\Jobs\DatabaseTaskQueue {
+            $jobs = new \Elcreator\aFina\Jobs\JobHandlerRegistry();
+            $jobs->register(\Elcreator\aZoho\Jobs\InvoicePdfJob::TYPE, \Elcreator\aZoho\Jobs\InvoicePdfJob::class);
+
+            return new \Elcreator\aFina\Jobs\DatabaseTaskQueue($jobs);
+        }, $services['logger']);
+}
+
+/**
+ * aFina's real ledger of e-mails to buyers with these senders (`['invoice' => 'service']`), in the container from then on.
+ *
+ * @param array<string, mixed> $services with `disk`, a folder for the document files
+ * @param array<string, string> $senders purpose to `service` or `afina`; a purpose left out is off
+ * @return object{ledger: \Elcreator\aFina\BuyerMail\BuyerMails, senders: \Elcreator\aFina\BuyerMail\BuyerMailSenders, run: \Closure}
+ */
+function azohoMailLedger(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $senders, array $package = []): object
+{
+    $app = Container::getInstance();
+    $settings = $app->make(\Elcreator\aFina\BuyerMail\BuyerMailSetting::class);
+    $key = \Elcreator\aFina\BuyerMail\BuyerMailSetting::key('live');
+    $current = $settings->read($key);
+    $value = array_map(static fn (string $sender) => ['on' => true, 'sender' => $sender], $senders);
+    \Illuminate\Support\Facades\DB::transaction(static fn () => $settings->write($key, $settings->validate($key, $value, $current, false), $current, new \Elcreator\aFina\Settings\SettingDecision('manager:1')));
+
+    if ($app->bound('azoho.test.mails')) {
+        return $app->make('azoho.test.mails');
+    }
+
+    $queries = new \Elcreator\aFina\Documents\DocumentQueries();
+    $issuers = azohoIssuers($services);
+    $registry = new \Elcreator\aFina\BuyerMail\BuyerMailSenders();
+    $registry->register(new \Elcreator\aZoho\Invoices\ZohoMailSender($services['connections'], azohoInvoices($services, $shop, $package)['exporter'], $services['clients'], $queries,
+        new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner())));
+    $disk = new \Illuminate\Filesystem\FilesystemAdapter(new \League\Flysystem\Filesystem($adapter = new \League\Flysystem\Local\LocalFilesystemAdapter($services['disk'])), $adapter);
+    $app->instance('filesystem', new class ($disk) {
+        public function __construct(private readonly \Illuminate\Contracts\Filesystem\Filesystem $disk)
+        {
+        }
+
+        public function disk(): \Illuminate\Contracts\Filesystem\Filesystem
+        {
+            return $this->disk;
+        }
+    });
+    $files = new \Elcreator\aFina\Documents\DocumentFiles();
+    $transport = new class () implements \Elcreator\aFina\BuyerMail\BuyerMailTransport {
+        /** @var list<\Elcreator\aFina\BuyerMail\BuyerMailMessage> */
+        public array $sent = [];
+
+        public function send(\Elcreator\aFina\BuyerMail\BuyerMailMessage $message): \Elcreator\aFina\BuyerMail\MailOutcome
+        {
+            $this->sent[] = $message;
+
+            return \Elcreator\aFina\BuyerMail\MailOutcome::sent();
+        }
+    };
+    $ledger = new \Elcreator\aFina\BuyerMail\BuyerMails($settings, $registry, $queries, $issuers->issuers, $issuers->registry);
+    $wired = azohoInvoices($services, $shop, $package);
+    $app->instance(\Elcreator\aZoho\Jobs\InvoicePdfJob::class, new \Elcreator\aZoho\Jobs\InvoicePdfJob($wired['mails'], $services['connections'], $wired['exporter'], $wired['orders'], $services['clients'], $queries,
+        new \Elcreator\aFina\Documents\DocumentRegistry(new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu')), $files));
+    $app->instance('azoho.test.mails', $set = (object) ['ledger' => $ledger, 'senders' => $registry, 'files' => $files, 'transport' => $transport,
+        // aFina's command `afina:buyer-mails:send`.
+        'run' => static fn (): array => (new \Elcreator\aFina\BuyerMail\BuyerMailRun($ledger, $registry, $transport, $queries, $files, static fn () => $shop))->run()]);
+
+    return $set;
 }
 
 /** A capture of these orders as the minimised view the consumer gets. */
@@ -722,7 +798,7 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
 {
     $money = $ledger === false || $finance === null ? null : \Elcreator\aZoho\Payments\ExternalMoney::make(static fn () => $ledger === true ? azohoMoneyLedger($finance) : $ledger,
         new \Elcreator\aFina\References\ExternalReferenceRepository());
-    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger] = azohoInvoices($services, $shop, $package);
+    ['exporter' => $exporter, 'documents' => $documents, 'orders' => $orders, 'ledger' => $ledger, 'mails' => $mails] = azohoInvoices($services, $shop, $package);
     $clock = $services['clients']->clock();
     $importer = new \Elcreator\aZoho\Payments\PaymentImporter(new \Elcreator\aZoho\Payments\PaymentRows($clock), new \Elcreator\aZoho\Review\Reviews($clock), $exporter, $orders,
         $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()),
@@ -734,7 +810,7 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
         new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aZoho\Review\Reviews($clock), $services['logger']);
 
     return new \Elcreator\aZoho\Sync\StatusPoller($documents, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
-        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $ledger, azohoPackage($package), $services['logger'], $importer, $discovery);
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $ledger, azohoPackage($package), $services['logger'], $importer, $discovery, $mails);
 }
 
 /** aFina's ledger of money recorded in an accounting service over the test's Finance, one per Finance as the container keeps it. */

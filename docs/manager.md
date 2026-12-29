@@ -31,7 +31,8 @@ For each connection the tab lists what the invoice export needs and links to whe
 | Order routing | Without `azoho.route` mappings, no other connection of the environment exports. With them, one leads to this connection and none names a connection that does not exist. |
 
 Two more points always show as **Not confirmed** and never block, because aZoho has nothing to check them with yet: your
-accountant's approval of the tax mappings, and how you handle deposits.
+accountant's approval of the tax mappings, and how you handle deposits. A third, **Invoice e-mails**, shows while `invoice.send_email` is on
+and aFina decides about e-mails, so that the setting [has no effect](invoices.md#e-mails-to-the-buyer).
 
 What the check cannot see:
 
@@ -205,7 +206,9 @@ addresses, request contents or texts Zoho answered, only codes with aZoho's expl
 **Not done** means that Zoho did not take the write. The log does not know whether it is tried again; for the invoice of an order it
 says when a delivery of the order waits for you or failed for good, and links to it.
 
-**Outcome not known** means that Zoho gave no answer. aZoho looks in Zoho before it sends such a write again.
+**Outcome not known** means that Zoho gave no answer. aZoho looks in Zoho before it sends such a write again. An e-mail cannot be looked up, so aZoho never sends it again by itself: see the **E-mail** tab of aFina and its Reviews.
+
+With aFina 0.1.91 or newer every e-mail has a write of its own, and its recipient is shown in the E-mail tab only.
 
 ## Tasks
 

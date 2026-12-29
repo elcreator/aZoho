@@ -227,3 +227,21 @@ it('logs one line per write and per failure, reads only with log.reads', functio
         ->and($verbose->records)->toHaveCount(1)
         ->and(json_encode($logger->records))->not->toContain('example.test');
 });
+
+it('reads a PDF through the token refresh, and refuses what is none or too large', function () {
+    $fake = Elcreator\aZoho\Testing\FakeZohoBooks::seeded();
+    azohoBoot();
+    $services = azohoServices($fake, azohoHttp($fake));
+    $connection = azohoConnected($services, $fake);
+    azohoInvoiceMappings($connection);
+    $id = azohoInvoices($services, $shop = azohoShop([azohoSimpleOrder()]))['exporter']->export($shop->orders['813'], $connection, 'on_order')['invoice_id'];
+    $client = $services['clients']->forConnection($connection);
+    $fake->expireAccessTokens();
+    $pdf = $client->pdf("/invoices/{$id}", 1000);
+
+    expect($pdf)->toStartWith('%PDF-')
+        ->and($fake->lastCall()->query)->toMatchArray(['accept' => 'pdf', 'organization_id' => Elcreator\aZoho\Testing\FakeZohoBooks::ORGANIZATION_ID])
+        ->and($client->pdf("/invoices/{$id}", 10))->toBeNull()
+        ->and(azohoCatch(fn () => $client->pdf('/organizations/' . Elcreator\aZoho\Testing\FakeZohoBooks::ORGANIZATION_ID, 1000000))->errorCode)->toBe('azoho.http.invalid_response')
+        ->and(azohoCatch(fn () => $client->pdf('/invoices/1', 1000))->context['http_status'])->toBe(404);
+});

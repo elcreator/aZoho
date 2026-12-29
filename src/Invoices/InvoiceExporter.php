@@ -73,6 +73,7 @@ final class InvoiceExporter
     /**
      * @param array<string, mixed> $package `cms.settings.aZoho`
      * @param (\Closure(OrderSnapshot): void)|null $onCreated runs whenever an export left the order with its invoice
+     * @param InvoiceMails|null $mails while active, aFina decides about e-mails and none finalizes an invoice
      */
     public function __construct(
         private readonly InvoiceBuilder $builder,
@@ -85,6 +86,7 @@ final class InvoiceExporter
         private readonly OrderClaims $claims,
         private readonly InvoiceLedger $ledger,
         private readonly ?\Closure $onCreated = null,
+        private readonly ?InvoiceMails $mails = null,
     ) {
     }
 
@@ -226,6 +228,24 @@ final class InvoiceExporter
 
         $current = $this->read($connection, $invoiceId);
         $current === null ? $this->documents->status($row, InvoiceDocuments::DELETED) : $this->documents->status($row, $current['status'], $current['balance']);
+
+        if ($this->mails?->active() === true && InvoiceDocuments::issued($current['status'] ?? '') && ($row->mail_told ?? null) !== $current['status']) {
+            try {
+                $order = $this->orders->get((string) $row->local_id);
+            } catch (NotFoundException) {
+                return;
+            }
+
+            $reference = $this->reference($order, $connection);
+            $reference === null || $this->register($order, $connection, $reference, $this->documents->find($connection, $invoiceId));
+        }
+    }
+
+    /** Records the invoice in aFina's documents and tells its ledger of e-mails when it is issued. */
+    private function register(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, ?\DateTimeInterface $causedAt = null, bool $paymentFollows = false): void
+    {
+        $this->documents->register($connection, $order, $reference, $row);
+        $this->mails?->tell($connection, $order, $row, $causedAt, $paymentFollows);
     }
 
     /**
@@ -246,7 +266,7 @@ final class InvoiceExporter
         $current = $invoice === null ? null : self::state($invoice);
 
         if ($current === null || $current['status'] !== InvoiceDocuments::DRAFT) {
-            $this->documents->register($connection, $order, $reference, $this->noLongerDraft($order, $connection, $reference, $row, $current));
+            $this->register($order, $connection, $reference, $this->noLongerDraft($order, $connection, $reference, $row, $current));
 
             return false;
         }
@@ -276,7 +296,7 @@ final class InvoiceExporter
         }
 
         $this->finalize($order, $connection, $reference, $row, true);
-        $this->documents->register($connection, $order, $reference, $this->documents->find($connection, $reference->externalId));
+        $this->register($order, $connection, $reference, $this->documents->find($connection, $reference->externalId), paymentFollows: true);
     }
 
     /**
@@ -387,7 +407,7 @@ final class InvoiceExporter
                 $this->documents->status($row, InvoiceDocuments::DELETED);
             } else {
                 $row = $this->documents->store($connection, $order, $reference, ['zoho_id' => $reference->externalId] + $current, $total, $this->tolerance($order, $connection));
-                $this->documents->register($connection, $order, $reference, $row);
+                $this->register($order, $connection, $reference, $row);
             }
         }
 
@@ -803,7 +823,7 @@ final class InvoiceExporter
             $row = $this->documents->find($connection, $reference->externalId);
         }
 
-        $this->documents->register($connection, $order, $reference, $row);
+        $this->register($order, $connection, $reference, $row, InvoiceMails::causedAt($cause));
         $this->documents->announce($connection, $order, $reference, $row, $cause);
 
         // On every run, so one that ended right before this is made up for.
@@ -814,13 +834,24 @@ final class InvoiceExporter
         return $this->receipt($reference, $row);
     }
 
-    /** Sends the invoice by email, or marks it as sent (§14.9); either finalizes it. */
+    /**
+     * Marks the invoice as sent (§14.9), which finalizes it. Only with an aFina without a ledger of e-mails may Zoho email it
+     * instead, which finalizes it too.
+     */
     private function finalize(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row, bool $always = false): void
     {
         $email = trim((string) $order->customer?->email);
-        $mail = (bool) $this->setting($connection, 'invoice.send_email', false) && $email !== '';
+        $ledger = $this->mails?->active() === true;
+        $mail = !$ledger && (bool) $this->setting($connection, 'invoice.send_email', false) && $email !== '';
+        $marks = $always || (bool) $this->setting($connection, 'invoice.mark_sent', true);
+        // Begun before aFina decided about e-mails, and its answer never came.
+        $lingers = $ledger && $this->operations->unanswered($this->key($order, $connection, self::EMAIL));
 
-        if (!$mail && !$always && !(bool) $this->setting($connection, 'invoice.mark_sent', true)) {
+        if (!$mail && !$marks && !$lingers) {
+            return;
+        }
+
+        if ($lingers && ($this->settleEmail($order, $connection, $reference, $row) || !$marks)) {
             return;
         }
 
@@ -895,6 +926,37 @@ final class InvoiceExporter
 
         // A recovery may find it paid or void meanwhile.
         $this->documents->status($row, (string) ($result['status'] ?? 'sent'));
+    }
+
+    /**
+     * Ends an e-mail of the time before aFina decided about them, which Zoho may have sent. It is never sent again.
+     *
+     * @return bool whether the invoice is no draft any more
+     * @throws AZohoException while Zoho may still send it
+     */
+    private function settleEmail(OrderSnapshot $order, Connection $connection, ExternalReference $reference, object $row): bool
+    {
+        $absent = new PolicyException(self::SKIPPED_STATUS, 'The invoice is still a draft, so Zoho did not email it.');
+
+        try {
+            $result = $this->operations->write($connection, self::EMAIL, $this->key($order, $connection, self::EMAIL), ['invoice_id' => $reference->externalId],
+                static fn (): array => throw $absent,
+                function (OperationContext $context) use ($connection, $reference): Recovery {
+                    $current = $this->read($connection, $reference->externalId);
+
+                    return match (true) {
+                        ($current['status'] ?? InvoiceDocuments::DELETED) !== InvoiceDocuments::DRAFT => Recovery::found(['status' => $current['status'] ?? InvoiceDocuments::DELETED]),
+                        ZohoOperations::mayStillLand($context->lastDispatchedAt ?? $context->createdAt) => Recovery::inconclusive('The invoice was sent a moment ago and may still be emailed.'),
+                        default => Recovery::absent(),
+                    };
+                }, OperationClass::FINANCIAL_WRITE);
+        } catch (PolicyException $e) {
+            return $e === $absent ? false : throw $e;
+        }
+
+        $this->documents->status($row, (string) $result['status']);
+
+        return true;
     }
 
     /** Whether the invoice may be on its way out of being a draft: another run marks it as sent or mails it, or did lately without an answer. */
@@ -1008,7 +1070,7 @@ final class InvoiceExporter
      * @param array<string, mixed> $invoice
      * @return array{zoho_id: string, number: string, status: string, total: string, balance: string, date: string, exchange_rate: ?string, currency: string, customer_id: string}
      */
-    private static function described(array $invoice): array
+    public static function described(array $invoice): array
     {
         return self::state($invoice) + ['currency' => strtoupper((string) ($invoice['currency_code'] ?? '')), 'customer_id' => (string) ($invoice['customer_id'] ?? '')];
     }

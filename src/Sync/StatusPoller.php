@@ -18,6 +18,7 @@ use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Invoices\InvoiceMails;
 use Elcreator\aZoho\Payments\PaymentImporter;
 use Elcreator\aZoho\Refunds\CreditNoteDiscovery;
 use Elcreator\aZoho\Routing\ConnectionRouter;
@@ -79,6 +80,7 @@ final class StatusPoller
         private readonly ?LoggerInterface $logger = null,
         private readonly ?PaymentImporter $payments = null,
         private readonly ?CreditNoteDiscovery $creditNotes = null,
+        private readonly ?InvoiceMails $mails = null,
     ) {
     }
 
@@ -115,8 +117,13 @@ final class StatusPoller
         $result = $this->changed($connection, $client, $stop, $result);
 
         // Only after a list Zoho answered: a wrong address would answer 404 for every invoice.
-        foreach ([$this->payments(...), $this->creditNotes(...), $this->compare(...), $this->stale(...)] as $step) {
-            $result = in_array($result['stopped'], [null, 'max_pages', 'filter_ignored'], true) ? $step($connection, $stop, $result) : $result;
+        try {
+            foreach ([$this->payments(...), $this->creditNotes(...), $this->compare(...), $this->stale(...)] as $step) {
+                $result = in_array($result['stopped'], [null, 'max_pages', 'filter_ignored'], true) ? $step($connection, $stop, $result) : $result;
+            }
+        } finally {
+            // Asks Zoho nothing.
+            $this->mails?->sweep($connection);
         }
 
         return $result;

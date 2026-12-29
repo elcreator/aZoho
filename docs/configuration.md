@@ -112,7 +112,7 @@ Details: [Taxes](taxes.md), [Mappings](mappings.md).
 | --- | --- | --- | --- |
 | `invoice.trigger` | string, `on_payment` | yes | `on_order`, `on_payment` or `manual`, when `azoho.trigger` has no row. |
 | `invoice.mark_sent` | bool, `true` | yes | Mark the created invoice as sent. |
-| `invoice.send_email` | bool, `false` | yes | Let Zoho email the invoice to the customer instead. |
+| `invoice.send_email` | bool, `false` | yes | Let Zoho email the invoice to the customer instead. No effect with aFina 0.1.91 or newer, which [decides about e-mails](invoices.md#e-mails-to-the-buyer) in its E-mail tab. |
 | `invoice.create_as_draft_only` | bool, `false` | yes | Leave every invoice a draft. |
 | `invoice.numbering` | string, `zoho_auto` | yes | `zoho_auto`, or `evo` for numbers from the shop. |
 | `invoice.number_template` | string, `{reference}` | yes | The number with `evo`. |

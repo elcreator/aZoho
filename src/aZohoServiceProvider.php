@@ -4,6 +4,8 @@
 
 namespace Elcreator\aZoho;
 
+use Elcreator\aFina\BuyerMail\BuyerMails;
+use Elcreator\aFina\BuyerMail\BuyerMailSenders;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -63,12 +65,15 @@ use Elcreator\aZoho\Invoices\InvoiceBuilder;
 use Elcreator\aZoho\Invoices\InvoiceCanceller;
 use Elcreator\aZoho\Invoices\InvoiceDocuments;
 use Elcreator\aZoho\Invoices\InvoiceExporter;
+use Elcreator\aZoho\Invoices\InvoiceMails;
 use Elcreator\aZoho\Invoices\InvoiceTrigger;
+use Elcreator\aZoho\Invoices\ZohoMailSender;
 use Elcreator\aZoho\Items\ItemResolver;
 use Elcreator\aZoho\Issuer\AnswerWatch;
 use Elcreator\aZoho\Issuer\OrderClaims;
 use Elcreator\aZoho\Issuer\OrderInvoices;
 use Elcreator\aZoho\Issuer\ZohoIssuer;
+use Elcreator\aZoho\Jobs\InvoicePdfJob;
 use Elcreator\aZoho\Jobs\MetadataJob;
 use Elcreator\aZoho\Jobs\PushJob;
 use Elcreator\aZoho\Jobs\StatusJob;
@@ -214,6 +219,7 @@ class aZohoServiceProvider extends ServiceProvider
             new DeliveryCharges(),
             self::package($app),
             $app->make(ZohoClientFactory::class)->clock(),
+            static fn (): bool => self::buyerMails($app) !== null,
         ));
         if (self::enabled($this->app)) {
             $this->whenResolved(JobHandlerRegistry::class, static fn (JobHandlerRegistry $jobs) => self::registerJobs($jobs));
@@ -237,11 +243,18 @@ class aZohoServiceProvider extends ServiceProvider
         }
     }
 
+    /** aFina's ledger of e-mails to buyers; null on an aFina before 0.1.91. */
+    private static function buyerMails($app): ?BuyerMails
+    {
+        return $app->bound(BuyerMails::class) ? $app->make(BuyerMails::class) : null;
+    }
+
     private static function registerJobs(JobHandlerRegistry $jobs): void
     {
         $jobs->register(MetadataJob::TYPE, MetadataJob::class);
         $jobs->register(StatusJob::TYPE, StatusJob::class);
         $jobs->register(PushJob::TYPE, PushJob::class);
+        $jobs->register(InvoicePdfJob::TYPE, InvoicePdfJob::class);
     }
 
     /** Invoice export (§14): lazy services, and the consumers of the connections that export. */
@@ -283,6 +296,16 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(InvoiceLedger::class),
             // A payment that came before the invoice goes on at once.
             static fn (OrderSnapshot $order) => $app->make(Parking::class)->wake(Consumers::invoiceSubject($order->source, $order->localId)),
+            $app->make(InvoiceMails::class),
+        ));
+        $this->app->singleton(InvoiceMails::class, static fn ($app) => new InvoiceMails(
+            static fn (): ?BuyerMails => self::buyerMails($app),
+            $app->make(InvoiceDocuments::class),
+            $app->make(ZohoOperations::class),
+            $app->make(OrderSource::class),
+            self::package($app),
+            static fn (): ?TaskQueue => $app->bound(TaskQueue::class) ? $app->make(TaskQueue::class) : null,
+            $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(DifferenceAcceptor::class, static fn ($app) => new DifferenceAcceptor(
             $app->make(InvoiceExporter::class),
@@ -404,6 +427,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->bound('log') ? $app->make('log') : null,
             $app->make(PaymentImporter::class),
             $app->make(CreditNoteDiscovery::class),
+            $app->make(InvoiceMails::class),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ZohoConnections::class),
@@ -423,6 +447,8 @@ class aZohoServiceProvider extends ServiceProvider
             return;
         }
 
+        // By name: an older aFina has no such class, and the callback never runs.
+        $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, $app) => $senders->register($app->make(ZohoMailSender::class)));
         $this->whenResolved(ReconciliationSources::class, static fn (ReconciliationSources $sources, $app) => $sources->get(ZohoConnections::PROVIDER) ?? $sources->add(
             new ZohoReconciliationSource(static fn () => $app->make(InvoiceLedger::class), $app->make(ZohoClientFactory::class), $app->make(ConnectionRepository::class)),
         ));

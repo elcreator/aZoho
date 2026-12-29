@@ -269,3 +269,17 @@ it('adds and drops the invoice of a credit note found in Zoho without touching i
     expect(Schema::hasColumn('azoho_credit_notes', 'invoice_id'))->toBeFalse()
         ->and(DB::table('azoho_credit_notes')->count())->toBe(1);
 });
+
+it('adds what aFina was told about an invoice to an existing table, twice without harm, and takes it back', function () {
+    $told = require azohoPath('database/migrations/2026_12_29_100001_documents_mail_told.php');
+    ($this->tables)()->up();
+    DB::table('azoho_documents')->insert(azohoDocument());
+    $told->up();
+    $told->up();
+
+    expect(DB::table('azoho_documents')->value('mail_told'))->toBeNull();
+
+    $told->down();
+    $told->down();
+    expect(Schema::hasColumn('azoho_documents', 'mail_told'))->toBeFalse()->and(DB::table('azoho_documents')->count())->toBe(1);
+});

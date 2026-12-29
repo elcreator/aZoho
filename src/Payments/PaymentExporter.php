@@ -100,6 +100,12 @@ final class PaymentExporter
         return $this->clients->clock()->now()->modify('+' . max(1, (int) Settings::get($connection, $this->package, 'payments.defer_max_days', 60)) . ' days');
     }
 
+    /** Whether Zoho has the payment already; then {@see record()} does not check again whose the invoices are. */
+    public function recorded(Connection $connection, IntegrationEvent $event): bool
+    {
+        return $this->references->find($this->query(self::fact($event), $connection)) !== null;
+    }
+
     /**
      * Checks whose the invoices of a payment are before its orders are exported, while that may change something in Zoho:
      * send or rewrite a draft, or create the invoice an order still lacks. Otherwise nothing is asked, as the payment
@@ -111,7 +117,7 @@ final class PaymentExporter
      */
     public function assertCustomers(Connection $connection, IntegrationEvent $event, array $orders): bool
     {
-        if ($this->references->find($this->query(self::fact($event), $connection)) !== null
+        if ($this->recorded($connection, $event)
             || array_filter($orders, fn (OrderSnapshot $order) => $this->invoices->isOpen($order, $connection)) === []) {
             return false;
         }

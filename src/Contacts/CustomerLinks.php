@@ -140,8 +140,11 @@ final class CustomerLinks
                 throw $refused();
             }
 
-            foreach ($held as $query) {
-                if ($this->references->detach($query, self::RELINKED)?->isLive() !== false) {
+            // A new invoice takes the contact of the first one, so that is bound also when only the other was.
+            $bind = $this->references->find($queries[0]) === null ? [$queries[0], ...$held] : $held;
+
+            foreach ($bind as $query) {
+                if (in_array($query, $held, true) && $this->references->detach($query, self::RELINKED)?->isLive() !== false) {
                     throw $refused();
                 }
 

@@ -31,9 +31,6 @@ use Psr\Log\LoggerInterface;
  */
 final class InvoiceMails
 {
-    /** Invoices looked at in one status check. */
-    private const BATCH = 100;
-
     /**
      * @param (\Closure(): ?BuyerMails)|null $mails null, or answering null, on an aFina without the ledger
      * @param array<string, mixed> $package `cms.settings.aZoho`
@@ -120,11 +117,11 @@ final class InvoiceMails
         }
     }
 
-    /** Tells of the invoices whose status aFina was not told yet: one a person finalized in Zoho, or whose run ended before it told. */
+    /** Tells of all invoices whose status aFina was not told yet: one a person finalized in Zoho, or whose run ended before it told. No limit, as those that cannot be told yet would hold up the others. */
     public function sweep(Connection $connection): void
     {
         try {
-            foreach ($this->active() ? $this->documents->untold($connection, self::BATCH) : [] as $row) {
+            foreach ($this->active() ? $this->documents->untold($connection) : [] as $row) {
                 try {
                     $order = $this->orders->get((string) $row->local_id);
                 } catch (NotFoundException) {

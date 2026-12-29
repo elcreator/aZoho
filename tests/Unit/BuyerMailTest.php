@@ -122,6 +122,24 @@ it('tells of an invoice a person finalized that an export finds', function () {
     expect(($this->row)()?->status)->toBe('waiting');
 });
 
+it('tells of an invoice behind many newer ones it cannot tell of', function () {
+    $this->package['invoice'] = ['mark_sent' => false];
+    ($this->ledger)();
+    ($this->export)();
+    ($this->travel)(3600);
+    ($this->edit)(['status' => 'sent']);
+    $this->shop->orders['900'] = azohoSimpleOrder(['localId' => '900', 'status' => 9]);
+    $row = (array) DB::table('azoho_documents')->first();
+
+    for ($i = 1; $i <= 120; $i++) {
+        DB::table('azoho_documents')->insert(['id' => $row['id'] + $i, 'zoho_id' => 'other-' . $i, 'local_id' => '900', 'status' => 'sent', 'updated_at' => date('Y-m-d H:i:s', strtotime($row['updated_at']) + 1800)] + $row);
+    }
+
+    ($this->poll)();
+
+    expect(($this->row)()?->status)->toBe('waiting');
+});
+
 it('tells of nothing while an approval in Zoho is open', function () {
     $this->package['invoice'] = ['mark_sent' => false];
     ($this->ledger)();

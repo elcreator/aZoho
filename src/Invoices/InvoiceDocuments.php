@@ -36,6 +36,7 @@ use Elcreator\aZoho\Support\Clock;
 use Elcreator\aZoho\Support\Decimal;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\LazyCollection;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -95,14 +96,14 @@ final class InvoiceDocuments
         return in_array($status, self::ISSUED, true);
     }
 
-    /** @return list<object> issued invoices that changed in the days aFina would still e-mail them, and whose status it was not told, the latest first */
-    public function untold(Connection $connection, int $limit): array
+    /** @return LazyCollection<int, object> issued invoices that changed in the days aFina would still e-mail them, and whose status it was not told, the latest first */
+    public function untold(Connection $connection): LazyCollection
     {
         $since = Carbon::instance($this->clock->now()->modify('-' . self::MAILED_DAYS . ' days'));
 
         return DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => self::TYPE])->whereIn('status', self::ISSUED)->where('updated_at', '>=', $since)
             ->where(static fn (Builder $q) => $q->whereNull('mail_told')->orWhereColumn('mail_told', '<>', 'status'))
-            ->orderByDesc('updated_at')->orderByDesc('id')->limit($limit)->get()->all();
+            ->lazyByIdDesc(100);
     }
 
     public function mailTold(object $row, string $status): void

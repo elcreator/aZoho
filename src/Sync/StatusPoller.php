@@ -304,7 +304,13 @@ final class StatusPoller
                 $modified = $seen['modified'] ?? self::stored($row->zoho_last_modified_at);
                 $accepted === null || $this->documents->accepted->invoiceRead($accepted, $invoice, $modified, $readAt);
                 $this->ledger->check($connection, $row, $invoice, $token) && $this->documents->contentRead($row, $modified, $readAt);
-                $this->mails?->seen($connection, (string) $row->local_id, $invoice);
+
+                try {
+                    $this->mails?->seen($connection, (string) $row->local_id, $invoice);
+                } catch (\Throwable $e) {
+                    // An order the shop cannot read does not end the check of the others.
+                    $this->logger?->warning('aZoho: it could not be looked at whether an invoice was e-mailed in Zoho', self::context($connection, $row) + ['exception' => $e::class]);
+                }
             } elseif ($this->documents->missing($row, $readAt)) {
                 $result['deleted']++;
                 $this->ledger->check($connection, $row, null, $token);

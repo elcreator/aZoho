@@ -670,3 +670,16 @@ it('queues no PDF for a file an erasure removed', function (string $table, array
     'document restricted' => ['afina_documents', ['restricted_at' => '2026-12-10 10:00:00']],
     'file removed' => ['afina_document_files', ['erased_at' => '2026-12-10 10:00:00']],
 ])->skip(fn () => !$knows(), 'This aFina does not ask for a file.');
+
+it('goes on with the status check when the order of an invoice e-mailed in Zoho cannot be read', function () {
+    $this->package['invoice'] = ['mark_sent' => false];
+    ($this->ledger)(['invoice' => 'afina']);
+    ($this->export)();
+    ($this->travel)(3600);
+    ($this->edit)(['status' => 'sent', 'is_emailed' => true]);
+    $this->shop->onRead = static fn () => throw new RuntimeException('The shop does not answer.');
+    $result = ($this->poll)();
+    $this->shop->onRead = null;
+
+    expect($result['stopped'])->toBeNull()->and($result['reread'])->toBe(1);
+})->skip(fn () => !$knows(), 'This aFina does not know an e-mail sent elsewhere.');

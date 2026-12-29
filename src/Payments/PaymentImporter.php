@@ -21,6 +21,7 @@ use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Contacts\CustomerLinks;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\TransientException;
@@ -111,6 +112,7 @@ final class PaymentImporter
         private readonly array $package,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?ExternalMoney $money = null,
+        private readonly ?CustomerLinks $links = null,
     ) {
     }
 
@@ -128,7 +130,9 @@ final class PaymentImporter
 
     public function mode(Connection $connection): string
     {
-        $mode = Settings::get($connection, $this->package, 'payments.import', self::AUTO);
+        // Not set: payments that aZoho does not send get into Zoho another way, and reading them back would ask about each one.
+        $mode = Settings::get($connection, $this->package, 'payments.import')
+            ?? ((bool) Settings::get($connection, $this->package, 'payments.export', true) ? self::AUTO : self::OFF);
 
         // A value aZoho does not know records nothing by itself.
         return $mode === false ? self::OFF : (in_array($mode, [self::AUTO, self::OFF], true) ? $mode : self::REVIEW);
@@ -406,9 +410,13 @@ final class PaymentImporter
         try {
             $this->invoices->assertCustomer($order, $connection, ['zoho_id' => (string) ($invoice['invoice_id'] ?? ''), 'number' => (string) ($invoice['invoice_number'] ?? ''),
                 'status' => (string) ($invoice['status'] ?? ''), 'customer_id' => (string) ($invoice['customer_id'] ?? '')]);
-        } catch (PolicyException) {
+        } catch (PolicyException $e) {
+            $this->links?->ask($connection, $e);
+
             return ['order' => $order, 'block' => 'customer'];
         }
+
+        $this->links?->agree($connection, [$order->localId]);
 
         return ['order' => $order, 'block' => null];
     }
@@ -855,7 +863,8 @@ final class PaymentImporter
             'withheld' => $payment['withheld'],
             'sum' => !$state['sum'],
             'moved:' . $elsewhere => $elsewhere > 0 && $elsewhere + $payment['amount'] > $payment['total'],
-            'paid:' . $before => $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
+            // aFina's ledger asks about more than the order owes itself.
+            'paid:' . $before => $this->ledger() === null && $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
             // The shop has money Zoho does not show: perhaps this payment is that money, entered by hand.
             'shop:' . $missing => $missing > 0,
         ]));

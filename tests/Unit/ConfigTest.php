@@ -84,6 +84,7 @@ it('ships the documented default for :dataset', function (string $key, mixed $ex
     ['payments.on_overpayment', 'record_excess'],
     ['payments.defer_max_days', 60],
     ['payments.finalize_draft_on_payment', true],
+    ['payments.import', null],
     ['fees.mode', 'none'],
     ['refund.partial_mode', 'manual'],
     ['cancel.draft', 'void'],

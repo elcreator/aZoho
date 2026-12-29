@@ -131,6 +131,10 @@ final class InvoiceCanceller
         try {
             return $this->refunds->creditRest($connection, $event, $order, $reference->externalId);
         } catch (PolicyException|ValidationException|MappingException|ConfigurationException $e) {
+            if ($e->errorCode === PolicyException::CANCEL_MANUAL) {
+                throw $e;
+            }
+
             // One code for a cancellation that waits for its credit notes, with the reason in the details.
             throw new PolicyException(PolicyException::CANCEL_WITH_PAYMENTS, "Zoho invoice {$row->zoho_number} of the cancelled order {$order->localId} is not credited to the end: {$e->getMessage()}",
                 ['order' => $order->localId, 'invoice_id' => $reference->externalId, 'reason' => $e->errorCode]);

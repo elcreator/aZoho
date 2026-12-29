@@ -295,12 +295,13 @@ it('counts only the payments of the order itself, not those of a record of anoth
     expect(array_column($payments($this->shop->orders['813']), 'capturedMinor'))->toBe([2300]);
 });
 
-it('never records a payment a person called a duplicate', function () {
+it('never records a payment a person called a duplicate', function (bool $legacy) {
+    $this->legacy = $legacy;
     azohoShopPayment(12300, 0);
     $invoice = ($this->export)();
     ($this->enter)([$invoice => 123.0]);
     ($this->poll)();
-    expect(($this->open)())->toBe([[Reviews::PAYMENT_DECISION, 'paid:12300', 'shop:12300']]);
+    expect(($this->open)())->toBe([[Reviews::PAYMENT_DECISION, ...($legacy ? ['paid:12300'] : []), 'shop:12300']]);
 
     $this->source->resolveWith($this->source->open(1)[0]->id, ZohoReviewSource::DUPLICATE, 'manager:1', '');
     ($this->touch)($invoice);
@@ -308,7 +309,7 @@ it('never records a payment a person called a duplicate', function () {
     ($this->poll)(seconds: 90000);
 
     expect(($this->captures)())->toBe([])->and(($this->open)())->toBe([])->and(($this->row)()->status)->toBe('dismissed');
-});
+})->with(['aFina with the ledger' => [false], 'aFina without it' => [true]]);
 
 it('asks again when the payment is not what the person saw', function () {
     $invoice = ($this->export)();
@@ -445,6 +446,28 @@ it('reads nothing with the setting `off` and records nothing of that time when i
 
     $this->takes = false;
 })->with(['off', false]);
+
+it('reads payments back by default only where aZoho exports them', function (array $payments, bool $connection, string $mode, array $captures) {
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0]);
+
+    if ($connection) {
+        $config = $this->connection->config();
+        DB::table('afina_connections')->where('id', $this->connection->id())->update(['config' => json_encode(['azoho' => ['payments' => $payments] + ($config['azoho'] ?? [])] + $config)]);
+    }
+
+    $package = $connection ? [] : ['payments' => $payments];
+    ($this->poll)($package);
+    $importer = (new ReflectionProperty(StatusPoller::class, 'payments'))->getValue(($this->poller)($package));
+
+    expect($importer->mode(azohoConnections()->get($this->connection->id())))->toBe($mode)
+        ->and(($this->captures)())->toBe($captures)->and(($this->open)())->toBe([]);
+})->with([
+    'exported' => [['export' => true], false, 'auto', [12300]],
+    'not exported' => [['export' => false], false, 'off', []],
+    'not exported on this connection only' => [['export' => false], true, 'off', []],
+    'not exported, read back on purpose' => [['export' => false, 'import' => 'auto'], false, 'auto', [12300]],
+]);
 
 it('does not record what was entered before the update', function () {
     $invoice = ($this->export)();

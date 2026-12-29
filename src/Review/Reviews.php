@@ -39,8 +39,11 @@ final class Reviews
     /** A gift card paid an order, and nobody has decided how that payment is treated. */
     public const VOUCHER_TREATMENT = 'ZOHO_VOUCHER_TREATMENT';
 
+    /** Zoho shows the invoice of an order under another contact than the one its customer is linked to. */
+    public const CUSTOMER_CHANGED = 'ZOHO_CUSTOMER_CHANGED';
+
     /** Closed only by what they ask for, never by a general button. */
-    public const SELF_CLOSING = [self::PAYMENT_DECISION, self::CREDIT_NOTE_TASK, self::CREDIT_NOTE_DIFFERS, self::VOUCHER_TREATMENT];
+    public const SELF_CLOSING = [self::PAYMENT_DECISION, self::CREDIT_NOTE_TASK, self::CREDIT_NOTE_DIFFERS, self::VOUCHER_TREATMENT, self::CUSTOMER_CHANGED];
 
     /** Who closed a review whose cause is gone. */
     public const ITSELF = 'azoho';
@@ -77,6 +80,18 @@ final class Reviews
 
         DB::table(self::TABLE)->insertOrIgnore($key + ['details' => json_encode($details, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'environment' => $connection->environment(),
             'status' => self::OPEN, 'created_at' => $this->now(), 'updated_at' => $this->now()]);
+    }
+
+    /** The newest question about a subject, open or not. */
+    public function last(Connection $connection, string $code, string $subject): ?object
+    {
+        return DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'code' => $code, 'subject_key' => $subject])->orderByDesc('id')->first();
+    }
+
+    /** @return list<object> */
+    public function openOf(Connection $connection, string $code): array
+    {
+        return DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'code' => $code, 'status' => self::OPEN])->orderBy('id')->get()->all();
     }
 
     public function find(int $id): ?object

@@ -748,7 +748,14 @@ function azohoDelivery(array $services, \Elcreator\aFina\Commerce\OrderProviderI
     return new \Elcreator\aZoho\Delivery\InvoiceDelivery($services['connections'], $orders, $resolvers['router'],
         new \Elcreator\aZoho\Invoices\InvoiceTrigger($resolvers['mappings'], $config), $exporter, $payments, $refunds,
         new \Elcreator\aZoho\Invoices\InvoiceCanceller($exporter, $documents, $refunds, $services['clients'], $operations, $ledger, $config), new \Elcreator\aFina\Commerce\JournalOrderStatusHistory(), azohoIssuers($services)->claims,
-        reviews: new \Elcreator\aZoho\Review\Reviews($services['clients']->clock()));
+        reviews: new \Elcreator\aZoho\Review\Reviews($services['clients']->clock()), links: azohoLinks($services, $shop, $package));
+}
+
+/** The question about a customer Zoho shows under another contact. */
+function azohoLinks(array $services, \Elcreator\aFina\Commerce\OrderProviderInterface $shop, array $package = []): \Elcreator\aZoho\Contacts\CustomerLinks
+{
+    return new \Elcreator\aZoho\Contacts\CustomerLinks(azohoResolvers($services, $package)['contacts'], new \Elcreator\aFina\References\ExternalReferenceRepository(),
+        new \Elcreator\aZoho\Orders\OrderSource($shop), $services['clients'], new \Elcreator\aZoho\Review\Reviews($services['clients']->clock()), azohoPackage($package));
 }
 
 /**
@@ -803,7 +810,7 @@ function azohoPoller(array $services, \Elcreator\aFina\Commerce\OrderProviderInt
     $importer = new \Elcreator\aZoho\Payments\PaymentImporter(new \Elcreator\aZoho\Payments\PaymentRows($clock), new \Elcreator\aZoho\Review\Reviews($clock), $exporter, $orders,
         $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(), new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()),
         static fn () => $finance, static fn ($order): array => (new \Elcreator\aFina\Finance\Payments\PaymentQueries())->forOrder($order->localId, $order->environment, $order->source, 'order', 500),
-        azohoPackage($package), $services['logger'], $money);
+        azohoPackage($package), $services['logger'], $money, azohoLinks($services, $shop, $package));
 
     ['refunds' => $refunds, 'accountant' => $accountant] = azohoRefunds($services, $shop, $package, corrections: $corrections);
     $discovery = new \Elcreator\aZoho\Refunds\CreditNoteDiscovery($refunds, $accountant, $exporter, $services['clients'], new \Elcreator\aFina\References\ExternalReferenceRepository(),

@@ -415,6 +415,13 @@ final class RefundExporter
 
         $cancelled = $over === 0 && Decimal::cmp($paid, '0') > 0 && Decimal::cmp($standing['elsewhere'], '0') === 0 && $this->invoices->stillCancelled($order);
         $apply = Decimal::sub($left, $return ?? '0');
+        $unpaid = Decimal::cmp($apply, '0') > 0;
+
+        // The refund is then credited like one of an order that goes on, and the unpaid part is left to a person.
+        if ($cancelled && $unpaid && Settings::get($connection, $this->package, 'cancel.unpaid', 'void') !== 'void') {
+            $cancelled = $return !== null ? false
+                : throw new PolicyException(PolicyException::CANCEL_MANUAL, "The unpaid part of {$label} is left to you.", $context);
+        }
 
         if (!$cancelled) {
             return $return !== null ? ['amount' => $return, 'apply' => '0', 'rest' => false]
@@ -430,8 +437,14 @@ final class RefundExporter
             throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "What is left to pay on {$label} is not what its payments and credit notes leave.", $context);
         }
 
-        if (Decimal::cmp($apply, '0') > 0 && $this->unrecorded($order, $connection, $paid, $return === null)) {
+        if ($unpaid && $this->unrecorded($order, $connection, $paid, $return === null)) {
             throw new PolicyException(PolicyException::REFUND_UNPAID, "The shop received money for order {$order->localId} that Zoho does not show on the invoice, keeps some of it, or does not tell that all of it was returned.", $context);
+        }
+
+        // The payments agree that all was returned, the status of the order does not: a person looks first.
+        if ($unpaid && $order->paymentStatus !== self::REFUNDED) {
+            return $return !== null ? ['amount' => $return, 'apply' => '0', 'rest' => false]
+                : throw new PolicyException(PolicyException::REFUND_UNPAID, "All that was paid on {$label} was returned, but the shop does not have the order as refunded.", $context);
         }
 
         return ['amount' => PaymentExporter::plain($left, $currency), 'apply' => PaymentExporter::plain($apply, $currency), 'rest' => true];

@@ -32,6 +32,24 @@ A Zoho contact is found or created for each customer and remembered as an aFina 
 - `contacts.custom_field_evo_key` writes the local identity into that Zoho custom field. Looking contacts up by
   it is not implemented yet (the Zoho filter is unverified).
 
+### A customer moved to another contact
+
+When Zoho shows the invoice of an order under another contact than the one aZoho keeps for its customer, for example after you
+merged two contacts in Zoho, aZoho sends and pays nothing on it and asks in aFina's **Reviews**, once for each pair of contacts:
+
+- **Same customer: link to the contact the invoice has now.** aZoho reads the invoice and the contact in Zoho again. The invoice must
+  still have that contact, and the contact must be an active customer, with `contacts.per_currency` in the currency of the order.
+  Then all further invoices of this customer in this currency go to it, and what waited for the customer looks again at once. Nothing
+  is changed in Zoho, and aZoho never overwrites the address of that contact. aFina keeps the earlier link as history.
+- **Another customer: keep the link.** Give the invoice back to the right customer in Zoho. The question does not come back for this invoice.
+
+A person with `afina_manage` decides; an AI agent sees the question, and its answer is refused. The question closes by itself once
+aZoho reads that the invoice belongs to the contact of its customer again. When two customers of the shop had the merged contacts, each is asked about
+and both may have the same contact then.
+
+aZoho notices a merge only by such an invoice. A customer without one keeps the old contact, and Zoho refuses the next invoice when that contact is gone. An invoice made for the
+old contact is still compared with it when its order is cancelled, so aZoho leaves it to you under `AZOHO_POLICY_CANCEL_INVOICE_CHANGED`.
+
 A create whose answer was lost is never sent twice: aZoho looks the contact up in Zoho by its exact name and
 currency first.
 

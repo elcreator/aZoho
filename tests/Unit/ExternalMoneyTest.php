@@ -242,6 +242,39 @@ it('binds a payment to the invoice reference itself, and keeps the alias referen
         ->and(($this->captures)('814'))->toBe([12300]);
 });
 
+it('leaves a payment above what the order owes to aFina\'s own question', function (bool $legacy) {
+    $this->legacy = $legacy;
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    // The accountant opened the paid invoice for more.
+    ($this->edit)('invoices', $invoice, ['balance' => 50.0]);
+    $payment = ($this->enter)([$invoice => 50.0]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->captures)())->toBe([12300])
+        ->and(($this->open)())->toBe($legacy ? ['ZOHO_PAYMENT_DECISION'] : [])
+        ->and(($this->row)($payment)->status)->toBe($legacy ? 'held' : 'external')
+        ->and(array_column(($this->movements)(), 'code'))->toBe($legacy ? [] : [null, ExternalMoneyLedger::EXCESS]);
+})->with(['with the ledger' => [false], 'without it' => [true]]);
+
+it('closes the question about an overpayment an earlier version asked, once aFina asks it', function () {
+    $this->legacy = true;
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    ($this->edit)('invoices', $invoice, ['balance' => 50.0]);
+    ($this->enter)([$invoice => 50.0]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+    expect(($this->open)())->toBe(['ZOHO_PAYMENT_DECISION']);
+
+    $this->legacy = false;
+    ($this->poll)(seconds: 90000);
+    expect(($this->open)())->toBe([])->and(array_column(($this->movements)(), 'code'))->toBe([ExternalMoneyLedger::EXCESS])->and(($this->captures)())->toBe([12300]);
+});
+
 it('takes over the order a person chose in aFina\'s review on the next read', function () {
     $invoice = ($this->export)();
     ($this->enter)([$invoice => 23.0]);

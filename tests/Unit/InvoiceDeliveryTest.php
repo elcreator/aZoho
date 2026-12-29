@@ -242,6 +242,16 @@ it('wires the export in the service provider, and nothing while the package is o
         ->and($this->app->make(InvoiceDelivery::class))->toBeInstanceOf(InvoiceDelivery::class)
         ->and($this->app->make(\Elcreator\aZoho\Issuer\AnswerWatch::class)->refresh())->toContain('live')
         ->and($this->app->make(\Elcreator\aZoho\Differences\DifferenceAcceptor::class))->toBeInstanceOf(\Elcreator\aZoho\Differences\DifferenceAcceptor::class);
+
+    // The question about a customer moved in Zoho is asked by both, and its answer is offered.
+    foreach ([InvoiceDelivery::class, \Elcreator\aZoho\Payments\PaymentImporter::class] as $asks) {
+        expect((new ReflectionProperty($asks, 'links'))->getValue($this->app->make($asks)))->toBeInstanceOf(\Elcreator\aZoho\Contacts\CustomerLinks::class);
+    }
+
+    if ($enabled) {
+        (new \Elcreator\aZoho\Review\Reviews($this->services['clients']->clock()))->raise($this->connection, \Elcreator\aZoho\Review\Reviews::CUSTOMER_CHANGED, 'zoho_contact:1:2', ['order' => '813']);
+        expect(array_column($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('zoho')->open(1)[0]->actions, 'key'))->toBe(['relink', 'keep']);
+    }
 })->with([true, false]);
 
 it('stays parked for every order of a payment that can still be corrected', function () {

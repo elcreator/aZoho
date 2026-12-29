@@ -420,8 +420,9 @@ final class InvoiceDelivery
                 $this->payments->assertVoucher($payment, $voucher);
             }
 
-            $this->payments->assertCustomers($connection, $payment, $mine);
-            $this->links?->agree($connection, array_map(static fn (OrderSnapshot $order) => $order->localId, $mine));
+            if ($this->payments->assertCustomers($connection, $payment, $mine)) {
+                $this->links?->agree($connection, array_map(static fn (OrderSnapshot $order) => $order->localId, $mine));
+            }
 
             return null;
         } catch (\Throwable $e) {
@@ -484,6 +485,8 @@ final class InvoiceDelivery
             }
 
             $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)), $foreign);
+            // The payment was put on these invoices, so they are the customer's.
+            isset($recorded['skipped']) || $this->links?->agree($connection, array_values(array_map(static fn (OrderSnapshot $order) => $order->localId, $invoiced)));
         } catch (\Throwable $e) {
             $this->links?->ask($connection, $e);
             $wakeOn = [...self::paymentWakes($connection, array_values($orders)), ...array_map(OrderClaims::subject(...), $elsewhere)];

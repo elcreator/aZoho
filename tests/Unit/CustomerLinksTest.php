@@ -128,6 +128,26 @@ it('links the customer again where the contact was kept before contacts.per_curr
         ->and(($this->pay)()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
 });
 
+it('does not link another customer who got the order after the question was asked', function () {
+    ($this->export)('813');
+    $before = ($this->merge)();
+    ($this->pay)();
+    // The other customer has the same old contact.
+    DB::table('afina_external_refs')->insert(['local_id' => '99', 'id' => (string) \Illuminate\Support\Str::uuid()] + (array) ($this->link)());
+    $this->shop->orders['813'] = azohoSimpleOrder(['customerId' => '99']);
+
+    expect(fn () => ($this->decide)())->toThrow(ReviewException::class)
+        ->and(array_column(($this->links)(), 'external_id'))->toBe([$before, $before]);
+
+    // Asked anew about the customer the order has now, once.
+    ($this->pay)();
+    ($this->pay)();
+    expect(($this->reviews)())->toHaveCount(1)->and(($this->reviews)('resolved'))->toHaveCount(1);
+    ($this->decide)();
+    expect(DB::table('afina_external_refs')->where('local_id', '99')->where('detached_key', '')->value('external_id'))->toBe(AZOHO_MERGED)
+        ->and(DB::table('afina_external_refs')->where('external_id', $before)->where('detached_key', '')->count())->toBe(1);
+});
+
 it('leaves the decision to a person', function (string $action, string $actor) {
     ($this->export)('813');
     $before = ($this->merge)();

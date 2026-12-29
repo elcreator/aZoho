@@ -5,6 +5,7 @@
 namespace Elcreator\aZoho\Contacts;
 
 use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -48,16 +49,31 @@ final class CustomerLinks
             return;
         }
 
-        ['order' => $order, 'invoice_id' => $invoice, 'customer_id' => $now, 'expected' => $before] = $why->context;
+        ['order' => $order, 'invoice_id' => $invoice, 'customer_id' => $now, 'expected' => $before, 'customer' => $customer] = $why->context;
         $subject = self::subject($before, $now);
         $last = $this->reviews->last($connection, Reviews::CUSTOMER_CHANGED, $subject);
 
+        $asked = $last === null ? [] : (array) json_decode((string) $last->details, true);
+        // The order got another customer since: what was asked about it is asked anew.
+        $moved = ($asked['order'] ?? null) === $order && ($asked['customer'] ?? null) !== $customer;
+
         // Asked already, or a person kept the link for this very invoice.
-        if ($last?->status === Reviews::OPEN || ($last?->status === Reviews::DISMISSED && (json_decode((string) $last->details, true)['invoice_id'] ?? null) === $invoice)) {
+        if (!$moved && ($last?->status === Reviews::OPEN || ($last?->status === Reviews::DISMISSED && ($asked['invoice_id'] ?? null) === $invoice))) {
             return;
         }
 
-        $this->reviews->raise($connection, Reviews::CUSTOMER_CHANGED, $subject, ['order' => $order, 'invoice_id' => $invoice, 'contact_before' => $before, 'contact_now' => $now]);
+        $this->reviews->raise($connection, Reviews::CUSTOMER_CHANGED, $subject, ['order' => $order, 'invoice_id' => $invoice, 'contact_before' => $before, 'contact_now' => $now, 'customer' => $customer]);
+    }
+
+    /** Tells whether an order still has the customer it had, without naming anybody. Null when the order names none. */
+    public static function fingerprint(OrderSnapshot $order): ?string
+    {
+        try {
+            // Shorter than what the redaction of an exception takes for a secret.
+            return substr(hash('sha256', $order->source . ':' . $order->localId . "\n" . ContactIdentity::of($order)->subject()), 0, 24);
+        } catch (MappingException) {
+            return null;
+        }
     }
 
     /**
@@ -89,6 +105,12 @@ final class CustomerLinks
 
         try {
             $order = $this->orders->get((string) $details['order']);
+
+            // Another customer may hold the same old contact; nobody was asked about that one.
+            if (!hash_equals((string) ($details['customer'] ?? ''), (string) self::fingerprint($order))) {
+                throw $refused();
+            }
+
             $queries = $this->contacts->queries(ContactIdentity::of($order), $order->currency, $connection);
             $client = $this->clients->forConnection($connection);
             $invoice = $client->get('/invoices/' . rawurlencode((string) $details['invoice_id']))->json('invoice', []);

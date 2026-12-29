@@ -106,16 +106,19 @@ final class PaymentExporter
      * checks all of them before it is sent.
      *
      * @param list<OrderSnapshot> $orders
+     * @return bool whether they were checked
      * @throws AZohoException PolicyException INVOICE_CUSTOMER, or Zoho did not answer
      */
-    public function assertCustomers(Connection $connection, IntegrationEvent $event, array $orders): void
+    public function assertCustomers(Connection $connection, IntegrationEvent $event, array $orders): bool
     {
         if ($this->references->find($this->query(self::fact($event), $connection)) !== null
             || array_filter($orders, fn (OrderSnapshot $order) => $this->invoices->isOpen($order, $connection)) === []) {
-            return;
+            return false;
         }
 
         $this->assertInvoices($connection, $orders);
+
+        return true;
     }
 
     /** @param list<OrderSnapshot> $orders those without an invoice, or with a void or deleted one, have nothing to check */

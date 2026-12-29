@@ -128,7 +128,9 @@ final class PaymentImporter
 
     public function mode(Connection $connection): string
     {
-        $mode = Settings::get($connection, $this->package, 'payments.import', self::AUTO);
+        // Not set: payments that aZoho does not send get into Zoho another way, and reading them back would ask about each one.
+        $mode = Settings::get($connection, $this->package, 'payments.import')
+            ?? ((bool) Settings::get($connection, $this->package, 'payments.export', true) ? self::AUTO : self::OFF);
 
         // A value aZoho does not know records nothing by itself.
         return $mode === false ? self::OFF : (in_array($mode, [self::AUTO, self::OFF], true) ? $mode : self::REVIEW);
@@ -855,7 +857,8 @@ final class PaymentImporter
             'withheld' => $payment['withheld'],
             'sum' => !$state['sum'],
             'moved:' . $elsewhere => $elsewhere > 0 && $elsewhere + $payment['amount'] > $payment['total'],
-            'paid:' . $before => $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
+            // aFina's ledger asks about more than the order owes itself. It cannot see money the shop returned that is still on the invoice.
+            'paid:' . $before => ($this->ledger() === null || $state['own'] > $state['kept']) && $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
             // The shop has money Zoho does not show: perhaps this payment is that money, entered by hand.
             'shop:' . $missing => $missing > 0,
         ]));

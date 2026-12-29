@@ -5,6 +5,22 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**Changed default: payments are not read back where aZoho does not send them.** `payments.import` is not set by default now, which is `auto` while
+`payments.export` is on, as before, and `off` while it is off, for the package or for one connection. **Before you update a site with
+`payments.export` = `false` that relies on payments entered in Zoho, set `payments.import` to `auto` there**: what is entered while it is off
+is not recorded later either. A site whose own copy of the configuration names `payments.import` keeps its value. See
+[Settings](docs/payments.md#settings).
+
+**The unpaid rest of a cancelled order waits for a person more often.** This changes what `refund.export` = `auto` does. With `cancel.unpaid` = `manual` aZoho no longer makes a credit note
+for the part of an invoice nobody paid; until now it did when refunds had returned all the money. With `void`, the default, it makes one only
+when the shop has the order as refunded: with "partially paid", "partially refunded" or "refund requested" the cancellation waits, also when aFina and Zoho agree that all
+was returned. A refund after the cancellation is recorded without the rest then. See [A partly paid invoice](docs/refunds.md#a-partly-paid-invoice).
+
+**One question about an overpaid order.** With aFina's ledger of external money (aFina 0.1.82 or newer) aZoho no longer asks whether a payment entered in Zoho pays more than the
+order owes before aFina asks the same. A question already open closes at the next reading of the invoice, and aFina asks
+instead. aZoho still asks about money the shop returned or received that Zoho shows otherwise. See
+[With aFina's ledger of external money](docs/payments.md#with-afinas-ledger-of-external-money).
+
 **aFina decides about invoice e-mails.** With aFina 0.1.91 or newer the e-mail about an invoice is switched on, and its sender chosen, in the
 **E-mail** tab of aFina. **All are off after the update, also when `invoice.send_email` is on**: that setting has no effect any more, and the
 readiness check says so. An e-mail never finalizes an invoice; it goes out after `invoice.mark_sent`, a payment or a person in Zoho finalized it.

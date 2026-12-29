@@ -242,6 +242,36 @@ it('binds a payment to the invoice reference itself, and keeps the alias referen
         ->and(($this->captures)('814'))->toBe([12300]);
 });
 
+it('leaves a payment above what the order owes to aFina\'s own question', function (bool $legacy) {
+    $this->legacy = $legacy;
+    $invoice = ($this->export)();
+    ($this->enter)([$invoice => 123.0]);
+    ($this->poll)();
+    // The accountant opened the paid invoice for more.
+    ($this->edit)('invoices', $invoice, ['balance' => 50.0]);
+    $payment = ($this->enter)([$invoice => 50.0]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->captures)())->toBe([12300])
+        ->and(($this->open)())->toBe($legacy ? ['ZOHO_PAYMENT_DECISION'] : [])
+        ->and(($this->row)($payment)->status)->toBe($legacy ? 'held' : 'external')
+        ->and(array_column(($this->movements)(), 'code'))->toBe($legacy ? [] : [null, ExternalMoneyLedger::EXCESS]);
+})->with(['with the ledger' => [false], 'without it' => [true]]);
+
+it('asks itself when the shop returned money that Zoho still shows on the invoice, which aFina cannot see', function () {
+    $invoice = ($this->export)();
+    ($this->pay)(azohoCapture(['813'], ['amount_minor' => 12300, 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => 12300]]]));
+    azohoShopPayment(12300, 12300);
+    $this->fake->advance(60);
+    ($this->edit)('invoices', $invoice, ['balance' => 50.0]);
+    ($this->enter)([$invoice => 50.0]);
+    ($this->touch)($invoice);
+    ($this->poll)();
+
+    expect(($this->captures)())->toBe([])->and(($this->open)())->toBe(['ZOHO_PAYMENT_DECISION'])->and(($this->movements)())->toBe([]);
+});
+
 it('takes over the order a person chose in aFina\'s review on the next read', function () {
     $invoice = ($this->export)();
     ($this->enter)([$invoice => 23.0]);

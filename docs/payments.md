@@ -191,7 +191,7 @@ A payment that is not certain is not recorded. It waits in aFina's **Reviews** w
 
 - the shop has received money for the order that Zoho does not show, for example the buyer paid on the site and the accountant entered the same
   payment by hand;
-- the order would be overpaid, more was paid than is applied to invoices, or a part was given back or withheld as tax;
+- the order would be overpaid ([aFina's ledger](#with-afinas-ledger-of-external-money) asks about that itself), more was paid than is applied to invoices, or a part was given back or withheld as tax;
 - the payment mode is not in `payments.import_methods`;
 - the order is cancelled or not confirmed;
 - it may be a payment aZoho sent, or one from before the update.
@@ -218,6 +218,8 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   looks again. Zoho is not asked for it. When other payments of the order, or the same payment on another invoice, still wait, a
   status check that reads them again is queued. aFina's message can be lost and an older aFina sends none: aZoho then takes the
   decision over when it reads the invoice again, within a day for a payment that waits.
+- A payment of more than the order still owes is asked about by aFina alone, not by aZoho first. aZoho still asks when the shop returned money
+  that Zoho shows on the invoice, or received money that Zoho does not show, as aFina cannot see that.
 - A payment that pays a part of what the order owes counts by itself while `payments.import_parts` is `true`, as without the
   ledger; with `false` each part waits for a person in aFina.
 - A payment deleted in Zoho is reported as reversed, one taken off the invoice as deallocated, and another amount is reported as
@@ -269,8 +271,9 @@ Credit notes applied in Zoho and write-offs are not reported to the ledger yet.
 ### Settings
 
 `payments.import` is `auto`, `review` (asks about every payment) or `off`. What is entered while it is `off` is not recorded later
-either. Choose `off` or `review` when the shop's own payments get into Zoho another way than by aZoho (`payments.export` = `false`, for example with bank feeds
-for card payouts): aZoho cannot tell them from new money and would ask about each one.
+either. When it is not set, it is `auto` while `payments.export` is on and `off` while it is off: the shop's own payments then get into Zoho another way than by
+aZoho, for example with bank feeds for card payouts, and aZoho cannot tell them from new money and would ask about each one. Set `auto` or `review` to read
+payments back all the same.
 
 On a site that exported invoices before the update, only payments entered after the migrations ran are recorded. For older ones nothing happens; where
 Zoho does not tell when a payment was entered, its day decides, and one of the day of the update or before is asked about.

@@ -66,6 +66,19 @@ it('binds every optional part of the Zoho tab, as the container gives an unbound
     expect(array_values($bound))->toBe([\Elcreator\aZoho\Manager\RefundsPanel::class . ' true']);
 });
 
+it('hands Zoho to aFina as a sender of e-mails once aFina asks, and only while the package is on', function (bool $enabled) {
+    if (!class_exists(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class)) {
+        $this->markTestSkipped('This aFina has no ledger of e-mails to buyers.');
+    }
+
+    $this->app['config']->set('cms.settings.aZoho', ['enabled' => $enabled]);
+    $this->app->singleton(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class);
+    (new aZohoServiceProvider($this->app))->register();
+    $this->app->instance(\Elcreator\aZoho\Invoices\ZohoMailSender::class, (new ReflectionClass(\Elcreator\aZoho\Invoices\ZohoMailSender::class))->newInstanceWithoutConstructor());
+
+    expect($this->app->make(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class)->get('zoho') !== null)->toBe($enabled);
+})->with([true, false]);
+
 it('registers its translations and migrations on boot', function () {
     $paths = [];
     $this->app->instance('translator', new Translator(new FileLoader(new Filesystem(), azohoPath('lang')), 'en'));

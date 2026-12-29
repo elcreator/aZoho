@@ -359,7 +359,9 @@ final class FakeBooksApi
 
         if (count($segments) === 2) {
             return match ($method) {
-                'GET' => self::ok(['invoice' => $invoice]),
+                'GET' => ($query['accept'] ?? 'json') === 'pdf'
+                    ? new FakeResponse(200, "%PDF-1.4\n% FakeZohoBooks invoice {$invoice['invoice_number']} balance {$invoice['balance']}\n%%EOF\n", ['Content-Type' => 'application/pdf'])
+                    : self::ok(['invoice' => $invoice]),
                 'PUT' => $this->saveInvoice($body, $query, $id),
                 'DELETE' => $this->deleteInvoice($id),
                 default => self::invalidUrl(),
@@ -376,7 +378,14 @@ final class FakeBooksApi
 
         // Emailing a draft marks it as sent (to verify).
         if ($method === 'POST' && count($segments) === 3 && $segments[2] === 'email') {
-            return ($body['to_mail_ids'] ?? []) === [] ? throw self::invalid('to_mail_ids') : $this->invoiceStatus($id, 'sent');
+            if (($body['to_mail_ids'] ?? []) === []) {
+                throw self::invalid('to_mail_ids');
+            }
+
+            $this->invoiceStatus($id, 'sent');
+            $org['invoices'][$id]['is_emailed'] = true;
+
+            return self::ok([], 'Your invoice has been sent.');
         }
 
         return self::invalidUrl();

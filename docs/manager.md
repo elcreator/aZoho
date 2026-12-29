@@ -205,7 +205,9 @@ addresses, request contents or texts Zoho answered, only codes with aZoho's expl
 **Not done** means that Zoho did not take the write. The log does not know whether it is tried again; for the invoice of an order it
 says when a delivery of the order waits for you or failed for good, and links to it.
 
-**Outcome not known** means that Zoho gave no answer. aZoho looks in Zoho before it sends such a write again.
+**Outcome not known** means that Zoho gave no answer. aZoho looks in Zoho before it sends such a write again. An e-mail cannot be looked up, so aZoho never sends it again by itself: see the **E-mail** tab of aFina and its Reviews.
+
+With aFina 0.1.91 or newer every e-mail has a write of its own, and its recipient is shown in the E-mail tab only.
 
 ## Tasks
 

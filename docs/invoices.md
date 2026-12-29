@@ -77,13 +77,49 @@ the connection. It may not change the customer, the currency or the reference.
 ## Draft, sent and the total check
 
 After the create aZoho compares Zoho's total with the order's. When they agree it marks the invoice as sent
-(`invoice.mark_sent`), or lets Zoho email it to the customer (`invoice.send_email`). Before that it
+(`invoice.mark_sent`). With an aFina before 0.1.91 it can let Zoho email it to the customer instead (`invoice.send_email`);
+with a newer one [aFina decides about e-mails](#e-mails-to-the-buyer). Before that it
 reads the draft again, so one you edited, sent or deleted in Zoho meanwhile is not finalized blindly. It stays a draft
 when:
 
 - it was exported by hand, or `invoice.create_as_draft_only` is on;
 - the totals differ by more than the tolerance. The invoice is then flagged (`drift_flag` in `azoho_documents`) and left
   to you.
+
+## E-mails to the buyer
+
+With aFina 0.1.91 or newer aFina decides which e-mails buyers get and who sends them. All are off until a person chooses them in
+the **E-mail** tab of aFina, for live and test separately. `invoice.send_email` has no effect then, and the readiness check says so while it is on.
+
+- **An e-mail never finalizes an invoice.** In Zoho, emailing a draft would. So the e-mail goes out only after the invoice was
+  finalized: by `invoice.mark_sent`, by a payment that opens it, or by a person in Zoho. aZoho finds the last one with the
+  [status check](status.md) or at the next export or payment of the order. aFina gives an e-mail up 3 days after it learned of the issue.
+- **On payment.** The e-mail about an invoice issued on payment waits up to an hour for the payment to be recorded in Zoho. Not when `payments.export` is off.
+- **Not e-mailed:** credit notes, the invoice of a cancelled order, and one that belongs to another contact in Zoho than the customer of the order.
+
+| Sender | What happens |
+| --- | --- |
+| Service (Zoho) | Zoho emails the invoice to the address of the order, with Zoho's own text. aZoho reads the invoice right before. |
+| aFina | aFina sends its own text. aZoho fetches the PDF from Zoho once (two requests: the invoice, then its PDF) and attaches it to the document in aFina. When that fails it is tried again for 3 days, less and less often. |
+
+When Zoho does not send, the E-mail tab shows a code:
+
+| Code | Meaning, and what you do |
+| --- | --- |
+| `EMAIL_INVOICE_NOT_FINAL` | A draft again, or an approval is open. Finalize it in Zoho; it is tried again. |
+| `EMAIL_INVOICE_VOID_OR_DELETED` | Nothing to send. |
+| `EMAIL_ORDER_CANCELLED` | The order is cancelled, deleted or failed. |
+| `EMAIL_OTHER_CUSTOMER` | The invoice belongs to another contact in Zoho. Correct it there; it is tried again. |
+| `EMAIL_SENT_IN_ZOHO` | Zoho shows it as emailed already, for example by a person. Use **Send again** in aFina if the buyer still needs it. |
+| `EMAIL_CONNECTION_INACTIVE`, `EMAIL_NO_CONNECTION`, `EMAIL_NO_ORGANIZATION` | Resume or complete the connection. |
+| `EMAIL_ZOHO_REFUSED_…` | Zoho refused, with its own code at the end. It is not tried again by itself. |
+| `EMAIL_NO_ANSWER` | The answer was lost, so it may have been sent. aFina asks a person in Reviews; nothing is sent again by itself. |
+
+**When you update** an aZoho that emailed invoices itself: stop the workers, update, run the migrations. An invoice aZoho had Zoho email
+before, or may have, is recorded in aFina as history and not e-mailed again by itself. An e-mail whose answer was lost is settled by what Zoho shows: a
+draft that is still one after 10 minutes was not emailed, and its order goes on as any other.
+
+If the job worker or the CMS scheduler does not run, aFina sends nothing and no PDF is fetched.
 
 ## When the order changes
 

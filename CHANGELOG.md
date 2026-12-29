@@ -5,6 +5,13 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**aFina decides about invoice e-mails.** With aFina 0.1.91 or newer the e-mail about an invoice is switched on, and its sender chosen, in the
+**E-mail** tab of aFina. **All are off after the update, also when `invoice.send_email` is on**: that setting has no effect any more, and the
+readiness check says so. An e-mail never finalizes an invoice; it goes out after `invoice.mark_sent`, a payment or a person in Zoho finalized it.
+Zoho sends each e-mail once, to the address of the order, and never the invoice of another customer; one whose answer was lost is left to a
+person. When aFina sends, aZoho fetches the PDF from Zoho once and attaches it. Invoices emailed by an earlier version are not e-mailed again. Stop the workers while you update, and
+run the migrations (`azoho_documents.mail_told`). With an older aFina nothing changes. See [E-mails to the buyer](docs/invoices.md#e-mails-to-the-buyer).
+
 **A request in flight stays one when the website's time zone changes.** Before it voids a draft, aZoho waits up to 10 minutes for a
 sending of the invoice that got no answer. After a change of the time zone to one further east it could take that sending for settled at
 once. With aFina 0.1.89 and its migrations run, aZoho counts from the moment aFina keeps; after a change to a zone further west it can

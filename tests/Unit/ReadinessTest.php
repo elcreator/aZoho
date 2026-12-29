@@ -54,6 +54,14 @@ it('is ready when every point is met, and calls no Zoho for it', function () {
         ->and($this->fake->calls())->toBe([]);
 });
 
+it('says that the old e-mail setting has no effect once aFina decides, without stopping the export', function (bool $set, bool $decided, bool $said) {
+    azohoReadyMappings(azohoConnections()->get($this->id));
+    $readiness = azohoReadiness($this->services['connections'], new Clock(fn () => $this->fake->now()), ['invoice' => ['send_email' => $set]], mailsDecided: $decided)->check(azohoConnections()->get($this->id));
+
+    expect(array_filter($readiness->items, fn (ReadinessItem $item) => $item->key === 'buyer_mails') !== [])->toBe($said)
+        ->and($readiness->ready())->toBeTrue();
+})->with(['on' => [true, true, true], 'off' => [false, true, false], 'older aFina' => [true, false, false]]);
+
 it('names what a freshly connected connection lacks', function () {
     expect(array_map(fn (ReadinessItem $item) => $item->key, ($this->check)()->missing()))->toBe(['currencies', 'payment_methods', 'taxes', 'accounts'])
         ->and(($this->item)('currencies')->detail)->toContain('EUR')

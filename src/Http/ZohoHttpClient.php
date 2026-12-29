@@ -116,6 +116,48 @@ final class ZohoHttpClient
      */
     public function send(string $method, string $path, array $query = [], ?array $json = null, bool $health = false): ZohoResponse
     {
+        return $this->exchange($method, $path, $query, $json, $health, 'application/json', $this->interpret(...));
+    }
+
+    /**
+     * A document as Zoho renders it, with the limits, the token refresh and the errors of every other read.
+     *
+     * @return string|null null when it is larger than `$maxBytes`
+     * @throws AZohoException TransientException INVALID_RESPONSE when the answer is no PDF
+     */
+    public function pdf(string $path, int $maxBytes): ?string
+    {
+        return $this->exchange('GET', $path, ['accept' => 'pdf'], null, false, 'application/pdf', function (string $method, Response $response) use ($maxBytes): ?string {
+            if (!$response->successful()) {
+                $data = json_decode($response->body(), true);
+
+                throw $this->failure($method, $response, is_array($data) ? $data : []);
+            }
+
+            // Asked before the content is read into memory.
+            if ($response->toPsrResponse()->getBody()->getSize() > $maxBytes) {
+                return null;
+            }
+
+            $content = $response->body();
+
+            return match (true) {
+                strlen($content) > $maxBytes => null,
+                str_starts_with($content, '%PDF-') => $content,
+                default => throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the request for a PDF with something else.', $response->status()),
+            };
+        });
+    }
+
+    /**
+     * @template T
+     * @param array<string, scalar|null> $query
+     * @param array<string, mixed>|null $json
+     * @param \Closure(string, Response, int, string, bool): T $read takes the answer, or throws what it means
+     * @return T
+     */
+    private function exchange(string $method, string $path, array $query, ?array $json, bool $health, string $accept, \Closure $read): mixed
+    {
         $method = strtoupper($method);
         $path = '/' . ltrim($path, '/');
         $requestId = bin2hex(random_bytes(8));
@@ -136,18 +178,19 @@ final class ZohoHttpClient
                 $query = array_merge($query, ['organization_id' => $this->config->organizationId]);
             }
 
-            $response = $this->transmit($method, $path, $query, $json, $this->tokens->accessToken());
+            $response = $this->transmit($method, $path, $query, $json, $this->tokens->accessToken(), $accept);
 
             if ($response->status() === 401) {
                 if (!$this->config->accountLevel) {
                     $this->admit($health);
                 }
 
-                $response = $this->transmit($method, $path, $query, $json, $this->tokens->accessToken(true));
+                $response = $this->transmit($method, $path, $query, $json, $this->tokens->accessToken(true), $accept);
             }
 
             $status = $response->status();
-            $result = $this->interpret($method, $response, $started, $requestId);
+            // Zoho may repeat a refused recipient in its message.
+            $result = $read($method, $response, $started, $requestId, str_ends_with($path, '/email'));
             $this->log($method, $path, $status, $started, $requestId, $health, null);
 
             return $result;
@@ -184,11 +227,11 @@ final class ZohoHttpClient
     }
 
     /** @param array<string, scalar|null> $query */
-    private function transmit(string $method, string $path, array $query, ?array $json, string $token): Response
+    private function transmit(string $method, string $path, array $query, ?array $json, string $token, string $accept): Response
     {
         try {
             return $this->http
-                ->withHeaders(['Authorization' => 'Zoho-oauthtoken ' . $token, 'Accept' => 'application/json'])
+                ->withHeaders(['Authorization' => 'Zoho-oauthtoken ' . $token, 'Accept' => $accept])
                 ->timeout($this->config->timeout)
                 ->connectTimeout($this->config->connectTimeout)
                 ->withoutRedirecting()
@@ -232,7 +275,7 @@ final class ZohoHttpClient
             : new TransientException(TransientException::NETWORK, 'The connection to Zoho broke.', context: $context);
     }
 
-    private function interpret(string $method, Response $response, int $started, string $requestId): ZohoResponse
+    private function interpret(string $method, Response $response, int $started, string $requestId, bool $private = false): ZohoResponse
     {
         $status = $response->status();
         $data = json_decode($response->body(), true);
@@ -249,15 +292,18 @@ final class ZohoHttpClient
             return new ZohoResponse($status, $data, (int) ((hrtime(true) - $started) / 1_000_000), $requestId);
         }
 
-        throw $this->failure($method, $response, is_array($data) ? $data : []);
+        throw $this->failure($method, $response, is_array($data) ? $data : [], $private);
     }
 
-    /** @param array<array-key, mixed> $envelope Zoho's `{"code": …, "message": …}`, when there is one */
-    private function failure(string $method, Response $response, array $envelope): AZohoException
+    /**
+     * @param array<array-key, mixed> $envelope Zoho's `{"code": …, "message": …}`, when there is one
+     * @param bool $private leaves the message out, as it may hold personal data
+     */
+    private function failure(string $method, Response $response, array $envelope, bool $private = false): AZohoException
     {
         $status = $response->status();
         $code = isset($envelope['code']) && is_numeric($envelope['code']) ? (int) $envelope['code'] : null;
-        $zohoMessage = is_string($envelope['message'] ?? null) ? mb_substr($envelope['message'], 0, 200) : '';
+        $zohoMessage = !$private && is_string($envelope['message'] ?? null) ? mb_substr($envelope['message'], 0, 200) : '';
         $kind = $this->errors->kind($code);
         $context = array_filter([
             'http_status' => $status,

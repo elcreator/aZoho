@@ -284,6 +284,8 @@ return [
     'readiness_routing_none' => 'No azoho.route mapping leads to :key, so it would get no orders. Add one with azoho:mappings:import.',
     'readiness_accountant' => 'Accountant approval',
     'readiness_accountant_unconfirmed' => 'aZoho does not record approvals yet. Have your accountant check the tax mappings before you switch the export on.',
+    'readiness_buyer_mails' => 'Invoice e-mails',
+    'readiness_buyer_mails_moved' => 'The setting invoice.send_email is on, but it has no effect any more: aFina decides which e-mails buyers get. None is sent until you choose the invoice and its sender in the E-mail tab of aFina.',
     'readiness_gift_cards' => 'Gift cards used to pay',
     'readiness_gift_cards_ok' => 'The lines, the tax and the accounts of gift cards are mapped.',
     'readiness_gift_cards_missing' => 'Not mapped: :list. An order paid with a gift card of that kind waits until it is; leave out the kinds your shop does not have.',

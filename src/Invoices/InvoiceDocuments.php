@@ -63,6 +63,9 @@ final class InvoiceDocuments
     /** Statuses of an invoice that surely is issued; a draft waiting for an approval in Zoho has others. */
     private const ISSUED = ['sent', 'viewed', 'overdue', 'unpaid', 'partially_paid', 'paid'];
 
+    /** How long after the issue aFina e-mails a document (BuyerMails::GIVE_UP_SECONDS). */
+    private const MAILED_DAYS = 3;
+
     /** `drift_note` of an order changed after its invoice could not follow any more. */
     public const ORDER_CHANGED = 'order_changed';
 
@@ -84,6 +87,27 @@ final class InvoiceDocuments
         private readonly ?LoggerInterface $logger = null,
     ) {
         $this->accepted = new AcceptedDifferences($clock);
+    }
+
+    /** Whether an invoice with this Zoho status surely is issued. */
+    public static function issued(string $status): bool
+    {
+        return in_array($status, self::ISSUED, true);
+    }
+
+    /** @return list<object> issued invoices that changed in the days aFina would still e-mail them, and whose status it was not told, the latest first */
+    public function untold(Connection $connection, int $limit): array
+    {
+        $since = Carbon::instance($this->clock->now()->modify('-' . self::MAILED_DAYS . ' days'));
+
+        return DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => self::TYPE])->whereIn('status', self::ISSUED)->where('updated_at', '>=', $since)
+            ->where(static fn (Builder $q) => $q->whereNull('mail_told')->orWhereColumn('mail_told', '<>', 'status'))
+            ->orderByDesc('updated_at')->orderByDesc('id')->limit($limit)->get()->all();
+    }
+
+    public function mailTold(object $row, string $status): void
+    {
+        DB::table(self::TABLE)->where('id', $row->id)->update(['mail_told' => $status]);
     }
 
     public function find(Connection $connection, string $invoiceId): ?object
@@ -400,7 +424,7 @@ final class InvoiceDocuments
         $row->status === self::VOID ? $this->cancelDocument($connection, $row) : $this->record($connection, $order->source, $order->localId, $reference, $row);
     }
 
-    private function document(Connection $connection, object $row): ?LegalDocument
+    public function document(Connection $connection, object $row): ?LegalDocument
     {
         return (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $row->zoho_id);
     }

@@ -47,6 +47,7 @@ return [
         'shipment_statuses' => [6],
         'completion_statuses' => [8],
         'mark_sent' => true,
+        // No effect with aFina 0.1.91 or newer: its E-mail tab decides who e-mails buyers.
         'send_email' => false,
         'create_as_draft_only' => false,
         // zoho_auto | evo

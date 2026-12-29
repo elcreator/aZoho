@@ -43,7 +43,7 @@ final class ZohoMailSender implements SendsBuyerMail
     public const ORDER_CANCELLED = 'EMAIL_ORDER_CANCELLED';
     /** The invoice belongs to another contact in Zoho than the customer of the order. */
     public const OTHER_CUSTOMER = 'EMAIL_OTHER_CUSTOMER';
-    /** Zoho shows the invoice as emailed already, such as by a person who sent it from there. */
+    /** Zoho shows the invoice as emailed by somebody else than aZoho. Only with an aFina that has no BuyerMail::SENT_ELSEWHERE. */
     public const SENT_IN_ZOHO = 'EMAIL_SENT_IN_ZOHO';
     public const NO_ANSWER = 'EMAIL_NO_ANSWER';
     public const NOT_SENT = 'EMAIL_NOT_SENT';
@@ -131,8 +131,11 @@ final class ZohoMailSender implements SendsBuyerMail
             return MailOutcome::refused(self::OTHER_CUSTOMER, retry: true);
         }
 
-        // A person who has it sent again knows that it was sent.
-        return ($invoice['is_emailed'] ?? null) === true && $mail->resendOf === null ? MailOutcome::refused(self::SENT_IN_ZOHO) : null;
+        return match (true) {
+            !InvoiceMails::emailedElsewhere($this->operations, $connection, $order, $invoice, $mail) => null,
+            InvoiceMails::knowsSentElsewhere() => MailOutcome::notWanted(BuyerMail::SENT_ELSEWHERE),
+            default => MailOutcome::refused(self::SENT_IN_ZOHO),
+        };
     }
 
     private function post(Connection $connection, OrderSnapshot $order, string $id, MailClaim $claim, bool &$posting): MailOutcome

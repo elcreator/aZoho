@@ -5,6 +5,14 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**An invoice a person e-mailed from Zoho is not e-mailed a second time by aFina.** With an aFina newer than 0.1.93 it is shown as sent elsewhere, and a person can still
+send it again. This counts only for an invoice that aZoho did not mark as sent itself, because marking may set the same flag in Zoho. For
+the same reason Zoho as the sender no longer refuses an invoice that aZoho marked as sent with `EMAIL_SENT_IN_ZOHO`. See
+[E-mails to the buyer](docs/invoices.md#e-mails-to-the-buyer).
+
+**aFina can ask for a missing PDF.** An aFina newer than 0.1.93 asks aZoho for the PDF of an invoice whose e-mail waits for it, also after aZoho had given up
+and when a person sends the e-mail again.
+
 **Changed default: payments are not read back where aZoho does not send them.** `payments.import` is not set by default now, which is `auto` while
 `payments.export` is on, as before, and `off` while it is off, for the package or for one connection. **Before you update a site with
 `payments.export` = `false` that relies on payments entered in Zoho, set `payments.import` to `auto` there**: what is entered while it is off

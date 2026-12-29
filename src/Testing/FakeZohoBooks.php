@@ -69,6 +69,9 @@ final class FakeZohoBooks
     /** Whether the list of customer payments tells their `description`; a single payment always does (to verify). */
     public bool $listDescriptions = true;
 
+    /** Whether marking an invoice as sent sets its `is_emailed` too (to verify). */
+    public bool $markingSetsEmailed = false;
+
     /** Whether token responses list the granted scopes in `scope` (to verify). */
     public bool $echoScope = false;
 

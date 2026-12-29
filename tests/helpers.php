@@ -642,8 +642,8 @@ function azohoMailLedger(array $services, \Elcreator\aFina\Commerce\OrderProvide
     $queries = new \Elcreator\aFina\Documents\DocumentQueries();
     $issuers = azohoIssuers($services);
     $registry = new \Elcreator\aFina\BuyerMail\BuyerMailSenders();
-    $registry->register(new \Elcreator\aZoho\Invoices\ZohoMailSender($services['connections'], azohoInvoices($services, $shop, $package)['exporter'], $services['clients'], $queries,
-        new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner())));
+    $sender = new \Elcreator\aZoho\Invoices\ZohoMailSender($services['connections'], azohoInvoices($services, $shop, $package)['exporter'], $services['clients'], $queries,
+        new \Elcreator\aZoho\Operations\ZohoOperations(new \Elcreator\aFina\Operations\DatabaseOperationRunner()));
     $disk = new \Illuminate\Filesystem\FilesystemAdapter(new \League\Flysystem\Filesystem($adapter = new \League\Flysystem\Local\LocalFilesystemAdapter($services['disk'])), $adapter);
     $app->instance('filesystem', new class ($disk) {
         public function __construct(private readonly \Illuminate\Contracts\Filesystem\Filesystem $disk)
@@ -669,6 +669,8 @@ function azohoMailLedger(array $services, \Elcreator\aFina\Commerce\OrderProvide
     };
     $ledger = new \Elcreator\aFina\BuyerMail\BuyerMails($settings, $registry, $queries, $issuers->issuers, $issuers->registry);
     $wired = azohoInvoices($services, $shop, $package);
+    $registry->register(interface_exists(\Elcreator\aFina\BuyerMail\ProvidesDocumentFile::class)
+        ? new \Elcreator\aZoho\Invoices\ZohoMailFiles($sender, $services['connections'], $queries, $wired['mails']) : $sender);
     $app->instance(\Elcreator\aZoho\Jobs\InvoicePdfJob::class, new \Elcreator\aZoho\Jobs\InvoicePdfJob($wired['mails'], $services['connections'], $wired['exporter'], $wired['orders'], $services['clients'], $queries,
         new \Elcreator\aFina\Documents\DocumentRegistry(new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'eu')), $files));
     $app->instance('azoho.test.mails', $set = (object) ['ledger' => $ledger, 'senders' => $registry, 'files' => $files, 'transport' => $transport,

@@ -102,6 +102,15 @@ the **E-mail** tab of aFina, for live and test separately. `invoice.send_email` 
 | Service (Zoho) | Zoho emails the invoice to the address of the order, with Zoho's own text. aZoho reads the invoice right before. |
 | aFina | aFina sends its own text. aZoho fetches the PDF from Zoho once (two requests: the invoice, then its PDF) and attaches it to the document in aFina. When that fails it is tried again for 3 days, less and less often. |
 
+**E-mailed in Zoho already.** When a person e-mailed the invoice from Zoho before the e-mail went out, the buyer does not get it a second time. An
+aFina newer than 0.1.93 shows it as sent elsewhere, whoever sends; an older one only stops Zoho, with `EMAIL_SENT_IN_ZOHO`. Use **Send again** if
+the buyer still needs it. aZoho goes by Zoho's `is_emailed`, and only for an invoice it did not mark as sent itself: whether marking sets that too
+is not known. So with `invoice.mark_sent` on, the default, an invoice that somebody also e-mails from Zoho may reach the buyer twice.
+aZoho looks when it fetches the PDF and at each status check, not at the moment aFina sends: what is e-mailed in Zoho in between is not seen in time.
+
+**The PDF on request.** An aFina newer than 0.1.93 asks for a PDF that is still missing, also for an e-mail that a person sends again. aZoho then fetches it again
+even if it had given up: at once for another e-mail, after 6 hours for the same one. A PDF that an erasure removed is not fetched again.
+
 When Zoho does not send, the E-mail tab shows a code:
 
 | Code | Meaning, and what you do |
@@ -110,7 +119,7 @@ When Zoho does not send, the E-mail tab shows a code:
 | `EMAIL_INVOICE_VOID_OR_DELETED` | Nothing to send. |
 | `EMAIL_ORDER_CANCELLED` | The order is cancelled, deleted or failed. |
 | `EMAIL_OTHER_CUSTOMER` | The invoice belongs to another contact in Zoho. Correct it there; it is tried again. |
-| `EMAIL_SENT_IN_ZOHO` | Zoho shows it as emailed already, for example by a person. Use **Send again** in aFina if the buyer still needs it. |
+| `EMAIL_SENT_IN_ZOHO` | Only with aFina 0.1.93 or older: a person e-mailed it from Zoho already. Use **Send again** in aFina if the buyer still needs it. |
 | `EMAIL_CONNECTION_INACTIVE`, `EMAIL_NO_CONNECTION`, `EMAIL_NO_ORGANIZATION` | Resume or complete the connection. |
 | `EMAIL_ZOHO_REFUSED_…` | Zoho refused, with its own code at the end. It is not tried again by itself. |
 | `EMAIL_NO_ANSWER` | The answer was lost, so it may have been sent. aFina asks a person in Reviews; nothing is sent again by itself. |

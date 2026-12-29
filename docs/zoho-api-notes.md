@@ -229,7 +229,7 @@ Read in [Zoho's documentation of invoices](https://www.zoho.com/books/api/v3/inv
 | It finalizes a draft | to verify (not documented; the fake does) | Never sends it for a draft |
 | Zoho adds no other recipient, such as other contact persons, and attaches the PDF by itself | to verify (`cc_mail_ids` and `send_attachment` are optional) | Sends neither |
 | Which code a refused address gets | to verify | Shows the code; Zoho's message is neither stored nor logged, as it may hold the address |
-| `is_emailed` of an invoice: "Boolean check to see if the mail has been sent" | verified (docs); whether marking as sent sets it too: to verify | Before the first e-mail, `true` stops it with `EMAIL_SENT_IN_ZOHO`. It names no request and no recipient, so it proves nothing after a lost answer |
+| `is_emailed` of an invoice: "Boolean check to see if the mail has been sent" | verified (docs); whether marking as sent sets it too: to verify | Before the first e-mail, `true` stops it, whoever sends, but only for an invoice that aZoho neither marked as sent nor had e-mailed, also when it is not known whether that arrived. It names no request and no recipient, so it proves nothing after a lost answer |
 | `GET /invoices/{id}/comments` shows an e-mail | to verify (the documentation has no example of one) | Not read |
 | `GET /invoices/{id}?accept=pdf` answers with the PDF | verified (docs: "formats such as json/ pdf/ html"); its headers and errors to verify | Takes what begins with `%PDF-`, at most 10 MB; anything else is tried again |
 
@@ -364,7 +364,8 @@ approving mappings:
 - **Seed:** the OAuth client `FakeZohoBooks::CLIENT_ID` / `CLIENT_SECRET` (invented) and two EU organizations:
   `20000000001` (SK, EUR) and `20000000002` (CZ, CZK).
   `addOrganization($org, $dc)` adds one in any data centre (a token sees only its own DC's organizations).
-- **Books switch:** `$listDescriptions` (false leaves `description` out of the list of customer payments).
+- **Books switches:** `$listDescriptions` (false leaves `description` out of the list of customer payments), `$markingSetsEmailed`
+  (true: `status/sent` sets `is_emailed` too).
 - **OAuth switches:** `revokeRefreshTokens()` (the user revoked the app), `$refusedRefreshError` (`invalid_code` or
   `invalid_grant`), `$refreshLimit` (0 refuses every refresh with the rate answer), `$echoScope`. Faults also
   apply to the accounts host, e.g. `inject(Fault::serverError(), 'POST', '/oauth/v2/token/revoke')` for a failing

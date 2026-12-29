@@ -53,6 +53,7 @@ use Elcreator\aZoho\Console\PollCommand;
 use Elcreator\aZoho\Console\RefundQueueCommand;
 use Elcreator\aZoho\Console\RefundReportCommand;
 use Elcreator\aZoho\Contacts\ContactResolver;
+use Elcreator\aZoho\Contacts\CustomerLinks;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\InvoiceDelivery;
 use Elcreator\aZoho\Differences\DifferenceAcceptor;
@@ -198,6 +199,14 @@ class aZohoServiceProvider extends ServiceProvider
                 self::package($app),
             ));
         }
+        $this->app->singleton(CustomerLinks::class, static fn ($app) => new CustomerLinks(
+            $app->make(ContactResolver::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(OrderSource::class),
+            $app->make(ZohoClientFactory::class),
+            $app->make(Reviews::class),
+            self::package($app),
+        ));
         // The only tax customization point (§13.1): a project binding, before or after this one, wins.
         $this->app->singletonIf(TaxResolverInterface::class, static fn ($app) => new MappedTaxResolver(
             $app->make(ZohoConnections::class),
@@ -339,6 +348,7 @@ class aZohoServiceProvider extends ServiceProvider
             self::package($app),
             $app->bound('log') ? $app->make('log') : null,
             ExternalMoney::make(static fn (string $class) => $app->make($class), $app->make(ExternalReferenceRepository::class)),
+            $app->make(CustomerLinks::class),
         ));
         $this->app->singleton(MoneyDecisions::class, static fn ($app) => new MoneyDecisions(
             $app->make(PaymentRows::class),
@@ -441,6 +451,7 @@ class aZohoServiceProvider extends ServiceProvider
             $app->make(OrderStatusHistoryInterface::class),
             $app->make(OrderClaims::class),
             reviews: $app->make(Reviews::class),
+            links: $app->make(CustomerLinks::class),
         ));
 
         if (!self::enabled($this->app)) {
@@ -467,6 +478,12 @@ class aZohoServiceProvider extends ServiceProvider
                 $row = $mappings->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $payment, $id, $environment));
                 $mappings->put(new MappingChange(MappingDomains::VOUCHER_TREATMENT, $payment, $treatment, $id, $environment, expectedRevision: $row?->revision,
                     metadata: ['saved_by' => $actor, 'reason' => SecretMask::redact($reason, 200)]));
+            },
+            static function (string $id, array $details, string $actor, \Closure $close) use ($app): void {
+                $connection = $app->make(ConnectionRepository::class)->get($id);
+                $app->make(CustomerLinks::class)->relink($connection, $details, $actor, $close);
+                // Every delivery held for a customer waits for a mapping, too, also those of the customer's other invoices.
+                $app->make(Parking::class)->wake(Consumers::mappingSubject($connection->environment()));
             },
         )));
         // Payments entered in Zoho are captured into Finance as this internal source.

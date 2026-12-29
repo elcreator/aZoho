@@ -13,6 +13,7 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Contacts\CustomerLinks;
 use Elcreator\aZoho\Exceptions\DeferredException;
 use Elcreator\aZoho\Exceptions\MappingException;
 use Elcreator\aZoho\Exceptions\NotOurOrder;
@@ -54,6 +55,7 @@ final class InvoiceDelivery
         private readonly OrderClaims $claims,
         private readonly OutcomeMapper $outcomes = new OutcomeMapper(),
         private readonly ?Reviews $reviews = null,
+        private readonly ?CustomerLinks $links = null,
     ) {
     }
 
@@ -281,6 +283,7 @@ final class InvoiceDelivery
                     continue;
                 }
 
+                $this->links?->ask($connection, $e);
                 $wakeOn = [Consumers::mappingSubject($connection->environment()), ['source' => $source, 'entity_type' => 'order', 'entity_id' => $id]];
                 $failures[] = $this->outcomes->map($e, null, $e instanceof DeferredException ? [...$wakeOn, ...self::invoiceWakes($e, [$order])] : $wakeOn,
                     $this->payments->deadline($connection));
@@ -418,9 +421,12 @@ final class InvoiceDelivery
             }
 
             $this->payments->assertCustomers($connection, $payment, $mine);
+            $this->links?->agree($connection, array_map(static fn (OrderSnapshot $order) => $order->localId, $mine));
 
             return null;
         } catch (\Throwable $e) {
+            $this->links?->ask($connection, $e);
+
             return $this->outcomes->map($e, null, self::paymentWakes($connection, $mine), $this->payments->deadline($connection));
         }
     }
@@ -479,6 +485,7 @@ final class InvoiceDelivery
 
             $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)), $foreign);
         } catch (\Throwable $e) {
+            $this->links?->ask($connection, $e);
             $wakeOn = [...self::paymentWakes($connection, array_values($orders)), ...array_map(OrderClaims::subject(...), $elsewhere)];
 
             if ($e instanceof DeferredException) {

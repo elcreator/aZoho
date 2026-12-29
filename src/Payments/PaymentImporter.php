@@ -21,6 +21,7 @@ use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aZoho\Connections\ZohoConnections;
+use Elcreator\aZoho\Contacts\CustomerLinks;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\PolicyException;
 use Elcreator\aZoho\Exceptions\TransientException;
@@ -111,6 +112,7 @@ final class PaymentImporter
         private readonly array $package,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?ExternalMoney $money = null,
+        private readonly ?CustomerLinks $links = null,
     ) {
     }
 
@@ -408,9 +410,13 @@ final class PaymentImporter
         try {
             $this->invoices->assertCustomer($order, $connection, ['zoho_id' => (string) ($invoice['invoice_id'] ?? ''), 'number' => (string) ($invoice['invoice_number'] ?? ''),
                 'status' => (string) ($invoice['status'] ?? ''), 'customer_id' => (string) ($invoice['customer_id'] ?? '')]);
-        } catch (PolicyException) {
+        } catch (PolicyException $e) {
+            $this->links?->ask($connection, $e);
+
             return ['order' => $order, 'block' => 'customer'];
         }
+
+        $this->links?->agree($connection, [$order->localId]);
 
         return ['order' => $order, 'block' => null];
     }

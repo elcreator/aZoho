@@ -16,6 +16,11 @@ for the part of an invoice nobody paid; until now it did when refunds had return
 when the shop has the order as refunded: with "partially paid", "partially refunded" or "refund requested" the cancellation waits, also when aFina and Zoho agree that all
 was returned. A refund after the cancellation is recorded without the rest then. See [A partly paid invoice](docs/refunds.md#a-partly-paid-invoice).
 
+**Link a customer again after contacts were merged in Zoho.** When Zoho shows an invoice under another contact than the one aZoho keeps for the
+customer, aFina's Reviews asks whether it is the same customer. A person can link the customer to that contact; until now nothing in the
+manager could, and the payments of the invoice waited. An AI agent cannot decide it. See
+[A customer moved to another contact](docs/contacts-and-items.md#a-customer-moved-to-another-contact).
+
 **One question about an overpaid order.** With aFina's ledger of external money (aFina 0.1.82 or newer) aZoho no longer asks whether a payment entered in Zoho pays more than the
 order owes before aFina asks the same. A question already open closes at the next reading of the invoice, and aFina asks
 instead. aZoho still asks when the shop received money that Zoho does not show. See

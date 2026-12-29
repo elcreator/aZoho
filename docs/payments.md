@@ -152,13 +152,15 @@ create for another of its orders waits too.
 
 The delivery names the order, the invoice and the ids of both Zoho contacts. To solve it:
 
+- when it is the same customer, for example after you merged two contacts in Zoho, link the customer to that contact in aFina's
+  [Reviews](contacts-and-items.md#a-customer-moved-to-another-contact); or
 - give the invoice back to the customer of the order in Zoho; or
 - correct the customer of the order in the shop, if the invoice is right. That helps when aZoho already keeps that
   customer's contact; or
 - if neither fits, record the payment in Zoho by hand and ignore the delivery.
 
 aFina looks again by itself after a growing pause; redeliver to check at once. aZoho never changes which contact belongs
-to a customer because of what an invoice in Zoho shows. A contact you merged into another in Zoho is not followed either.
+to a customer by itself because of what an invoice in Zoho shows, also not after two contacts were merged there: it asks a person.
 
 ## No second payment
 

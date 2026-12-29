@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * aZoho's reviews in aFina's Reviews tab. Whether a payment entered in Zoho is recorded is decided with its own actions only, so that
- * no general button records or drops money. How a gift card is treated is decided by a person only.
+ * no general button records or drops money. How a gift card is treated and which contact a customer has is decided by a person only.
  */
 final class ZohoReviewSource implements ResolvesWithAction
 {
@@ -28,12 +28,19 @@ final class ZohoReviewSource implements ResolvesWithAction
     /** The shop has the money already, or it is not for this order: the payment is never recorded. */
     public const DUPLICATE = 'duplicate';
 
+    /** The customer is linked to the contact Zoho shows. */
+    public const RELINK = 'relink';
+
+    /** The customer keeps the contact aZoho has; the invoice is corrected in Zoho. */
+    public const KEEP = 'keep';
+
     /**
      * @param \Closure(): Reviews $reviews
      * @param \Closure(): PaymentRows $rows
      * @param \Closure(string): bool $takesPayments whether the connection with this id takes payments over at all
      * @param \Closure(string): void $check asks for a status check of the connection with this id
      * @param (\Closure(string, string, string, string, string): void)|null $decide keeps the treatment of a gift card payment: connection id, payment id, treatment, actor, reason
+     * @param (\Closure(string, array<string, mixed>, string, \Closure): void)|null $relink links a customer again: connection id, details of the review, actor, what closes the review
      */
     public function __construct(
         private readonly \Closure $reviews,
@@ -41,6 +48,7 @@ final class ZohoReviewSource implements ResolvesWithAction
         private readonly \Closure $takesPayments,
         private readonly \Closure $check,
         private readonly ?\Closure $decide = null,
+        private readonly ?\Closure $relink = null,
     ) {
     }
 
@@ -105,6 +113,31 @@ final class ZohoReviewSource implements ResolvesWithAction
             return;
         }
 
+        if ($review->code === Reviews::CUSTOMER_CHANGED) {
+            self::byPerson($actor) || throw new ReviewException(Lang::get('review_person_only_customer'));
+
+            if (!in_array($action, array_map(static fn (ReviewAction $offered) => $offered->key, $this->actions($review)), true)) {
+                throw new ReviewException(Lang::get('review_action_refused'));
+            }
+
+            $close = function () use ($review, $action, $actor, $reason): void {
+                ($this->reviews)()->close((int) $review->id, $action === self::RELINK ? Reviews::RESOLVED : Reviews::DISMISSED, $actor, $reason, $action) || throw self::notOpen();
+            };
+
+            if ($action === self::KEEP) {
+                $close();
+
+                return;
+            }
+
+            ($this->relink)((string) $review->connection_id, $details, $actor, $close);
+            // Payments held for the customer are read again now.
+            ($this->rows)()->again((string) $review->connection_id, (string) $details['invoice_id']);
+            ($this->takesPayments)((string) $review->connection_id) && ($this->check)((string) $review->connection_id);
+
+            return;
+        }
+
         $check = DB::connection()->transaction(function () use ($review, $details, $action, $actor, $reason): bool {
             $rows = ($this->rows)();
             // The order of the locks in the status check: first the invoice, then its payment.
@@ -147,7 +180,7 @@ final class ZohoReviewSource implements ResolvesWithAction
         }
 
         if (in_array($review->code, Reviews::SELF_CLOSING, true)) {
-            throw new ReviewException(Lang::get(in_array($review->code, [Reviews::PAYMENT_DECISION, Reviews::VOUCHER_TREATMENT], true) ? 'review_action_refused' : 'review_closes_itself'));
+            throw new ReviewException(Lang::get(in_array($review->code, [Reviews::PAYMENT_DECISION, Reviews::VOUCHER_TREATMENT, Reviews::CUSTOMER_CHANGED], true) ? 'review_action_refused' : 'review_closes_itself'));
         }
 
         if (!($this->reviews)()->close((int) $review->id, $status, $actor, $reason)) {
@@ -178,9 +211,14 @@ final class ZohoReviewSource implements ResolvesWithAction
     /** @return list<ReviewAction> */
     private function actions(object $review): array
     {
-        if ($review->code === Reviews::VOUCHER_TREATMENT) {
-            $flag = self::knowsPeopleOnly() ? ['peopleOnly' => true] : [];
+        $flag = self::knowsPeopleOnly() ? ['peopleOnly' => true] : [];
 
+        if ($review->code === Reviews::CUSTOMER_CHANGED) {
+            return $this->relink === null ? [] : [new ReviewAction(self::RELINK, Lang::get('review_action_relink'), Lang::get('review_action_relink_confirm'), ...$flag),
+                new ReviewAction(self::KEEP, Lang::get('review_action_keep'), Lang::get('review_action_keep_confirm'), ...$flag)];
+        }
+
+        if ($review->code === Reviews::VOUCHER_TREATMENT) {
             return $this->decide === null ? [] : array_map(static fn (string $treatment) => new ReviewAction($treatment, Lang::get('review_action_voucher_' . $treatment),
                 Lang::get('review_action_voucher_confirm'), ...$flag), VoucherUses::DECISIONS);
         }

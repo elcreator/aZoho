@@ -19,6 +19,7 @@ use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Contacts\ContactIdentity;
+use Elcreator\aZoho\Contacts\CustomerLinks;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Differences\AcceptedDifferences;
 use Elcreator\aZoho\Differences\Content;
@@ -181,7 +182,8 @@ final class InvoiceExporter
         $customer = $current['customer_id'];
         $label = 'Zoho invoice ' . ($current['number'] !== '' ? $current['number'] : $id) . " of order {$order->localId}";
         $hold = static fn (string $reason, string $message) => throw new PolicyException(PolicyException::INVOICE_CUSTOMER, $message,
-            ['reason' => $reason, 'order' => $order->localId, 'invoice_id' => $id, 'customer_id' => $customer, 'expected' => $expected]);
+            ['reason' => $reason, 'order' => $order->localId, 'invoice_id' => $id, 'customer_id' => $customer, 'expected' => $expected,
+                'customer' => CustomerLinks::fingerprint($order)]);
 
         if ($id === '' || $current['zoho_id'] !== $id) {
             $hold('invoice', "Zoho returned invoice " . ($current['zoho_id'] !== '' ? $current['zoho_id'] : '(no id)') . " instead of {$id} of order {$order->localId}.");

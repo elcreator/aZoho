@@ -114,6 +114,56 @@ it('links two customers of the shop to one contact when theirs were merged', fun
         ->and([($this->pay)()->kind, ($this->pay)('814')->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED]);
 });
 
+it('links the customer again where the contact was kept before contacts.per_currency was switched', function () {
+    ($this->export)('813');
+    $role = ($this->link)()->role;
+    DB::table('afina_external_refs')->where('id', ($this->link)()->id)->update(['role' => '']);
+    ($this->merge)();
+    ($this->pay)();
+    ($this->decide)();
+
+    expect($role)->not->toBe('')
+        ->and(array_column(($this->links)(), 'external_id', 'role'))->toEqualCanonicalizing(['' => AZOHO_MERGED, $role => AZOHO_MERGED])
+        ->and(($this->pay)()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+
+    // The next invoice takes that contact, and no other is made.
+    $this->shop->orders['815'] = azohoSimpleOrder(['localId' => '815', 'reference' => 'DEMO-815']);
+    $contacts = count($this->fake->records('contacts'));
+    expect($this->fake->record('invoices', (string) ($this->export)('815')['invoice_id'])['customer_id'])->toBe(AZOHO_MERGED)->and($this->fake->records('contacts'))->toHaveCount($contacts);
+});
+
+it('does not link another customer who got the order after the question was asked', function () {
+    ($this->export)('813');
+    $before = ($this->merge)();
+    ($this->pay)();
+    // The other customer has the same old contact.
+    DB::table('afina_external_refs')->insert(['local_id' => '99', 'id' => (string) \Illuminate\Support\Str::uuid()] + (array) ($this->link)());
+    $this->shop->orders['813'] = azohoSimpleOrder(['customerId' => '99']);
+
+    expect(fn () => ($this->decide)())->toThrow(ReviewException::class)
+        ->and(array_column(($this->links)(), 'external_id'))->toBe([$before, $before]);
+
+    // Asked anew about the customer the order has now, once.
+    ($this->pay)();
+    ($this->pay)();
+    expect(($this->reviews)())->toHaveCount(1)->and(($this->reviews)('resolved'))->toHaveCount(1);
+    ($this->decide)();
+    expect(DB::table('afina_external_refs')->where('local_id', '99')->where('detached_key', '')->value('external_id'))->toBe(AZOHO_MERGED)
+        ->and(DB::table('afina_external_refs')->where('external_id', $before)->where('detached_key', '')->count())->toBe(1);
+});
+
+it('does not close the question when a payment that is recorded already is told again', function () {
+    ($this->export)('813');
+    $paid = azohoCapture(['813']);
+    $deliver = fn () => azohoDelivery($this->services, $this->shop)->payment($this->connection->id(), $paid);
+    expect($deliver()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+    ($this->merge)();
+    // As a reading of the invoice asked.
+    (new Reviews($this->services['clients']->clock()))->raise($this->connection, Reviews::CUSTOMER_CHANGED, 'zoho_contact:a:b', ['order' => '813']);
+
+    expect($deliver()->kind)->toBe(DeliveryOutcome::SUCCEEDED)->and(($this->reviews)())->toHaveCount(1)->and(($this->reviews)('resolved'))->toBe([]);
+});
+
 it('leaves the decision to a person', function (string $action, string $actor) {
     ($this->export)('813');
     $before = ($this->merge)();

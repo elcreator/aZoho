@@ -420,8 +420,9 @@ final class InvoiceDelivery
                 $this->payments->assertVoucher($payment, $voucher);
             }
 
-            $this->payments->assertCustomers($connection, $payment, $mine);
-            $this->links?->agree($connection, array_map(static fn (OrderSnapshot $order) => $order->localId, $mine));
+            if ($this->payments->assertCustomers($connection, $payment, $mine)) {
+                $this->links?->agree($connection, array_map(static fn (OrderSnapshot $order) => $order->localId, $mine));
+            }
 
             return null;
         } catch (\Throwable $e) {
@@ -483,7 +484,10 @@ final class InvoiceDelivery
                 throw new PolicyException(PolicyException::SPLIT_PAYMENT, 'The payment also covers orders this Zoho connection does not take.');
             }
 
+            $checked = !$this->payments->recorded($connection, $payment);
             $recorded = $this->payments->record($connection, $payment, array_values($invoiced), array_values(array_diff_key($orders, $invoiced)), $foreign);
+            // The payment was put on these invoices just now, so they are the customer's.
+            $checked && !isset($recorded['skipped']) && $this->links?->agree($connection, array_values(array_map(static fn (OrderSnapshot $order) => $order->localId, $invoiced)));
         } catch (\Throwable $e) {
             $this->links?->ask($connection, $e);
             $wakeOn = [...self::paymentWakes($connection, array_values($orders)), ...array_map(OrderClaims::subject(...), $elsewhere)];

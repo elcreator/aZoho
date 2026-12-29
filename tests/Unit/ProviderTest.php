@@ -74,8 +74,9 @@ it('hands Zoho to aFina as a sender of e-mails once aFina asks, and only while t
     $this->app['config']->set('cms.settings.aZoho', ['enabled' => $enabled]);
     $this->app->singleton(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class);
     (new aZohoServiceProvider($this->app))->register();
-    $this->app->instance(\Elcreator\aZoho\Invoices\ZohoMailSender::class, (new ReflectionClass(\Elcreator\aZoho\Invoices\ZohoMailSender::class))->newInstanceWithoutConstructor());
-    $this->app->instance(\Elcreator\aZoho\Connections\ZohoConnections::class, (new ReflectionClass(\Elcreator\aZoho\Connections\ZohoConnections::class))->newInstanceWithoutConstructor());
+    foreach ([\Elcreator\aZoho\Invoices\ZohoMailSender::class, \Elcreator\aZoho\Invoices\InvoiceMails::class, \Elcreator\aZoho\Connections\ZohoConnections::class] as $class) {
+        $this->app->instance($class, (new ReflectionClass($class))->newInstanceWithoutConstructor());
+    }
 
     expect($this->app->make(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class)->get('zoho') !== null)->toBe($enabled)
         // An aFina that asks for a missing PDF gets a sender it can ask.

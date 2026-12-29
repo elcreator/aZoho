@@ -190,7 +190,7 @@ When aFina reports that an order was cancelled, aZoho reads its invoice from Zoh
 | none, deleted or void | nothing to void |
 | a draft | voids it (`cancel.draft` = `void`), or waits for you (`manual`) |
 | sent, viewed, overdue or unpaid, with nothing paid or credited | voids it (`cancel.unpaid` = `void`), or waits for you (`manual`) |
-| with any payment or credit | never voids it: waits for you, or for credit notes that cover the whole invoice. When refunds already returned all the money, it [credits the unpaid rest](refunds.md#a-partly-paid-invoice) itself (`refund.export` = `auto` only) |
+| with any payment or credit | never voids it: waits for you, or for credit notes that cover the whole invoice. When refunds already returned all the money, it [credits the unpaid rest](refunds.md#a-partly-paid-invoice) itself (`refund.export` = `auto` only), but not with `cancel.unpaid` = `manual` |
 | with another status | waits for you |
 
 Apart from that credit note, void is the only change it makes; it never deletes an invoice. The document in aFina becomes cancelled too. After a lost answer aZoho
@@ -223,7 +223,7 @@ after a growing pause, and ends once the invoice is void in Zoho:
 | Code | What happened |
 | --- | --- |
 | `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` | the invoice has payments or credits, or the shop says money was received for the order although Zoho shows none. [Refunds](refunds.md) whose credit notes cover the whole invoice end it, once they are settled in Zoho. When the unpaid rest could not be credited, the details say why |
-| `AZOHO_POLICY_CANCEL_MANUAL` | `cancel.draft` or `cancel.unpaid` is `manual` |
+| `AZOHO_POLICY_CANCEL_MANUAL` | `cancel.draft` or `cancel.unpaid` is `manual`. Void the invoice, or when payments on it were returned, credit its unpaid rest in Zoho |
 | `AZOHO_POLICY_CANCEL_INVOICE_CHANGED` | the total, currency, customer or reference or any other [content](#changes-made-in-zoho) was changed in Zoho or cannot be told, the total is not the one of the order, a difference was accepted, or the invoice was opened again after its void |
 | `AZOHO_POLICY_CANCEL_INVOICE_STATUS` | Zoho shows a status aZoho does not know as unpaid |
 | `AZOHO_POLICY_CANCEL_UNCONFIRMED` | the order is cancelled, but aFina cannot tell when: it sees the order for the first time, or it comes from another source than sCommerce |

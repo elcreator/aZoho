@@ -162,10 +162,14 @@ itself makes the second credit note, dated on its day. It does so only when all 
 recorded, nothing was credited by hand or written off, and the shop knows of no other money for the order. Otherwise the
 cancellation waits for you. Ask your accountant whether this is how your corrections are booked.
 
-In both cases of a cancelled order the unpaid part is credited only when the shop holds no other money for it. aZoho sees that from
-the payments aFina has for the order. When aFina has none of its own, for example because one payment paid several orders,
-the shop must have the order as refunded: every other payment status, "partially paid" and "pending" too, waits for you. Once the
-shop has it as refunded, this goes on.
+In both cases of a cancelled order the unpaid part is credited only when the shop holds no other money for it, by the payments aFina has
+for the order, and has the order as refunded. With every other payment status, "partially paid", "partially refunded" and "refund requested"
+too, the unpaid part waits for you, also when aFina and Zoho agree that all was returned: a refund that comes after the cancellation is then
+credited like one of an order that goes on, and the cancellation waits. When aFina has no payment of the order, for example because one
+payment paid several orders, that refund waits as well. Set the order to refunded in the shop and this goes on, or credit the rest in Zoho by hand.
+
+With `cancel.unpaid` = `manual` aZoho never credits the unpaid part: it records what the shop gave back, and the cancellation waits under
+`AZOHO_POLICY_CANCEL_MANUAL` until credits you made in Zoho cover the invoice.
 
 ### Which lines
 

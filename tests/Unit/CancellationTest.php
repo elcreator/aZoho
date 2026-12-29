@@ -536,19 +536,57 @@ it('credits the unpaid rest without a payment of the shop only when its status t
     $credited ?: expect($outcome->error)->toContain('The shop received money');
 })->with(array_map(static fn (int $status) => [$status, $status === 6], [...range(0, 13), 99]));
 
-it('credits the unpaid rest when the payments of the shop agree', function () {
+it('asks before the unpaid rest is credited when the payments agree that all was returned and the status of the order does not', function (int $status) {
     azohoRefundedBefore($this);
     azohoShopPayment(5000, 5000);
+    $event = ($this->cancel)(['paymentStatus' => $status]);
+    $outcome = ($this->run)($event);
 
-    expect(($this->run)(($this->cancel)(['paymentStatus' => 7]))->receipt['cancelled'])->toBe('credit_note');
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'])
+        ->and($outcome->error)->toContain('does not have the order as refunded')
+        ->and(($this->credits)())->toHaveCount(1);
+
+    // The person set the order to refunded.
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9, 'paymentStatus' => 6]);
+    expect(($this->run)($event)->receipt['cancelled'])->toBe('credit_note')->and(($this->credits)())->toHaveCount(2);
+})->with([2, 5, 7]);
+
+it('credits no unpaid rest without a person when `cancel.unpaid` is `manual`', function () {
+    $package = ['cancel' => ['unpaid' => 'manual']];
+    azohoRefundedBefore($this);
+    $event = ($this->cancel)(['paymentStatus' => 6]);
+
+    foreach (range(1, 2) as $_) {
+        $outcome = ($this->run)($event, $package);
+        expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_CANCEL_MANUAL'])->and(($this->credits)())->toHaveCount(1);
+    }
+
+    // The accountant credits the rest by hand.
+    ($this->edit)(['credits_applied' => 73.0, 'balance' => 0.0]);
+    expect(($this->run)($event, $package)->receipt['cancelled'])->toBe('credit_note')->and(($this->credits)())->toHaveCount(1);
 });
+
+it('records a refund after the cancellation without the unpaid rest when a person decides on that', function (array $package, int $status, string $code) {
+    $this->shop->orders['813'] = azohoSimpleOrder(['lines' => [azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR')])]]);
+    ($this->paid)(5000);
+    azohoShopPayment(5000, 5000);
+    $event = ($this->cancel)(['paymentStatus' => $status, 'lines' => [azohoLine(['quantity' => '2', 'unitPrice' => new Money(5000, 'EUR')])]]);
+    $refund = azohoRefund(5000, ['lines' => [['line_key' => 'l1', 'amount_minor' => 5000, 'quantity' => '1']]]);
+
+    expect(($this->delivery)($package)->refund($this->connection->id(), $refund)->receipt)->toMatchArray(['amount' => '50.00', 'applied' => null, 'refunded' => '50.00'])
+        ->and(($this->run)($event, $package)->code)->toBe($code)
+        ->and(array_column(($this->credits)(), 'total'))->toEqual([50.0]);
+})->with([
+    'left to the accountant' => [['cancel' => ['unpaid' => 'manual']], 6, 'AZOHO_POLICY_CANCEL_MANUAL'],
+    'the shop has the order as partly refunded' => [[], 7, 'AZOHO_POLICY_CANCEL_WITH_PAYMENTS'],
+]);
 
 it('credits the unpaid rest whatever was paid for a record of another type with the same id', function () {
     azohoRefundedBefore($this);
     azohoShopPayment(5000, 5000);
     azohoShopPayment(7300, 0, 'subscription');
 
-    expect(($this->run)(($this->cancel)(['paymentStatus' => 7]))->receipt['cancelled'] ?? null)->toBe('credit_note');
+    expect(($this->run)(($this->cancel)(['paymentStatus' => 6]))->receipt['cancelled'] ?? null)->toBe('credit_note');
 });
 
 it('leaves the unpaid rest to a person when the payment that was kept is behind a full page of failed attempts', function () {

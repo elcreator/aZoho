@@ -18,7 +18,7 @@ was returned. A refund after the cancellation is recorded without the rest then.
 
 **One question about an overpaid order.** With aFina's ledger of external money (aFina 0.1.82 or newer) aZoho no longer asks whether a payment entered in Zoho pays more than the
 order owes before aFina asks the same. A question already open closes at the next reading of the invoice, and aFina asks
-instead. aZoho still asks about money the shop returned or received that Zoho shows otherwise. See
+instead. aZoho still asks when the shop received money that Zoho does not show. See
 [With aFina's ledger of external money](docs/payments.md#with-afinas-ledger-of-external-money).
 
 **aFina decides about invoice e-mails.** With aFina 0.1.91 or newer the e-mail about an invoice is switched on, and its sender chosen, in the

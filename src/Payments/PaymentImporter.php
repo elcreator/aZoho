@@ -857,8 +857,8 @@ final class PaymentImporter
             'withheld' => $payment['withheld'],
             'sum' => !$state['sum'],
             'moved:' . $elsewhere => $elsewhere > 0 && $elsewhere + $payment['amount'] > $payment['total'],
-            // aFina's ledger asks about more than the order owes itself. It cannot see money the shop returned that is still on the invoice.
-            'paid:' . $before => ($this->ledger() === null || $state['own'] > $state['kept']) && $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
+            // aFina's ledger asks about more than the order owes itself.
+            'paid:' . $before => $this->ledger() === null && $before + $payment['amount'] > max($order->total->amount_minor - $state['discount'], $state['invoice_total']),
             // The shop has money Zoho does not show: perhaps this payment is that money, entered by hand.
             'shop:' . $missing => $missing > 0,
         ]));

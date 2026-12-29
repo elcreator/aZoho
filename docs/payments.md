@@ -218,8 +218,8 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   looks again. Zoho is not asked for it. When other payments of the order, or the same payment on another invoice, still wait, a
   status check that reads them again is queued. aFina's message can be lost and an older aFina sends none: aZoho then takes the
   decision over when it reads the invoice again, within a day for a payment that waits.
-- A payment of more than the order still owes is asked about by aFina alone, not by aZoho first. aZoho still asks when the shop returned money
-  that Zoho shows on the invoice, or received money that Zoho does not show, as aFina cannot see that.
+- A payment of more than the order still owes is asked about by aFina alone, not by aZoho first. aZoho still asks when the shop
+  received money that Zoho does not show, as this may be the same money.
 - A payment that pays a part of what the order owes counts by itself while `payments.import_parts` is `true`, as without the
   ledger; with `false` each part waits for a person in aFina.
 - A payment deleted in Zoho is reported as reversed, one taken off the invoice as deallocated, and another amount is reported as

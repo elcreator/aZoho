@@ -111,11 +111,20 @@ final class ContactResolver
             return [];
         }
 
-        $query = $this->query($identity, $order->currency, $connection);
-        $other = new ReferenceQuery($query->provider, $query->entityType, $query->localType, $query->localId, $query->connectionId, $query->environment, '',
-            $query->role === '' ? self::currencyRole($order->currency) : '');
+        return array_values(array_filter(array_map(fn (ReferenceQuery $q) => $this->references->find($q)?->externalId, $this->queries($identity, $order->currency, $connection))));
+    }
 
-        return array_values(array_filter(array_map(fn (ReferenceQuery $q) => $this->references->find($q)?->externalId, [$query, $other])));
+    /**
+     * Where the contacts of known() are kept, in the same order.
+     *
+     * @return list<ReferenceQuery>
+     */
+    public function queries(ContactIdentity $identity, string $currency, Connection $connection): array
+    {
+        $query = $this->query($identity, $currency, $connection);
+
+        return [$query, new ReferenceQuery($query->provider, $query->entityType, $query->localType, $query->localId, $query->connectionId, $query->environment, '',
+            $query->role === '' ? self::currencyRole($currency) : '')];
     }
 
     /** The reference binding of a customer's contact in a connection. */

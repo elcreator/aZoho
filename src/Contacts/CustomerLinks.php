@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aZoho\Exceptions\AZohoException;
 use Elcreator\aZoho\Exceptions\MappingException;
@@ -88,7 +89,7 @@ final class CustomerLinks
 
         try {
             $order = $this->orders->get((string) $details['order']);
-            $query = $this->contacts->query(ContactIdentity::of($order), $order->currency, $connection);
+            $queries = $this->contacts->queries(ContactIdentity::of($order), $order->currency, $connection);
             $client = $this->clients->forConnection($connection);
             $invoice = $client->get('/invoices/' . rawurlencode((string) $details['invoice_id']))->json('invoice', []);
             $contact = $client->get('/contacts/' . rawurlencode($now))->json('contact', []);
@@ -107,18 +108,27 @@ final class CustomerLinks
             throw $refused();
         }
 
-        DB::connection()->transaction(function () use ($query, $before, $now, $currency, $actor, $close, $refused): void {
+        DB::connection()->transaction(function () use ($queries, $before, $now, $currency, $actor, $close, $refused): void {
             $close();
 
-            if ($this->references->find($query)?->externalId !== $before || $this->references->detach($query, self::RELINKED)?->isLive() !== false) {
+            // Also one kept from before `contacts.per_currency` was switched: the question may be about that one.
+            $held = array_filter($queries, fn (ReferenceQuery $query) => $this->references->find($query)?->externalId === $before);
+
+            if ($held === []) {
                 throw $refused();
             }
 
-            try {
-                // As one aZoho found in Zoho: its address is never overwritten.
-                $this->references->attach(new ReferenceBinding($query, $now, ['currency' => $currency, 'adopted' => true, 'relinked_from' => $before, 'relinked_by' => $actor]));
-            } catch (ReferenceException) {
-                throw $refused();
+            foreach ($held as $query) {
+                if ($this->references->detach($query, self::RELINKED)?->isLive() !== false) {
+                    throw $refused();
+                }
+
+                try {
+                    // As one aZoho found in Zoho: its address is never overwritten.
+                    $this->references->attach(new ReferenceBinding($query, $now, ['currency' => $currency, 'adopted' => true, 'relinked_from' => $before, 'relinked_by' => $actor]));
+                } catch (ReferenceException) {
+                    throw $refused();
+                }
             }
         });
     }

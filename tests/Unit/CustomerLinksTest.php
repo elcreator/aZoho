@@ -114,6 +114,20 @@ it('links two customers of the shop to one contact when theirs were merged', fun
         ->and([($this->pay)()->kind, ($this->pay)('814')->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED]);
 });
 
+it('links the customer again where the contact was kept before contacts.per_currency was switched', function () {
+    ($this->export)('813');
+    $role = ($this->link)()->role;
+    DB::table('afina_external_refs')->where('id', ($this->link)()->id)->update(['role' => '']);
+    ($this->merge)();
+    ($this->pay)();
+    ($this->decide)();
+
+    expect($role)->not->toBe('')
+        ->and(($this->links)())->toHaveCount(1)
+        ->and(($this->link)())->toMatchObject(['external_id' => AZOHO_MERGED, 'role' => ''])
+        ->and(($this->pay)()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+});
+
 it('leaves the decision to a person', function (string $action, string $actor) {
     ($this->export)('813');
     $before = ($this->merge)();

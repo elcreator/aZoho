@@ -5,22 +5,26 @@
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\LinkingConnectionSource;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Delivery\PaymentsSubscriber;
 use Elcreator\aZoho\Mappings\MappingDomains;
+use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
 use Elcreator\aZoho\Testing\Fault;
 use Illuminate\Config\Repository;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     azohoBoot();
@@ -894,6 +898,25 @@ it('parks a refund that does not say how much is for each of its orders', functi
     expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_SPLIT_REFUND'])
         ->and(($this->sent)())->toBe([0, 0, 0]);
 });
+
+it('makes no credit note and no task for a refund that only follows the accounting service, but one for any other', function (string $mode) {
+    if (!class_exists(MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina does not tell such refunds.');
+    }
+
+    ($this->pay)(azohoCapture());
+    $row = static fn (string $table, array $values): array => $values + array_map(static fn (array $c) => str_contains($c['type_name'], 'int') ? 0 : (str_contains($c['type_name'], 'date') ? '2026-12-11 10:00:00' : ''),
+        array_column(array_filter(Schema::getColumns($table), static fn (array $c) => !$c['nullable'] && !$c['auto_increment'] && $c['default'] === null), null, 'name'));
+    $money = DB::table(ExternalMoneyLedger::TABLE)->insertGetId($row(ExternalMoneyLedger::TABLE, ['source' => 'zoho']));
+    DB::table(ExternalMoneyLedger::EVENTS)->insert($row(ExternalMoneyLedger::EVENTS, ['money_id' => $money, 'seq' => 1, 'refund_uuid' => 'b7f0c1d2-0000-4000-8000-000000000009']));
+
+    expect(($this->refund)(azohoRefund(12300, ['refund_id' => 'b7f0c1d2-0000-4000-8000-000000000009']), ['refund' => ['export' => $mode]])->receipt)->toBe(['skipped' => 'follows_accounting_service'])
+        ->and(($this->sent)())->toBe([0, 0, 0])
+        ->and(DB::table(AccountantRefunds::TABLE)->count())->toBe(0)
+        // The reason decides nothing: anybody can write one.
+        ->and(($this->refund)(azohoRefund(12300, ['refund_id' => 'b7f0c1d2-0000-4000-8000-000000000008', 'reason' => 'external_money_reversed']), ['refund' => ['export' => $mode]])->receipt)
+        ->not->toBe(['skipped' => 'follows_accounting_service']);
+})->with(['auto', 'accountant', 'off']);
 
 it('records the credit note in aFina, linked to the invoice it corrects and to Zoho', function () {
     ($this->pay)(azohoCapture());

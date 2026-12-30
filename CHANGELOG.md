@@ -16,6 +16,9 @@ no longer keeps its amount of the invoice. See [When aFina refuses a link](docs/
 credit note that aFina's correction ledger refuses has a code and a text of its own, `AZOHO_REFUND_LEDGER_REFUSED`, and is tried again every hour,
 also for the rest of a cancelled order. See [When a refund waits for you](docs/refunds.md#when-a-refund-waits-for-you).
 
+**No credit note for money that only follows Zoho.** When a payment entered in Zoho is reversed or lowered there and a person takes the money or the
+difference out of aFina, nothing was sold back. With aFina 0.1.96 or newer aZoho makes no credit note and no task for the accountant for it.
+
 **An invoice a person e-mailed from Zoho is not e-mailed a second time by aFina.** With an aFina newer than 0.1.93 it is shown as sent elsewhere, and a person can still
 send it again. This counts only for an invoice that aZoho did not mark as sent itself, because marking may set the same flag in Zoho. For
 the same reason Zoho as the sender no longer refuses an invoice that aZoho marked as sent with `EMAIL_SENT_IN_ZOHO`. See

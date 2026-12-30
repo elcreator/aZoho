@@ -10,6 +10,7 @@ use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
@@ -154,6 +155,15 @@ final class InvoiceDelivery
                 || !ExternalMoney::mayExport($connectionId, $event->source_entity_id) ? null : $event);
     }
 
+    /**
+     * Whether the refund with this id only takes money out of aFina that an accounting service took away already: nothing was sold back, so no
+     * credit note is due. An aFina before 0.1.96 cannot tell.
+     */
+    public static function mirrored(mixed $refund): bool
+    {
+        return is_string($refund) && class_exists(MirroredRefunds::class) && (new MirroredRefunds())->has($refund);
+    }
+
     /** Whether the payment of the event was entered in Zoho and recorded from there, also when a person chose its order in aFina. */
     private static function imported(string $connectionId, IntegrationEvent $event): bool
     {
@@ -170,6 +180,8 @@ final class InvoiceDelivery
         $skipped = match (true) {
             $event->source === InvoiceDocuments::SOURCE => 'own_event',
             ($event->payload['backfill'] ?? false) === true => 'backfill',
+            // Before the next one: RefundBacklog takes up later what was skipped because the export was off.
+            self::mirrored($event->payload['refund_id'] ?? null) => 'follows_accounting_service',
             $this->refunds->mode($this->connections->get($connectionId)) === RefundExporter::OFF => 'refund_export_off',
             // Zoho does not know of a refund the shop made of a payment entered there.
             ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !self::imported($connectionId, $event) => 'collected_by_zoho',

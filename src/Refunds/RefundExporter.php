@@ -15,7 +15,6 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -33,6 +32,7 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Vouchers\OrderVouchers;
 use Elcreator\aZoho\Vouchers\VoucherUses;
@@ -363,11 +363,11 @@ final class RefundExporter
             'currency' => $currency,
             'rate' => $rate,
         ];
-        $this->attach($this->query($refund, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $refund), $sent);
         $body = ['customer_id' => $sent['customer_id'], 'reference_number' => $sent['reference'], 'date' => $sent['date']]
             + ($rate === null ? [] : ['exchange_rate' => (float) $rate]) + $payload;
 
         try {
+            $this->attach($this->query($refund, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $refund), $sent);
             $creditNote = self::state($client->post('/creditnotes', $body)->json('creditnote', []));
         } catch (InDoubtException $e) {
             throw $e;
@@ -1218,11 +1218,7 @@ final class RefundExporter
     /** @param array<string, mixed> $metadata */
     private function attach(ReferenceQuery $query, string $externalId, array $metadata): ExternalReference
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($query, $externalId, $metadata));
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => $query->entityType, 'creditnote_id' => $externalId]);
-        }
+        return References::attach($this->references, new ReferenceBinding($query, $externalId, $metadata), ['creditnote_id' => $externalId]);
     }
 
     /** @return array<string, mixed> */

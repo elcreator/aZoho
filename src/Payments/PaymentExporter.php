@@ -15,7 +15,6 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -36,6 +35,7 @@ use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Minor;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Vouchers\VoucherUses;
 
@@ -796,11 +796,7 @@ final class PaymentExporter
     /** @param array<string, mixed> $metadata */
     private function attach(ReferenceQuery $query, string $externalId, array $metadata): ExternalReference
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($query, $externalId, $metadata));
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => $query->entityType, 'payment_id' => $externalId]);
-        }
+        return References::attach($this->references, new ReferenceBinding($query, $externalId, $metadata), ['payment_id' => $externalId]);
     }
 
     private function query(string $fact, Connection $connection, string $entity = self::ENTITY): ReferenceQuery

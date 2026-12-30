@@ -10,7 +10,6 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
@@ -20,6 +19,7 @@ use Elcreator\aZoho\Http\ZohoClientFactory;
 use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 
 /**
@@ -73,6 +73,7 @@ final class ContactResolver
             return $existing->externalId;
         }
 
+        References::assertNotErased($identity->localId, self::ENTITY);
         $payload = $this->payloads->build($order, $identity, $connection, $taxFields);
         $key = ZohoOperations::key($connection->id(), 'contact.create', $identity->subject(), $currency);
         // The email check runs inside the operation: after a lost answer the kernel's recovery finds aZoho's own contact first.
@@ -231,6 +232,7 @@ final class ContactResolver
             return;
         }
 
+        References::assertNotErased($identity->localId, self::ENTITY);
         $body = ['billing_address' => $address];
         $path = '/contacts/' . rawurlencode($reference->externalId);
         // The revision tells A→B from a later A→B again, which the runner would otherwise replay without sending.
@@ -254,10 +256,6 @@ final class ContactResolver
     /** @param array<string, mixed> $metadata */
     private function attach(ReferenceQuery $query, string $contactId, array $metadata): string
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($query, $contactId, $metadata))->externalId;
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => self::ENTITY]);
-        }
+        return References::attach($this->references, new ReferenceBinding($query, $contactId, $metadata))->externalId;
     }
 }

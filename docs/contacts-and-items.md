@@ -56,6 +56,19 @@ currency first.
 An export that stops on a missing mapping or an ambiguous match does not retry by itself. Fix the mapping (or
 the duplicate in Zoho), then redeliver it from aFina's deliveries list.
 
+## When aFina refuses a link
+
+aFina can refuse to link a shop record (customer, item, order, payment or refund) to its Zoho record. With aFina 0.1.86 or newer aZoho tells why:
+
+| Code | Why | What happens |
+| --- | --- | --- |
+| `AZOHO_REFERENCE_BUSY` | other workers kept changing the link | the export runs again by itself. A record Zoho made before is linked then; no second one is made |
+| `AZOHO_REFERENCE_ERASED` | the customer, or the record itself, was erased in aFina | it stops for good and links nothing. The erasure of a customer is checked before a contact is made or its address is sent; a record Zoho made in the moment of the erasure stays in Zoho without a link |
+| `AZOHO_REFERENCE_CONFLICT` | another Zoho record is linked | it stops for a person |
+| `AZOHO_REFERENCE_INVALID` | aFina takes no such link, for example one without an id | it stops; this is a fault of aZoho |
+
+An older aFina does not tell why, so there every refusal is `AZOHO_REFERENCE_CONFLICT`.
+
 ## Items
 
 Each order line with a SKU (the variant SKU first, then the product SKU) is matched to a Zoho item and remembered as

@@ -15,7 +15,6 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Contacts\ContactIdentity;
@@ -39,6 +38,7 @@ use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Orders\OrderSource;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Sync\StatusPoller;
 use Elcreator\aZoho\Vouchers\OrderVouchers;
@@ -514,7 +514,7 @@ final class InvoiceExporter
                         throw $refused;
                     }
 
-                    $this->references->attach(new ReferenceBinding($this->query($order, $connection, self::ATTEMPT), self::attemptId($order, $connection), self::sent($order, $draft)));
+                    References::attach($this->references, new ReferenceBinding($this->query($order, $connection, self::ATTEMPT), self::attemptId($order, $connection), self::sent($order, $draft)));
 
                     if (!$this->stillExportable($order)) {
                         throw $none;
@@ -1154,11 +1154,7 @@ final class InvoiceExporter
     /** @param array<string, mixed> $metadata */
     private function attach(OrderSnapshot $order, Connection $connection, string $invoiceId, array $metadata): ExternalReference
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($this->query($order, $connection), $invoiceId, $metadata));
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => ConnectionRouter::INVOICE_ENTITY, 'invoice_id' => $invoiceId]);
-        }
+        return References::attach($this->references, new ReferenceBinding($this->query($order, $connection), $invoiceId, $metadata), ['invoice_id' => $invoiceId]);
     }
 
     private function query(OrderSnapshot $order, Connection $connection, string $entity = ConnectionRouter::INVOICE_ENTITY): ReferenceQuery

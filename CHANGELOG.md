@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A link that is only busy is tried again, and an erased customer stops the export.** With aFina 0.1.86 or newer aZoho tells apart why aFina
+refused to link a shop record to its Zoho record. When another worker was changing the link, the export runs again by itself (`AZOHO_REFERENCE_BUSY`) and
+links the record Zoho already made. When the customer was erased it stops for good (`AZOHO_REFERENCE_ERASED`), before a contact is made or its address is
+sent. Until now both were reported as `AZOHO_REFERENCE_CONFLICT`, which now means only that another Zoho record is linked. A refund stopped this way
+no longer keeps its amount of the invoice. See [When aFina refuses a link](docs/contacts-and-items.md#when-afina-refuses-a-link).
+
 **An invoice a person e-mailed from Zoho is not e-mailed a second time by aFina.** With an aFina newer than 0.1.93 it is shown as sent elsewhere, and a person can still
 send it again. This counts only for an invoice that aZoho did not mark as sent itself, because marking may set the same flag in Zoho. For
 the same reason Zoho as the sender no longer refuses an invoice that aZoho marked as sent with `EMAIL_SENT_IN_ZOHO`. See

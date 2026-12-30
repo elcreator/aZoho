@@ -9,7 +9,6 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Exceptions\AZohoException;
@@ -20,6 +19,7 @@ use Elcreator\aZoho\Http\ZohoHttpClient;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Operations\ZohoOperations;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 
 /**
@@ -230,11 +230,7 @@ final class ItemResolver
     /** @param array<string, mixed> $metadata */
     private function attach(ReferenceQuery $query, string $itemId, array $metadata): string
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($query, $itemId, $metadata))->externalId;
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => self::ENTITY]);
-        }
+        return References::attach($this->references, new ReferenceBinding($query, $itemId, $metadata))->externalId;
     }
 
     private function setting(Connection $connection, string $key, mixed $default = null): mixed

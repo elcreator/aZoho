@@ -6,7 +6,8 @@ namespace Elcreator\aZoho\Exceptions;
 
 /**
  * A failure a later attempt may not repeat: a 5xx, a network failure before the request was
- * sent, a read that timed out, an unreadable answer, or a Zoho error code aZoho does not know.
+ * sent, a read that timed out, an unreadable answer, a Zoho error code aZoho does not
+ * know, or a link in aFina that other workers are changing.
  * Never thrown for a write that may have reached Zoho: that is InDoubtException.
  */
 final class TransientException extends AZohoException
@@ -19,6 +20,9 @@ final class TransientException extends AZohoException
 
     /** Zoho Accounts issued no token now (its rate limit or an error it does not explain). */
     public const OAUTH = 'azoho.oauth.unavailable';
+
+    /** Other workers kept changing the link between a shop record and its Zoho record in aFina. */
+    public const REFERENCE_BUSY = 'azoho.reference.busy';
 
     /** @param array<string, mixed> $context */
     public function __construct(

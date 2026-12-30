@@ -239,6 +239,7 @@ after a growing pause, and ends once the invoice is void in Zoho:
 | `AZOHO_POLICY_CANCEL_REFUSED` | Zoho refused the void, for example in a locked period |
 | `AZOHO_CONFIG_CANCEL_MODE` | `cancel.draft` or `cancel.unpaid` has another value than `void` or `manual` |
 | `AZOHO_ORDER_INVOICE_VOIDING` | the order is no longer cancelled, but its invoice was being voided; aZoho looks again by itself |
+| `AZOHO_REFUND_LEDGER_REFUSED`, `AZOHO_REFUND_CREDIT_NOTE_RUNNING` | the credit note for the unpaid rest is refused by aFina's correction ledger, or another credit note needs the room; aZoho [tries again by itself](refunds.md#when-a-refund-waits-for-you) |
 | `AZOHO_POLICY_ORDER_REINSTATED` | the order is no longer cancelled, but its invoice is void or deleted |
 
 A paid order that is cancelled stays parked under `AZOHO_POLICY_CANCEL_WITH_PAYMENTS` while `refund.export` is `off`, which is the

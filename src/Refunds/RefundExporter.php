@@ -15,7 +15,6 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -33,6 +32,7 @@ use Elcreator\aZoho\Invoices\InvoiceExporter;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Payments\PaymentExporter;
 use Elcreator\aZoho\Support\Decimal;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Vouchers\OrderVouchers;
 use Elcreator\aZoho\Vouchers\VoucherUses;
@@ -60,6 +60,9 @@ final class RefundExporter
     public const ACCOUNTANT = 'accountant';
 
     private const PREFIX = 'REFUND-';
+
+    /** Each try reads the invoice and its credit notes in Zoho again. */
+    private const LEDGER_RETRY_SECONDS = 3600;
     /** Pages of 200 of a customer's credit notes read before one is made; more holds the refund for a person. */
     private const SIMILAR_PAGES = 3;
     private const MAX_REFERENCE = 50;
@@ -363,11 +366,11 @@ final class RefundExporter
             'currency' => $currency,
             'rate' => $rate,
         ];
-        $this->attach($this->query($refund, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $refund), $sent);
         $body = ['customer_id' => $sent['customer_id'], 'reference_number' => $sent['reference'], 'date' => $sent['date']]
             + ($rate === null ? [] : ['exchange_rate' => (float) $rate]) + $payload;
 
         try {
+            $this->attach($this->query($refund, $connection, self::ATTEMPT), 'attempt-' . hash('sha256', $connection->id() . "\n" . $refund), $sent);
             $creditNote = self::state($client->post('/creditnotes', $body)->json('creditnote', []));
         } catch (InDoubtException $e) {
             throw $e;
@@ -403,6 +406,8 @@ final class RefundExporter
         $left = Decimal::sub(Decimal::of($invoice['total'] ?? '0'), $others['credited']);
 
         if ($return !== null && Decimal::cmp(Decimal::add($standing['elsewhere'], $return), $left) > 0) {
+            Decimal::cmp(Decimal::add($standing['elsewhere'], $return), Decimal::add($left, $others['unsure'])) > 0 || throw $this->documents->running($connection, $order, $invoiceId);
+
             throw new PolicyException(PolicyException::CREDIT_EXCEEDS_INVOICE, "Less than {$return} of {$label} is left to credit.", $context + ['amount' => $return]);
         }
 
@@ -429,7 +434,8 @@ final class RefundExporter
         }
 
         if (!$standing['settled'] || $others['pending']) {
-            throw new PolicyException(PolicyException::CREDITS_UNCLEAR, "Another credit note of {$label} is not settled yet.", $context);
+            // A cancellation waits under its own code, AZOHO_POLICY_CANCEL_WITH_PAYMENTS.
+            throw $return !== null ? $this->documents->running($connection, $order, $invoiceId) : new PolicyException(PolicyException::CREDITS_UNCLEAR, "Another credit note of {$label} is not settled yet.", $context);
         }
 
         // Also when Zoho wrote a part off.
@@ -635,7 +641,8 @@ final class RefundExporter
      * @param array<string, mixed> $payload
      * @param array<string, string> $context
      * @return string|null the reservation; null when there is no ledger or aFina does not hold the invoice
-     * @throws PolicyException when the ledger refuses it, or the lines do not tell what to reserve; nothing is sent
+     * @throws DeferredException REFUND_LEDGER_REFUSED; nothing is sent
+     * @throws PolicyException when the lines do not tell what to reserve; nothing is sent
      */
     private function reserveCorrection(Connection $connection, string $refund, string $invoiceId, array $invoice, array $payload, string $amount, string $currency, array $context): ?string
     {
@@ -665,8 +672,9 @@ final class RefundExporter
         } catch (CorrectionException $e) {
             $this->documents->release($connection, $refund);
 
-            throw new PolicyException($e->reason === 'exceeds_correctable' ? PolicyException::CREDIT_EXCEEDS_INVOICE : PolicyException::CREDITS_UNCLEAR,
-                "aFina's correction ledger refuses the credit note: {$e->getMessage()}", $context + ['correction' => $e->reason]);
+            // What took the room may be taken back, and no event tells aZoho so.
+            throw new DeferredException(DeferredException::REFUND_LEDGER_REFUSED, "aFina's correction ledger refuses the credit note: {$e->getMessage()}",
+                $context + ['correction' => $e->reason], retryAt: $this->clients->clock()->now()->modify('+' . self::LEDGER_RETRY_SECONDS . ' seconds'));
         } catch (\Throwable $e) {
             // Nothing is sent, so the amount kept for it is free again.
             $this->documents->release($connection, $refund);
@@ -1218,11 +1226,7 @@ final class RefundExporter
     /** @param array<string, mixed> $metadata */
     private function attach(ReferenceQuery $query, string $externalId, array $metadata): ExternalReference
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($query, $externalId, $metadata));
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => $query->entityType, 'creditnote_id' => $externalId]);
-        }
+        return References::attach($this->references, new ReferenceBinding($query, $externalId, $metadata), ['creditnote_id' => $externalId]);
     }
 
     /** @return array<string, mixed> */

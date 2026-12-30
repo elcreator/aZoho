@@ -15,7 +15,6 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
-use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -36,6 +35,7 @@ use Elcreator\aZoho\Mappings\Mappings;
 use Elcreator\aZoho\Operations\ZohoOperations;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Minor;
+use Elcreator\aZoho\Support\References;
 use Elcreator\aZoho\Support\Settings;
 use Elcreator\aZoho\Vouchers\VoucherUses;
 
@@ -56,6 +56,9 @@ final class PaymentExporter
 
     /** Payments one search reads by their id, as Zoho takes 100 requests a minute for the whole organization. */
     private const MAX_READS = 10;
+
+    /** How soon a payment that waits for aFina's migrations is tried again; no event tells of them. */
+    private const MIGRATION_RETRY_SECONDS = 300;
 
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
     public function __construct(
@@ -190,6 +193,12 @@ final class PaymentExporter
         return $receipt;
     }
 
+    /** When to look again whether aFina's migrations have run. */
+    public function migrationRetryAt(): \DateTimeImmutable
+    {
+        return $this->clients->clock()->now()->modify('+' . self::MIGRATION_RETRY_SECONDS . ' seconds');
+    }
+
     /**
      * Records the share of an order that was another service's when the payment was recorded. Zoho has that payment without it, so the share
      * becomes a payment of its own.
@@ -224,6 +233,12 @@ final class PaymentExporter
      */
     private function create(Connection $connection, IntegrationEvent $event, string $fact, Money $captured, Money $amount, array $orders, array $shares, array $foreign = []): ExternalReference
     {
+        // Asked before the write: refused inside it, a payment that was never sent would look like one without an answer.
+        if (ExternalMoney::refuses()) {
+            throw new DeferredException(DeferredException::AFINA_NOT_MIGRATED, "aFina's migrations have not run, so the payment was not sent to Zoho.", ['fact_id' => $fact],
+                retryAt: $this->migrationRetryAt());
+        }
+
         $invoices = $this->invoices($connection, $event, $fact, $orders, $amount, $shares);
         $client = $this->clients->forConnection($connection);
         $ambiguous = $changed = [];
@@ -796,11 +811,7 @@ final class PaymentExporter
     /** @param array<string, mixed> $metadata */
     private function attach(ReferenceQuery $query, string $externalId, array $metadata): ExternalReference
     {
-        try {
-            return $this->references->attach(new ReferenceBinding($query, $externalId, $metadata));
-        } catch (ReferenceException $e) {
-            throw new ConflictException(ConflictException::REFERENCE, $e->getMessage(), ['entity' => $query->entityType, 'payment_id' => $externalId]);
-        }
+        return References::attach($this->references, new ReferenceBinding($query, $externalId, $metadata), ['payment_id' => $externalId]);
     }
 
     private function query(string $fact, Connection $connection, string $entity = self::ENTITY): ReferenceQuery

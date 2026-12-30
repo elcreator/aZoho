@@ -10,8 +10,14 @@ final class ConflictException extends AZohoException
     /** The kernel holds another request under the same idempotency key. */
     public const REQUEST_CHANGED = 'azoho.operation.request_changed';
 
-    /** The kernel refused the external reference: another Zoho record is bound, or the subject was erased. */
+    /** Another Zoho record is bound already. An aFina before 0.1.86 does not tell why it refused, so there it may be any reason. */
     public const REFERENCE = 'azoho.reference.conflict';
+
+    /** The data subject was erased in aFina: nothing is linked again, so the export stops. */
+    public const ERASED = 'azoho.reference.erased';
+
+    /** aFina takes no such link, e.g. one without an id. */
+    public const REFERENCE_INVALID = 'azoho.reference.invalid';
 
     /** Zoho already has a document with the number the shop gave (`invoice.numbering=evo`). */
     public const DUPLICATE_NUMBER = 'azoho.zoho.duplicate_number';

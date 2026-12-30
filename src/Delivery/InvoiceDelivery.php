@@ -10,6 +10,7 @@ use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aZoho\Connections\ZohoConnections;
@@ -32,6 +33,7 @@ use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Vouchers\VoucherUses;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What an event does to the invoices, payments and credit notes of one connection (§9.2, §14.1, §16, §17). The event only says which
@@ -154,6 +156,15 @@ final class InvoiceDelivery
                 || !ExternalMoney::mayExport($connectionId, $event->source_entity_id) ? null : $event);
     }
 
+    /**
+     * Whether the refund of the event only takes money out of aFina that an accounting service took away already: nothing was sold back, so no
+     * credit note is due. An aFina before 0.1.96 cannot tell.
+     */
+    public static function mirrored(IntegrationEvent $event): bool
+    {
+        return class_exists(MirroredRefunds::class) && (new MirroredRefunds())->follows($event);
+    }
+
     /** Whether the payment of the event was entered in Zoho and recorded from there, also when a person chose its order in aFina. */
     private static function imported(string $connectionId, IntegrationEvent $event): bool
     {
@@ -167,9 +178,17 @@ final class InvoiceDelivery
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         $orders = self::orders($event);
+
+        if ($event->source === 'afina' && ($event->payload['backfill'] ?? false) !== true && class_exists(MirroredRefunds::class) && !MirroredRefunds::installed(DB::connection())) {
+            return $this->outcomes->map(new DeferredException(DeferredException::REFUND_AFINA_NOT_MIGRATED, "aFina's migrations have not run, so it cannot tell whether the refund needs a credit note.",
+                retryAt: $this->payments->migrationRetryAt()), null, [['source' => 'afina', 'entity_type' => 'payment', 'entity_id' => $event->source_entity_id]]);
+        }
+
         $skipped = match (true) {
             $event->source === InvoiceDocuments::SOURCE => 'own_event',
             ($event->payload['backfill'] ?? false) === true => 'backfill',
+            // Before the next one: RefundBacklog takes up later what was skipped because the export was off.
+            self::mirrored($event) => 'follows_accounting_service',
             $this->refunds->mode($this->connections->get($connectionId)) === RefundExporter::OFF => 'refund_export_off',
             // Zoho does not know of a refund the shop made of a payment entered there.
             ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !self::imported($connectionId, $event) => 'collected_by_zoho',

@@ -162,6 +162,23 @@ it('gives a credit note with the reference of a dismissed refund to no other tas
     expect(DB::table(AccountantRefunds::TABLE)->where('id', $other->id)->value('status'))->toBe(AccountantRefunds::MATCHED);
 });
 
+it('takes a credit note from its task when it names a dismissed refund since', function (string $reference) {
+    ($this->refund)();
+    ($this->dismiss)();
+    ($this->refund)('accountant', azohoRefund(12300, ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000009']));
+    $other = (int) DB::table(AccountantRefunds::TABLE)->where('status', AccountantRefunds::WAITING)->value('id');
+    $note = ($this->credit)($reference);
+    ($this->poll)();
+    $before = DB::table(AccountantRefunds::TABLE)->where('id', $other)->value('status');
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$note]['reference_number'] = DISMISS_REFERENCE;
+    DB::table('azoho_credit_notes')->update(['state' => 'due']);
+    ($this->poll)();
+
+    expect([$before, DB::table(AccountantRefunds::TABLE)->where('id', $other)->value('status')])->toBe([AccountantRefunds::MATCHED, AccountantRefunds::WAITING])
+        ->and(($this->open)())->toContain(Reviews::CREDIT_NOTE_UNMATCHED)
+        ->and(DB::table('azoho_credit_notes')->value('task_id'))->toBeNull();
+})->with(['by hand', 'REFUND-f0c1d2e3-0000-4000-8000-000000000009']);
+
 it('dismisses a task whose credit note differs, and hands that credit note to a person', function () {
     ($this->refund)();
     $note = ($this->credit)(DISMISS_REFERENCE, 100.0);

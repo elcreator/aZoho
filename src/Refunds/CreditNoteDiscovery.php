@@ -402,7 +402,7 @@ final class CreditNoteDiscovery
     /**
      * The one refund task the credit note is for: the one it was linked to, its reference, its invoice, or its customer and amount.
      *
-     * One that names a dismissed refund by its reference is no other's; one that fits only dismissed tasks names the first of them.
+     * One that names a dismissed refund by its reference is no other's, also when it was linked to another before; one that fits only dismissed tasks names the first of them.
      *
      * @return array{0: ?object, 1: string, 2: ?object} the task, or why none: `none` | `ambiguous` | `dismissed`, and then the dismissed task
      */
@@ -422,7 +422,13 @@ final class CreditNoteDiscovery
             static fn (object $task): bool => (string) $task->customer_id === (string) $note->customer_id && $amount($task),
         ];
 
-        foreach ($rules as $by => $fits) {
+        $named = array_values(array_filter($dismissed, $rules['reference']));
+
+        if ($named !== [] && array_filter($candidates, $rules['reference']) === []) {
+            return [null, 'dismissed', $named[0]];
+        }
+
+        foreach ($rules as $fits) {
             $found = array_values(array_filter($candidates, $fits));
 
             if (count($found) === 1) {
@@ -431,10 +437,6 @@ final class CreditNoteDiscovery
 
             if (count($found) > 1) {
                 return [null, 'ambiguous', null];
-            }
-
-            if ($by === 'reference' && ($named = array_values(array_filter($dismissed, $fits))) !== []) {
-                return [null, 'dismissed', $named[0]];
             }
         }
 

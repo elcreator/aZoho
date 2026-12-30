@@ -188,6 +188,7 @@ it('registers the public callback and the manager routes', function () {
             'azoho.manager.order_void' => 'POST orders/{type}/{order}/void',
             'azoho.manager.order_accept_difference' => 'POST orders/{type}/{order}/accept-difference',
             'azoho.manager.refund_approve' => 'POST refund-tasks/{task}/approve',
+            'azoho.manager.refund_dismiss' => 'POST refund-tasks/{task}/dismiss',
             'azoho.manager.refund_queue' => 'POST connections/{id}/refund-tasks/queue',
             'azoho.manager.disconnect' => 'POST connections/{id}/disconnect',
         ]);

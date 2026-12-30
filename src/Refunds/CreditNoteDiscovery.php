@@ -255,7 +255,7 @@ final class CreditNoteDiscovery
             $before = $known[$id] ?? null;
 
             if ($write && $id !== null && in_array($id, $own, true) && ($row['status'] ?? null) === InvoiceDocuments::VOID) {
-                $this->refunds->voidedInZoho($connection, $id, self::state($row));
+                $this->refunds->voidedInZoho($connection, $id);
             }
 
             if ($id === null || in_array($id, $own, true)

@@ -287,6 +287,8 @@ it('adds what aFina was told about an invoice to an existing table, twice withou
 it('adds who dismissed a refund task to an existing table, twice without harm, and takes it back', function () {
     (require azohoPath('database/migrations/2026_12_21_100011_create_azoho_refund_tasks.php'))->up();
     $migration = require azohoPath('database/migrations/2026_12_30_100001_refund_tasks_dismissed.php');
+    // A run that stopped after its first column.
+    Schema::table('azoho_refund_tasks', fn ($t) => $t->unsignedInteger('dismissed_by')->nullable());
     $migration->up();
     $migration->up();
 

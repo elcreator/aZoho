@@ -12,22 +12,25 @@ return new class extends Migration {
 
     public function up(): void
     {
-        if (Schema::hasTable('azoho_refund_tasks') && !Schema::hasColumn('azoho_refund_tasks', 'dismissed_ts')) {
-            Schema::table('azoho_refund_tasks', static function (Blueprint $table) {
-                $table->unsignedInteger('dismissed_by')->nullable();
-                $table->string('dismissed_by_name', 100)->nullable();
-                $table->string('dismissal_reason', 500)->nullable();
-                $table->bigInteger('dismissed_ts')->nullable();
-                $table->string('dismissed_zone', 64)->nullable();
+        // One by one, so a run that stopped halfway goes on.
+        foreach (Schema::hasTable('azoho_refund_tasks') ? self::COLUMNS : [] as $column) {
+            Schema::hasColumn('azoho_refund_tasks', $column) || Schema::table('azoho_refund_tasks', static function (Blueprint $table) use ($column) {
+                (match ($column) {
+                    'dismissed_by' => $table->unsignedInteger($column),
+                    'dismissed_by_name' => $table->string($column, 100),
+                    'dismissal_reason' => $table->string($column, 500),
+                    'dismissed_ts' => $table->bigInteger($column),
+                    'dismissed_zone' => $table->string($column, 64),
+                })->nullable();
             });
         }
     }
 
     public function down(): void
     {
-        if (Schema::hasColumn('azoho_refund_tasks', 'dismissed_ts')) {
-            Schema::table('azoho_refund_tasks', static function (Blueprint $table) {
-                $table->dropColumn(self::COLUMNS);
+        foreach (self::COLUMNS as $column) {
+            Schema::hasColumn('azoho_refund_tasks', $column) && Schema::table('azoho_refund_tasks', static function (Blueprint $table) use ($column) {
+                $table->dropColumn($column);
             });
         }
     }

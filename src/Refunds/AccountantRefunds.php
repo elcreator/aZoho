@@ -430,7 +430,8 @@ final class AccountantRefunds
         }
 
         try {
-            $update = $this->release($connection, $task) ? [] : ['ledger_state' => $task->correction_id === null ? null : self::LEDGER_RESERVED];
+            // Nothing reserved any more: the reservation was issued with a credit note that differs since, or was never made.
+            $update = $this->release($connection, $task) ? [] : ['ledger_state' => null];
         } catch (CorrectionException|QueryException $e) {
             $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a dismissed refund task", ['task' => (int) $task->id,
                 'reason' => $e instanceof CorrectionException ? $e->reason : 'database']);

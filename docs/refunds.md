@@ -114,7 +114,8 @@ console option, and an agent is refused. It cannot be undone.
 - Only a task that waits, or whose credit note differs, can be dismissed. One whose credit note fits or was approved cannot: the
   correction exists. Void that credit note in Zoho first; the task then waits again.
 - Who dismissed it, when and why is kept and shown. Its question in aFina closes. Nothing is sent to Zoho.
-- What the task reserved in aFina's [correction ledger](#afinas-correction-ledger) is free again (`accountant_task_ended`). When the ledger fails or
+- What the task reserved in aFina's [correction ledger](#afinas-correction-ledger) is free again (`accountant_task_ended`). A credit note that
+  fitted once and differs now still stands in Zoho, so it keeps counting there. When the ledger fails or
   is not there, the dismissal stands, the task shows that its amount is still to be released, and each status check tries again.
 - The refund delivered again makes no new task and, also with `auto`, no credit note.
 - A credit note found for it later, or the one that differed, is not lost: it is reported as `ZOHO_CREDIT_NOTE_UNMATCHED`, which names the dismissed

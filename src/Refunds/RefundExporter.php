@@ -265,8 +265,8 @@ final class RefundExporter
         return Decimal::cmp($total, '0') > 0 && Decimal::cmp($credited, $total) >= 0;
     }
 
-    /** Notes that Zoho has a credit note of aZoho as void, once; the ones made by hand for its invoice are then read again, as one may replace it. */
-    public function voidedInZoho(Connection $connection, string $creditNoteId, array $state): void
+    /** Notes that Zoho has a credit note of aZoho as void, once, after reading it; the ones made by hand for its invoice are then read again, as one may replace it. */
+    public function voidedInZoho(Connection $connection, string $creditNoteId): void
     {
         $row = DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE, 'zoho_id' => $creditNoteId])->first();
 
@@ -274,12 +274,14 @@ final class RefundExporter
             return;
         }
 
+        $creditNote = $this->read($connection, $creditNoteId);
+
         // First, so a run that ends in between does it again.
         $invoice = (string) $row->parent_zoho_id;
         $this->accountant?->notes($connection)->whereNull('task_id')->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
             ->where(static fn ($q) => $q->where('invoice_id', $invoice)->orWhere('applied', 'like', '%' . json_encode($invoice) . '%')->orWhere('reference', 'like', self::PREFIX . '%'))
             ->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => Carbon::instance($this->clients->clock()->now())->setTimezone('UTC')->format('Y-m-d H:i:s')]);
-        $this->documents->refresh($connection, $creditNoteId, ['status' => InvoiceDocuments::VOID] + array_filter(['total' => $state['total'] ?? null, 'balance' => $state['balance'] ?? null], is_string(...)));
+        $this->documents->refresh($connection, $creditNoteId, $creditNote);
     }
 
     /**
@@ -339,10 +341,16 @@ final class RefundExporter
         $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $gone[0]->externalId);
         $payments = array_values(array_filter($document?->linksOf(DocumentLink::PAYMENT) ?? [], static fn (DocumentLink $link) => $link->relation === 'refund'));
         $original = $document === null ? null : LedgerCorrections::original($connection, (string) $metadata['invoice_id']);
+        // One of an earlier version keeps neither with it: aFina's documents and ledger tell.
+        $payment = (string) ($metadata['payment_id'] ?? $payments[0]->id ?? '');
+
+        if ($payment === '') {
+            return null;
+        }
 
         // How the money went back is not kept, so the payment mode and the account are not compared.
         return $this->accountant->replace($connection, $gone[0]->local->localId, [
-            'payment_id' => (string) ($metadata['payment_id'] ?? $payments[0]->id ?? ''),
+            'payment_id' => $payment,
             'local_type' => (string) $row->local_type,
             'local_id' => (string) $row->local_id,
             'invoice_id' => (string) $metadata['invoice_id'],

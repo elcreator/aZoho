@@ -201,3 +201,29 @@ it('finishes on the next check a replacement whose task was stored right before 
         ->and(($this->open)())->toBe([])
         ->and(array_map(fn ($c) => [$c->status, $c->settledMinor()], ($this->position)()->corrections))->toBe([[CorrectionRecord::WITHDRAWN, 12300], [CorrectionRecord::ISSUED, 12300]]);
 });
+
+it('takes the payment and the refund from aFina for a credit note of an earlier version, and leaves one without a payment unmatched', function (bool $known) {
+    $own = ($this->refund)($this->event)->receipt['creditnote_id'];
+    $this->fake->advance(3600);
+
+    foreach (DB::table('afina_external_refs')->where('external_id', $own)->get() as $row) {
+        DB::table('afina_external_refs')->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['payment_id' => 1, 'afina_refund_id' => 1]))]);
+    }
+
+    $known || DB::table('afina_document_links')->where(['type' => 'payment', 'relation' => 'refund'])->delete();
+    ($this->void)($own);
+    ($this->hand)(REPLACED_REFERENCE);
+    ($this->poll)();
+    $task = DB::table(AccountantRefunds::TABLE)->first();
+
+    if (!$known) {
+        expect($task)->toBeNull()->and(($this->open)())->toBe([Reviews::CREDIT_NOTE_UNMATCHED]);
+
+        return;
+    }
+
+    expect($task)->toMatchObject(['status' => AccountantRefunds::MATCHED, 'payment_id' => 'a3f0c1d2-0000-4000-8000-000000000001', 'afina_refund_id' => $this->refundId])
+        ->and(($this->position)()->corrections[1]->settledMinor())->toBe(12300)
+        // The column holds 8 characters.
+        ->and(strlen(AccountantRefunds::FROM_REPLACED))->toBeLessThanOrEqual(8);
+})->with(['known' => true, 'no payment' => false]);

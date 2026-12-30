@@ -254,3 +254,17 @@ it('takes back a reservation made while the task is dismissed', function () {
         ->and(($this->position)()->corrections[0])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => LedgerCorrections::TASK_ENDED])
         ->and(($this->open)())->toBe([Reviews::CREDIT_NOTE_TASK]); // the raw update above closed no question
 });
+
+it('shows no reservation once it was issued with a credit note that differs since', function () {
+    ($this->refund)();
+    $note = ($this->credit)();
+    ($this->poll)();
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$note]['date'] = '2026-12-11';
+    $this->fake->state()->organizations[FakeZohoBooks::ORGANIZATION_ID]['creditnotes'][$note]['balance'] = 5.0;
+    DB::table('azoho_credit_notes')->update(['state' => 'due']);
+    ($this->poll)();
+
+    expect(($this->task)()->status)->toBe(AccountantRefunds::DIFFERS)
+        ->and(($this->dismiss)())->toMatchObject(['status' => AccountantRefunds::DISMISSED, 'ledger_state' => null])
+        ->and(($this->position)()->corrections[0]->status)->toBe(CorrectionRecord::ISSUED);
+});

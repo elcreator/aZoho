@@ -471,11 +471,34 @@ it('marks the attempt failed when Zoho refuses the payment', function () {
     expect(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe(['failed'])->and($this->fake->records('customerpayments'))->toBe([]);
 });
 
+it('sends no payment while an aFina that refuses to note it is not migrated, and sends it once it is', function () {
+    if (!class_exists(\Elcreator\aFina\Documents\Corrections\MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina notes nothing instead of refusing.');
+    }
+
+    Illuminate\Support\Facades\Schema::rename(ExternalOrigins::TABLE, 'origins_away');
+    $waits = ($this->pay)(azohoCapture());
+    $sent = $this->fake->records('customerpayments');
+    Illuminate\Support\Facades\Schema::rename('origins_away', ExternalOrigins::TABLE);
+    $done = ($this->pay)(azohoCapture());
+
+    expect([$waits->kind, $waits->code, $waits->wakeAt !== null])->toBe(['parked', 'AZOHO_PAYMENT_AFINA_NOT_MIGRATED', true])
+        ->and($sent)->toBe([])
+        ->and($done->kind)->toBe('succeeded')
+        ->and($this->fake->records('customerpayments'))->toHaveCount(1)
+        ->and(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe(['confirmed']);
+});
+
 it('works as before while aFina\'s migrations have not made the ledger\'s tables', function (bool $older) {
     ($this->older)($older);
     Illuminate\Support\Facades\Schema::drop(ExternalMoneyLedger::EVENTS);
     Illuminate\Support\Facades\Schema::drop(ExternalMoneyLedger::TABLE);
     Illuminate\Support\Facades\Schema::drop(ExternalOrigins::TABLE);
+
+    if (ExternalMoney::refuses()) {
+        $this->markTestSkipped('This aFina refuses to note an export without its tables.');
+    }
+
     ($this->pay)(azohoCapture());
     $invoice = ($this->export)('814');
     ($this->enter)([$invoice => 123.0]);

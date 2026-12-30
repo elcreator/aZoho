@@ -261,6 +261,8 @@ payment entered in Zoho itself, after aZoho's own checks above passed or you cho
   are read before aZoho knows their answer. A payment applied to several invoices is recorded with each invoice's order and
   amount, so aFina holds each part while Zoho's answer is missing (aFina 0.1.84 or later and its migrations run; before, the
   first part only, and aZoho's own wait covers the others). A payment aFina adopted from Zoho is never sent there.
+- While the migrations of an updated aFina (0.1.96 or newer) have not run, no payment is sent to Zoho. It waits as
+  `AZOHO_PAYMENT_AFINA_NOT_MIGRATED` and is sent within minutes after they ran.
 - aFina 0.1.84 and later read the invoice reference of an order (`zoho.books.invoice` to `<source>.order`) as that order.
   Before, aZoho wrote a second reference per invoice (`zoho.books.invoice_order`) for it; those rows stay and are not read any
   more. A payment on an invoice whose order has no live invoice reference waits in aFina's review instead of counting itself.

@@ -6,6 +6,7 @@ namespace Elcreator\aZoho\Payments;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\External\AdoptionTarget;
@@ -243,6 +244,12 @@ final class ExternalMoney
         [$order, $money] = $parts[0];
         $origins->exporting($connection->environment(), $connection->id(), PaymentRows::organization($connection), 'payment', $localRef, ExternalMovement::PAYMENT,
             $several ? array_map(static fn (array $part) => new OriginAllocation(self::order($part[0]), $part[1]), $parts) : self::order($order), $several ? null : $money);
+    }
+
+    /** Whether aFina refuses exporting() until its migrations have run; one before 0.1.96 notes nothing instead. */
+    public static function refuses(): bool
+    {
+        return self::available() && self::current() && class_exists(MirroredRefunds::class) && !Schema::hasTable(ExternalOrigins::TABLE);
     }
 
     /** Zoho made the payment with this id. */

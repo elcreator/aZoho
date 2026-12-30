@@ -57,6 +57,9 @@ final class PaymentExporter
     /** Payments one search reads by their id, as Zoho takes 100 requests a minute for the whole organization. */
     private const MAX_READS = 10;
 
+    /** How soon a payment that waits for aFina's migrations is tried again; no event tells of them. */
+    private const MIGRATION_RETRY_SECONDS = 300;
+
     /** @param array<string, mixed> $package `cms.settings.aZoho` */
     public function __construct(
         private readonly InvoiceExporter $invoices,
@@ -224,6 +227,12 @@ final class PaymentExporter
      */
     private function create(Connection $connection, IntegrationEvent $event, string $fact, Money $captured, Money $amount, array $orders, array $shares, array $foreign = []): ExternalReference
     {
+        // Asked before the write: refused inside it, a payment that was never sent would look like one without an answer.
+        if (ExternalMoney::refuses()) {
+            throw new DeferredException(DeferredException::AFINA_NOT_MIGRATED, "aFina's migrations have not run, so the payment was not sent to Zoho.", ['fact_id' => $fact],
+                retryAt: $this->clients->clock()->now()->modify('+' . self::MIGRATION_RETRY_SECONDS . ' seconds'));
+        }
+
         $invoices = $this->invoices($connection, $event, $fact, $orders, $amount, $shares);
         $client = $this->clients->forConnection($connection);
         $ambiguous = $changed = [];

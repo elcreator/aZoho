@@ -19,6 +19,9 @@ also for the rest of a cancelled order. See [When a refund waits for you](docs/r
 **No credit note for money that only follows Zoho.** When a payment entered in Zoho is reversed or lowered there and a person takes the money or the
 difference out of aFina, nothing was sold back. With aFina 0.1.96 or newer aZoho makes no credit note and no task for the accountant for it.
 
+**No payment is sent before aFina's migrations ran.** aFina 0.1.96 refuses to note such a payment, so aZoho waits (`AZOHO_PAYMENT_AFINA_NOT_MIGRATED`)
+and sends it once they ran.
+
 **An invoice a person e-mailed from Zoho is not e-mailed a second time by aFina.** With an aFina newer than 0.1.93 it is shown as sent elsewhere, and a person can still
 send it again. This counts only for an invoice that aZoho did not mark as sent itself, because marking may set the same flag in Zoho. For
 the same reason Zoho as the sender no longer refuses an invoice that aZoho marked as sent with `EMAIL_SENT_IN_ZOHO`. See

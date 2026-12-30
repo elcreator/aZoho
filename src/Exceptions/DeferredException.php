@@ -10,6 +10,9 @@ final class DeferredException extends AZohoException
     /** A payment came before the invoice of its order (§16.5). */
     public const INVOICE_MISSING = 'azoho.payment.invoice_missing';
 
+    /** aFina was updated, but its migrations did not run: it cannot note where a payment sent to Zoho came from. */
+    public const AFINA_NOT_MIGRATED = 'azoho.payment.afina_not_migrated';
+
     /** A refund came before the invoice of its order. */
     public const REFUND_INVOICE_MISSING = 'azoho.refund.invoice_missing';
 

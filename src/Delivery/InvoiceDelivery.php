@@ -156,12 +156,12 @@ final class InvoiceDelivery
     }
 
     /**
-     * Whether the refund with this id only takes money out of aFina that an accounting service took away already: nothing was sold back, so no
+     * Whether the refund of the event only takes money out of aFina that an accounting service took away already: nothing was sold back, so no
      * credit note is due. An aFina before 0.1.96 cannot tell.
      */
-    public static function mirrored(mixed $refund): bool
+    public static function mirrored(IntegrationEvent $event): bool
     {
-        return is_string($refund) && class_exists(MirroredRefunds::class) && (new MirroredRefunds())->has($refund);
+        return class_exists(MirroredRefunds::class) && (new MirroredRefunds())->follows($event);
     }
 
     /** Whether the payment of the event was entered in Zoho and recorded from there, also when a person chose its order in aFina. */
@@ -181,7 +181,7 @@ final class InvoiceDelivery
             $event->source === InvoiceDocuments::SOURCE => 'own_event',
             ($event->payload['backfill'] ?? false) === true => 'backfill',
             // Before the next one: RefundBacklog takes up later what was skipped because the export was off.
-            self::mirrored($event->payload['refund_id'] ?? null) => 'follows_accounting_service',
+            self::mirrored($event) => 'follows_accounting_service',
             $this->refunds->mode($this->connections->get($connectionId)) === RefundExporter::OFF => 'refund_export_off',
             // Zoho does not know of a refund the shop made of a payment entered there.
             ($event->payload['provider'] ?? null) === ZohoConnections::PROVIDER && !self::imported($connectionId, $event) => 'collected_by_zoho',

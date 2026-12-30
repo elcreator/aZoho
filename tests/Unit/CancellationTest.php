@@ -1003,5 +1003,6 @@ it('has a text for every reason a cancellation waits', function (string $code) {
     $policy = (new ReflectionClass(Elcreator\aZoho\Exceptions\PolicyException::class))->getConstants();
     $codes = array_filter($policy, fn ($code, $name) => str_starts_with($name, 'CANCEL_') || $name === 'ORDER_REINSTATED', ARRAY_FILTER_USE_BOTH);
 
-    return [...array_values($codes), Elcreator\aZoho\Exceptions\DeferredException::REFUND_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\DeferredException::ORDER_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\ConfigurationException::CANCEL_MODE];
+    return [...array_values($codes), Elcreator\aZoho\Exceptions\DeferredException::REFUND_INVOICE_VOIDING, Elcreator\aZoho\Exceptions\DeferredException::ORDER_INVOICE_VOIDING,
+        Elcreator\aZoho\Exceptions\DeferredException::REFUND_CREDIT_NOTE_RUNNING, Elcreator\aZoho\Exceptions\DeferredException::REFUND_LEDGER_REFUSED, Elcreator\aZoho\Exceptions\ConfigurationException::CANCEL_MODE];
 });

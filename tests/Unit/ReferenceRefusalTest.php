@@ -112,6 +112,25 @@ it('sends nothing when another worker changes the note of what is about to be se
     'credit note' => ['azoho.creditnote_attempt', '/creditnotes', 'refund'],
 ]);
 
+it('pays a refund out once when the link of its credit note stays busy after Zoho recorded the money', function () {
+    ($this->pay)();
+    $refunds = fn (): int => count(array_filter($this->fake->calls('POST'), fn ($call) => preg_match('~/creditnotes/\d+/refunds$~', $call->path) === 1));
+    $busy = true;
+    DB::listen(function ($query) use (&$busy, $refunds) {
+        if ($busy && str_starts_with($query->sql, 'select') && str_contains($query->sql, 'afina_external_refs') && $refunds() === 1) {
+            DB::table('afina_external_refs')->where('entity_type', 'zoho.books.creditnote')->increment('revision');
+        }
+    });
+    $first = ($this->refund)();
+    $busy = false;
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($first->error)->toStartWith('AZOHO_REFERENCE_BUSY')
+        ->and([($this->refund)()->kind, ($this->refund)()->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and([($this->posts)('/creditnotes'), $refunds()])->toBe([1, 1])
+        ->and(json_decode(DB::table('afina_external_refs')->where('entity_type', 'zoho.books.creditnote')->value('metadata'), true))->toMatchArray(['settled' => true, 'refunded' => '123.00']);
+});
+
 it('stops before anything of an erased customer goes to Zoho, however often it runs', function (array $order, string $erased) {
     $this->shop->orders['813'] = azohoSimpleOrder($order);
     (new Erasures())->remember('e-1', [$erased]);
@@ -127,7 +146,7 @@ it('stops before anything of an erased customer goes to Zoho, however often it r
         ->and(json_encode(DB::table('afina_operations')->pluck('last_error')))->not->toContain($erased);
 })->with([
     'a guest, by the hash of the email' => [['customerId' => null], hash('sha256', 'jana@example.test')],
-    'a registered customer' => [['customerId' => 'user-15'], 'user-15'],
+    'a registered customer' => [['customerId' => '15'], '15'],
 ]);
 
 it('links nothing when the customer is erased while Zoho makes the contact', function () {

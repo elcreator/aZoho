@@ -163,7 +163,9 @@ final class CreditNoteDocuments
     public function running(Connection $connection, OrderSnapshot $order, string $invoiceId): DeferredException
     {
         $now = $this->clock->now();
-        $recent = $this->counted($connection, $invoiceId)->where('created_at', '>', Carbon::instance($now)->subSeconds(self::RUNNING_SECONDS))->exists();
+        // A finished one says nothing about the wait: only one still on its way, a draft, or one with money left on it.
+        $recent = $this->counted($connection, $invoiceId)->where('created_at', '>', Carbon::instance($now)->subSeconds(self::RUNNING_SECONDS))
+            ->where(static fn ($q) => $q->whereIn('status', [self::PENDING, InvoiceDocuments::DRAFT])->orWhere('balance', '!=', 0))->exists();
 
         return new DeferredException(DeferredException::REFUND_CREDIT_NOTE_RUNNING, "Another credit note of the Zoho invoice of order {$order->localId} is not finished yet.",
             ['order' => $order->localId, 'invoice_id' => $invoiceId], retryAt: $now->modify('+' . ($recent ? self::RUNNING_RETRY_SECONDS : self::STUCK_RETRY_SECONDS) . ' seconds'));

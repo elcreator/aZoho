@@ -250,9 +250,47 @@ it('takes back a reservation made while the task is dismissed', function () {
     ($this->refund)();
 
     expect($done)->toBeTrue()
-        ->and(($this->task)())->toMatchObject(['status' => AccountantRefunds::DISMISSED, 'correction_id' => null])
+        ->and(($this->task)())->toMatchObject(['status' => AccountantRefunds::DISMISSED, 'ledger_state' => AccountantRefunds::LEDGER_RELEASED])
         ->and(($this->position)()->corrections[0])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => LedgerCorrections::TASK_ENDED])
         ->and(($this->open)())->toBe([Reviews::CREDIT_NOTE_TASK]); // the raw update above closed no question
+});
+
+it('frees a reservation made while the task is dismissed at a later status check when the ledger fails first', function () {
+    DB::statement("create trigger refuse before update on afina_document_corrections when new.status = 'abandoned' begin select raise(abort, 'refused'); end");
+    $done = false;
+    DB::listen(function ($query) use (&$done) {
+        if (!$done && str_starts_with($query->sql, 'insert into "afina_document_corrections"')) {
+            $done = true;
+            // Dismissed before the reservation was there: its release found nothing.
+            DB::table(AccountantRefunds::TABLE)->update(['status' => AccountantRefunds::DISMISSED, 'dismissed_by' => 9]);
+        }
+    });
+    ($this->refund)();
+    $held = [($this->task)()->ledger_state, ($this->position)()->remainingMinor];
+    DB::statement('drop trigger refuse');
+    ($this->poll)('off');
+
+    expect($held)->toBe([AccountantRefunds::LEDGER_RELEASING, 0])
+        ->and(($this->task)()->ledger_state)->toBe(AccountantRefunds::LEDGER_RELEASED)
+        ->and(($this->position)()->remainingMinor)->toBe(12300);
+});
+
+it('keeps the release open when a reservation appears right after the dismissal looked for one', function () {
+    ($this->refund)();
+    DB::table('afina_document_correction_lines')->delete();
+    DB::table('afina_document_corrections')->delete();
+    DB::table(AccountantRefunds::TABLE)->update(['ledger_state' => null, 'correction_id' => null]);
+    $done = false;
+    DB::listen(function ($query) use (&$done) {
+        if (!$done && str_contains($query->sql, 'from "afina_document_corrections"') && ($this->task)()->status === AccountantRefunds::DISMISSED) {
+            $done = true;
+            DB::table(AccountantRefunds::TABLE)->update(['correction_id' => 'made-meanwhile']);
+        }
+    });
+
+    ($this->dismiss)();
+
+    expect($done)->toBeTrue()->and(($this->task)()->ledger_state)->toBe(AccountantRefunds::LEDGER_RELEASING);
 });
 
 it('shows no reservation once it was issued with a credit note that differs since', function () {

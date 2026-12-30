@@ -430,15 +430,16 @@ final class AccountantRefunds
         }
 
         try {
-            // Nothing reserved any more: the reservation was issued with a credit note that differs since, or was never made.
-            $update = $this->release($connection, $task) ? [] : ['ledger_state' => null];
+            // Nothing reserved any more: the reservation was issued with a credit note that differs since, or was never made. One that
+            // reserve() put on the task since it was read stays to be released.
+            $this->release($connection, $task)
+                || DB::table(self::TABLE)->where(['id' => $task->id, 'correction_id' => $task->correction_id])->update(['ledger_state' => null]);
         } catch (CorrectionException|QueryException $e) {
             $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a dismissed refund task", ['task' => (int) $task->id,
                 'reason' => $e instanceof CorrectionException ? $e->reason : 'database']);
-            $update = [];
         }
 
-        DB::table(self::TABLE)->where('id', $task->id)->update($update + ['updated_at' => $this->now()]);
+        DB::table(self::TABLE)->where('id', $task->id)->update(['updated_at' => $this->now()]);
     }
 
     /**
@@ -897,12 +898,23 @@ final class AccountantRefunds
         }
 
         // Under the task's lock, which the poller's match waits for, so a task it closed gets no state or question of the reservation.
-        $kept = DB::transaction(function () use ($connection, $task, $update): bool {
+        $kept = DB::transaction(function () use ($connection, $task, $update, $rates): bool {
             $locked = DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first();
 
             if (!self::reservable($locked)) {
+                $id = $update['correction_id'] ?? null;
+
                 // A concurrent delivery of the refund stored the same reservation: it is the task's, so it is kept.
-                return ($update['correction_id'] ?? null) !== null && (string) ($locked->correction_id ?? '') === $update['correction_id'];
+                if ($id !== null && (string) ($locked->correction_id ?? '') === $id) {
+                    return true;
+                }
+
+                // Dismissed before this reservation was there to be released: marked, so a failure below is tried again by the status check.
+                if ($id !== null && $rates !== [] && $locked?->status === self::DISMISSED) {
+                    DB::table(self::TABLE)->where('id', $task->id)->update(['ledger_state' => self::LEDGER_RELEASING, 'correction_id' => $id]);
+                }
+
+                return false;
             }
 
             DB::table(self::TABLE)->where('id', $task->id)->update($update + ['updated_at' => $this->now()]);
@@ -914,10 +926,18 @@ final class AccountantRefunds
         // Matched or dismissed while the ledger reserved: what this call reserved is taken back unless the match issued it already
         // or the task refers to it.
         if (!$kept && $rates !== [] && ($update['correction_id'] ?? null) !== null) {
+            $now = $this->find((int) $task->id);
+
+            if ($now?->status === self::DISMISSED) {
+                $this->releaseDismissed($connection, $now);
+
+                return;
+            }
+
             try {
-                $ledger->abandon($update['correction_id'], $this->find((int) $task->id)?->status === self::DISMISSED ? LedgerCorrections::TASK_ENDED : LedgerCorrections::TASK_MATCHED);
+                $ledger->abandon($update['correction_id'], LedgerCorrections::TASK_MATCHED);
             } catch (CorrectionException $e) {
-                $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a task matched or dismissed meanwhile", ['task' => (int) $task->id, 'reason' => $e->reason]);
+                $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a task matched meanwhile", ['task' => (int) $task->id, 'reason' => $e->reason]);
             }
         }
     }

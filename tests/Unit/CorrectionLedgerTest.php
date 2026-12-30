@@ -94,10 +94,26 @@ it('reserves the credit note before Zoho is asked, so a refusal of the ledger se
     $outcome = ($this->refund)(azohoRefund());
 
     expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and($outcome->code)->toBe('AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE')
+        ->and($outcome->code)->toBe('AZOHO_REFUND_LEDGER_REFUSED')
         ->and(($this->creditNotesSent)())->toBe(0)
         ->and(DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'pending'])->count())->toBe(0)
-        ->and(array_map(fn ($c) => $c->source, ($this->corrections)()))->toBe(['manager']);
+        ->and(array_map(fn ($c) => $c->source, ($this->corrections)()))->toBe(['manager'])
+        ->and($outcome->wakeAt?->format('Y-m-d H:i:s'))->toBe('2026-12-10 11:00:00')
+        ->and($outcome->error)->toContain('correction ledger refuses')
+        ->and($outcome->until)->toBeNull();
+});
+
+it('makes the credit note once by itself when what the ledger held is taken back, and nothing while it is refused again', function () {
+    $ledger = new CorrectionLedger();
+    $other = $ledger->reserve(new Correction($this->original, 'manager', 'by-hand-1', 'EUR', [new CorrectionLine('23', -813, -187)], actor: 'manager:5'));
+    $codes = [($this->refund)(azohoRefund())->code, ($this->refund)(azohoRefund())->code];
+
+    expect($codes)->toBe(['AZOHO_REFUND_LEDGER_REFUSED', 'AZOHO_REFUND_LEDGER_REFUSED'])->and(($this->creditNotesSent)())->toBe(0);
+
+    $ledger->abandon($other->id, 'not_needed');
+    $outcomes = [($this->refund)(azohoRefund())->kind, ($this->refund)(azohoRefund())->kind];
+
+    expect($outcomes)->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])->and(($this->creditNotesSent)())->toBe(1);
 });
 
 it('sends no credit note the ledger cannot hold because its lines do not tell their tax', function () {
@@ -211,7 +227,7 @@ it('does not pass over another correction of the invoice for a credit note voide
     $refused = ($this->refund)(azohoRefund(12300, ['fact_id' => 'second']));
 
     expect($refused->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and($refused->code)->toBe('AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE')
+        ->and($refused->code)->toBe('AZOHO_REFUND_LEDGER_REFUSED')
         ->and(($this->creditNotesSent)())->toBe(1)
         ->and(DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'pending'])->count())->toBe(0)
         ->and(array_map(fn ($c) => $c->status, ($this->corrections)()))->toBe([CorrectionRecord::WITHDRAWN, CorrectionRecord::ISSUED]);
@@ -268,7 +284,7 @@ it('parks a credit note that needs the room of a voided one with an aFina that c
     expect($ledger->withdraws())->toBeFalse()
         ->and(LedgerCorrections::make()->withdraws())->toBeTrue()
         ->and($refused->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and($refused->code)->toBe('AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE')
+        ->and($refused->code)->toBe('AZOHO_REFUND_LEDGER_REFUSED')
         ->and(($this->creditNotesSent)())->toBe(1)
         ->and(DB::table('azoho_documents')->where(['doc_type' => 'credit_note', 'status' => 'pending'])->count())->toBe(0)
         ->and(array_map(fn ($c) => $c->status, ($this->corrections)()))->toBe([CorrectionRecord::ISSUED]);

@@ -48,6 +48,11 @@ final class CreditNoteDocuments
     /** When a refund looks again at an invoice that is being voided. */
     private const VOIDING_RETRY_SECONDS = 60;
 
+    /** A credit note on its way is done in seconds. One still open after RUNNING_SECONDS lost its answer or waits for a person, so Zoho is asked less often. */
+    private const RUNNING_RETRY_SECONDS = 60;
+    private const RUNNING_SECONDS = 600;
+    private const STUCK_RETRY_SECONDS = 3600;
+
     public function __construct(private readonly ?DocumentRegistry $registry, private readonly Clock $clock, private readonly ?LoggerInterface $logger = null)
     {
     }
@@ -76,18 +81,23 @@ final class CreditNoteDocuments
      *
      * @param string $refund the one to leave out
      * @param string|null $creditNoteId its id, once Zoho has it
-     * @return array{credited: string, returned: string, pending: bool} `returned` is what they give back as money
+     * @return array{credited: string, returned: string, pending: bool, unsure: string} `returned` is what they give back as money,
+     *         `unsure` the part of `credited` that is still on its way
      */
     public function together(Connection $connection, string $invoiceId, string $refund, ?string $creditNoteId = null): array
     {
-        $sum = ['credited' => '0', 'returned' => '0', 'pending' => false];
+        $sum = ['credited' => '0', 'returned' => '0', 'pending' => false, 'unsure' => '0'];
 
         foreach ($this->counted($connection, $invoiceId)->whereNotIn('zoho_id', array_filter([self::pendingId($refund), $creditNoteId]))->get(['status', 'total', 'refund_total']) as $row) {
             $total = Decimal::of((string) $row->total);
             $sum['credited'] = Decimal::add($sum['credited'], $total);
             // One of an older version that is not settled yet may still give back all of it.
             $sum['returned'] = Decimal::add($sum['returned'], $row->refund_total === null ? $total : Decimal::of((string) $row->refund_total));
-            $sum['pending'] = $sum['pending'] || $row->status === self::PENDING;
+
+            if ($row->status === self::PENDING) {
+                $sum['pending'] = true;
+                $sum['unsure'] = Decimal::add($sum['unsure'], $total);
+            }
         }
 
         return $sum;
@@ -106,7 +116,7 @@ final class CreditNoteDocuments
      * @param string $elsewhere what others credited on the invoice in Zoho
      * @param \DateTimeImmutable $seen when reading the invoice began; a void since then may be missing in what was read
      * @return string|null the code of the PolicyException that forbids it
-     * @throws DeferredException REFUND_INVOICE_VOIDING
+     * @throws DeferredException REFUND_INVOICE_VOIDING, REFUND_CREDIT_NOTE_RUNNING
      */
     public function reserve(Connection $connection, OrderSnapshot $order, string $refund, string $invoiceId, string $total, string $elsewhere, string $amount, string $paid, string $returned,
         \DateTimeImmutable $seen): ?string
@@ -118,7 +128,11 @@ final class CreditNoteDocuments
             $this->assertNotVoiding($invoice, $order, $invoiceId, $seen);
             $others = $this->together($connection, $invoiceId, $refund);
 
-            if (Decimal::cmp(Decimal::add($others['credited'], $elsewhere, $amount), $total) > 0) {
+            $over = Decimal::sub(Decimal::add($others['credited'], $elsewhere, $amount), $total);
+
+            if (Decimal::cmp($over, '0') > 0) {
+                Decimal::cmp($over, $others['unsure']) > 0 || throw $this->running($connection, $order, $invoiceId);
+
                 return PolicyException::CREDIT_EXCEEDS_INVOICE;
             }
 
@@ -143,6 +157,16 @@ final class CreditNoteDocuments
             throw new DeferredException(DeferredException::REFUND_INVOICE_VOIDING, "The Zoho invoice of order {$order->localId} is being voided.",
                 ['order' => $order->localId, 'invoice_id' => $invoiceId], retryAt: $this->clock->now()->modify('+' . self::VOIDING_RETRY_SECONDS . ' seconds'));
         }
+    }
+
+    /** The wait for another credit note of the invoice that is not finished. */
+    public function running(Connection $connection, OrderSnapshot $order, string $invoiceId): DeferredException
+    {
+        $now = $this->clock->now();
+        $recent = $this->counted($connection, $invoiceId)->where('created_at', '>', Carbon::instance($now)->subSeconds(self::RUNNING_SECONDS))->exists();
+
+        return new DeferredException(DeferredException::REFUND_CREDIT_NOTE_RUNNING, "Another credit note of the Zoho invoice of order {$order->localId} is not finished yet.",
+            ['order' => $order->localId, 'invoice_id' => $invoiceId], retryAt: $now->modify('+' . ($recent ? self::RUNNING_RETRY_SECONDS : self::STUCK_RETRY_SECONDS) . ' seconds'));
     }
 
     /** Zoho refused the credit note, so the amount is free again. */

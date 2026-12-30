@@ -979,6 +979,24 @@ it('voids nothing on a payment, a refund or a manual export of a cancelled order
     expect(($this->voids)())->toBe(0);
 });
 
+it('credits the rest of a cancelled order once by itself when the ledger takes it again', function () {
+    azohoRefundedBefore($this);
+    $invoiceId = (string) DB::table('azoho_documents')->where('doc_type', 'invoice')->value('zoho_id');
+    $ledger = new Elcreator\aFina\Documents\Corrections\CorrectionLedger();
+    $other = $ledger->reserve(new Elcreator\aFina\Documents\Corrections\Correction((new DocumentQueries())->findByExternal('zoho', $this->connection->id(), $this->connection->environment(), $invoiceId)->id,
+        'manager', 'by-hand-1', 'EUR', [new Elcreator\aFina\Documents\Corrections\CorrectionLine('23', -813, -187)], actor: 'manager:5'));
+    $event = ($this->cancel)(['paymentStatus' => 6]);
+    $wait = ($this->run)($event);
+    $notes = fn () => count($this->fake->records('creditnotes'));
+
+    expect([$wait->kind, $wait->code, $wait->wakeAt !== null])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_LEDGER_REFUSED', true])
+        ->and($notes())->toBe(1);
+
+    $ledger->abandon($other->id, 'not_needed');
+
+    expect([($this->run)($event)->kind, ($this->run)($event)->kind, $notes()])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED, 2]);
+});
+
 it('has a text for every reason a cancellation waits', function (string $code) {
     expect(Elcreator\aZoho\Support\Lang::get('error_' . str_replace('.', '_', $code)))->not->toContain('error_azoho')->toBeString();
 })->with(function () {

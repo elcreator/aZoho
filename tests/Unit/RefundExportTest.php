@@ -579,7 +579,7 @@ it('credits no named line of an invoice with a discount outside its lines', func
         ->and(count(($this->records)('creditnotes')))->toBe($code === '' ? 1 : 0);
 })->with([['10%', DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_NOT_COPYABLE'], [5.0, DeliveryOutcome::PARKED, 'AZOHO_CREDITNOTE_NOT_COPYABLE'], [0, DeliveryOutcome::SUCCEEDED, '']]);
 
-it('never credits more than the invoice', function (Closure $before, string $kind) {
+it('never credits more than the invoice', function (Closure $before, string $kind, string $code = 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE') {
     ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
     ($this->pay)(azohoCapture());
     $before($this);
@@ -587,7 +587,7 @@ it('never credits more than the invoice', function (Closure $before, string $kin
     $outcome = ($this->refund)(azohoRefund(6000, ['fact_id' => 'last']), ['refund' => ['partial_mode' => 'single_line']]);
 
     expect($outcome->kind)->toBe($kind)
-        ->and($outcome->code)->toBe($kind === DeliveryOutcome::PARKED ? 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE' : '')
+        ->and($outcome->code)->toBe($kind === DeliveryOutcome::PARKED ? $code : '')
         ->and(($this->records)('creditnotes'))->toHaveCount($count + ($kind === DeliveryOutcome::PARKED ? 0 : 1));
 })->with([
     'the rest is enough' => [fn ($t) => ($t->refund)(azohoRefund(6300), ['refund' => ['partial_mode' => 'single_line']]), DeliveryOutcome::SUCCEEDED],
@@ -595,7 +595,7 @@ it('never credits more than the invoice', function (Closure $before, string $kin
     'another credit note may be in Zoho already' => [function ($t) {
         $t->fake->inject(Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
         ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
-    }, DeliveryOutcome::PARKED],
+    }, DeliveryOutcome::PARKED, 'AZOHO_REFUND_CREDIT_NOTE_RUNNING'],
     'another one was refused by Zoho' => [function ($t) {
         $t->fake->inject(Fault::invalidJson(400), 'POST', '/books/v3/creditnotes');
         ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
@@ -627,6 +627,54 @@ function azohoHandNote(FakeZohoBooks $fake, array $change): void
     $id = array_key_first($notes);
     $notes[$id] = $change + $notes[$id];
 }
+
+it('looks again by itself while another credit note of a cancelled order is not settled, and credits the rest once after it', function () {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    ($this->pay)(azohoCapture());
+    $this->shop->orders['813'] = azohoSimpleOrder(['status' => 9, 'paymentStatus' => 6]);
+    $this->fake->inject(Fault::serverError(), 'POST', '/books/v3/creditnotes/*/refunds');
+    $first = ($this->refund)(azohoRefund(6000), $package);
+    $last = fn () => ($this->refund)(azohoRefund(6300, ['fact_id' => 'last']), $package);
+    $wait = $last();
+
+    expect($first->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$wait->kind, $wait->code, $wait->wakeAt?->format('H:i:s')])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_CREDIT_NOTE_RUNNING', '10:01:00'])
+        ->and(($this->records)('creditnotes'))->toHaveCount(1)
+        ->and(azohoLater(900, fn () => ($this->refund)(azohoRefund(6000), $package))->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$last()->kind, $last()->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and(($this->records)('creditnotes'))->toHaveCount(2);
+});
+
+it('looks again by itself while another credit note of the invoice is on its way, and tells the final answer after it', function (int $other, int $age, string $wake, string $after, int $notes) {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    ($this->pay)(azohoCapture());
+    // The other credit note reached Zoho, or not, and its answer was lost.
+    $this->fake->inject($after === '' ? Fault::timeout() : Fault::timeoutAfterWrite(), 'POST', '/books/v3/creditnotes');
+    ($this->refund)(azohoRefund($other), $package);
+    $this->fake->advance($age);
+    $last = fn () => ($this->refund)(azohoRefund(6000, ['fact_id' => 'last']), $package);
+    $waits = [$last(), $last()];
+
+    foreach ($waits as $wait) {
+        expect([$wait->kind, $wait->code, $wait->wakeAt?->format('H:i:s'), $wait->until])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_CREDIT_NOTE_RUNNING', $wake, null]);
+    }
+
+    if ($after === '') {
+        // Zoho never got it, and refuses it when it is sent again.
+        $this->fake->inject(Fault::invalidJson(400), 'POST', '/books/v3/creditnotes');
+        azohoLater(900, fn () => ($this->refund)(azohoRefund($other), $package));
+    } else {
+        expect(($this->refund)(azohoRefund($other), $package)->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+    }
+
+    expect($last()->code)->toBe($after)->and(($this->records)('creditnotes'))->toHaveCount($notes);
+})->with([
+    'it takes the room' => [6301, 0, '10:01:00', 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE', 1],
+    'it takes the room, and its answer is long lost' => [6301, 700, '11:11:40', 'AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE', 1],
+    'it gives the room back' => [6301, 0, '10:01:00', '', 1],
+]);
 
 it('counts credits applied by hand beside the credit notes that still stand', function (int $paid, array $made, Closure $byHand, int $minor, ?string $code, bool $legacy = false) {
     $package = ['refund' => ['partial_mode' => 'single_line']];

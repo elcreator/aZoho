@@ -11,6 +11,11 @@ links the record Zoho already made. When the customer was erased it stops for go
 sent. Until now both were reported as `AZOHO_REFERENCE_CONFLICT`, which now means only that another Zoho record is linked. A refund stopped this way
 no longer keeps its amount of the invoice. See [When aFina refuses a link](docs/contacts-and-items.md#when-afina-refuses-a-link).
 
+**A refund that only has to wait goes on by itself.** While another credit note of the invoice is on its way, a refund that needs its room waits under
+`AZOHO_REFUND_CREDIT_NOTE_RUNNING` and looks again within a minute; until now it waited for a person under `AZOHO_POLICY_CREDIT_EXCEEDS_INVOICE`. A
+credit note that aFina's correction ledger refuses has a code and a text of its own, `AZOHO_REFUND_LEDGER_REFUSED`, and is tried again every hour,
+also for the rest of a cancelled order. See [When a refund waits for you](docs/refunds.md#when-a-refund-waits-for-you).
+
 **An invoice a person e-mailed from Zoho is not e-mailed a second time by aFina.** With an aFina newer than 0.1.93 it is shown as sent elsewhere, and a person can still
 send it again. This counts only for an invoice that aZoho did not mark as sent itself, because marking may set the same flag in Zoho. For
 the same reason Zoho as the sender no longer refuses an invoice that aZoho marked as sent with `EMAIL_SENT_IN_ZOHO`. See

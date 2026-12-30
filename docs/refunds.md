@@ -105,6 +105,22 @@ task closes; a credit note approved with a difference is then recorded in aFina'
 that fits. Nothing changes in Zoho or in the shop. Approving needs the permission `azoho_credit_notes`, which gives no access to the
 connection settings.
 
+### Dismissing a task
+
+When a refund is to get no credit note in Zoho, for example because it is corrected elsewhere, a person dismisses its task: Zoho tab,
+Refunds, *Reconciliation*, *Dismiss*, with a reason and the permission `azoho_credit_notes`. Only a signed-in person can: there is no
+console option, and an agent is refused. It cannot be undone.
+
+- Only a task that waits, or whose credit note differs, can be dismissed. One whose credit note fits or was approved cannot: the
+  correction exists. Void that credit note in Zoho first; the task then waits again.
+- Who dismissed it, when and why is kept and shown. Its question in aFina closes. Nothing is sent to Zoho.
+- What the task reserved in aFina's [correction ledger](#afinas-correction-ledger) is free again (`accountant_task_ended`). When the ledger fails or
+  is not there, the dismissal stands, the task shows that its amount is still to be released, and each status check tries again.
+- The refund delivered again makes no new task and, also with `auto`, no credit note.
+- A credit note found for it later, or the one that differed, is not lost: it is reported as `ZOHO_CREDIT_NOTE_UNMATCHED`, which names the dismissed
+  task. The task stays dismissed. A credit note with the reference of a dismissed refund is given to no other task. As it belongs to no task,
+  `azoho:corrections:backfill` records it as one made for no task.
+
 ### Refunds skipped while refunds were off
 
 They become tasks only when somebody asks: the button on the Refunds view, or `php artisan azoho:refund:queue {connection}`. aZoho looks
@@ -231,7 +247,7 @@ a credit note made in Zoho for no task and recorded [later](#recording-older-cre
 | aZoho sees one of its credit notes voided or deleted in Zoho, when it next reads the credit notes of the invoice (its next credit note, or the cancellation of the order) | the credit note is cancelled in aFina's documents and its correction withdrawn (`issuer_voided`), once; the next credit note of the invoice is reserved in the same lock, so nothing takes that room meanwhile |
 | a task opens for a refund of the whole invoice, or of an invoice with a single tax rate ([above](#what-a-task-holds-in-afinas-correction-ledger)) | reserved under the refund's key with the tax base and VAT of Zoho's invoice, and blocked (`accountant_issues`) at once; a refusal is kept with the task, which opens all the same. A task whose credit note aZoho matches meanwhile reserves nothing, and one reserved in that moment is taken back (`accountant_task_matched`); one that another delivery of the refund stored with the task first stays the task's |
 | `refund.export` became `accountant` while a credit note aZoho reserved was not finished | blocked (`accountant_issues`): it stays due until the accountant's credit note is found |
-| a task ends with no credit note (nothing ends one yet, see below) | the reservation is to be taken back (`accountant_task_ended`, or the reason given) |
+| a person [dismisses](#dismissing-a-task) the task | the reservation is taken back (`accountant_task_ended`) |
 | the accountant's credit note fits the refund, or a person approved it | the task's reservation, if any, is issued with it; one of another total is taken back (`issued_total_differs`) and the credit note recorded with its own total under the next key. Issued by the external route: the actor is `accountant`, or `manager:<id>` of who approved it; the evidence names the credit note in Zoho; settled by the aFina refund of the task, for what the credit note gave back as money and at most the refund |
 | the accountant's credit note of a task is voided or deleted in Zoho | cancelled in aFina's documents and withdrawn (`issuer_voided`); a credit note found for the task after it is recorded under the next key (`…/2`). A withdrawal the ledger refused, or one an older aFina could not make, is tried again before the next credit note of the invoice is recorded or reserved, and when its credit notes are next counted |
 
@@ -264,8 +280,8 @@ Not covered yet:
   next credit note of that invoice, and the cancellation of its order, wait under `AZOHO_POLICY_CREDITS_UNCLEAR` for a person to look at.
 - **A credit note of the accountant that no longer fits its task but still stands in Zoho** keeps counting. Another credit note found for
   the task is not recorded in the ledger until the first is voided or deleted.
-- **Nothing ends a task without a credit note yet**: a task cannot be dismissed, and aFina tells aZoho of no refund taken back. Until
-  then the reservation of a task whose credit note is never made stays due by the accountant in the ledger.
+- **A refund taken back in the shop ends no task**: aFina tells aZoho of none. The reservation stays due by the accountant until a person
+  [dismisses](#dismissing-a-task) the task.
 - **A task's reservation is tried once**, when the task opens. If Zoho does not answer its invoice then, it is tried again only when the
   refund is delivered again. A task opened again because its credit note was voided reserves nothing new: the next credit note is
   recorded from its own total.

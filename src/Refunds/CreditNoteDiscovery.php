@@ -79,6 +79,8 @@ final class CreditNoteDiscovery
     public function run(Connection $connection, \Closure $stop, array $result): array
     {
         $result['credit_notes'] ??= 0;
+        // Also when refunds are off now: only aFina is asked.
+        $this->accountant->releaseAllDismissed($connection);
 
         if (!$this->wanted($connection)) {
             return $result;
@@ -253,15 +255,11 @@ final class CreditNoteDiscovery
             return 0;
         }
 
-        [$task, $why] = $this->task($connection, $note);
+        [$task, $why, $dismissed] = $this->task($connection, $note);
 
         if ($task === null) {
             $linked === null || $this->accountant->lost($connection, $linked, 'creditnote_changed');
-            $this->accountant->notes($connection)->where('id', $note->id)->update(['task_id' => null]);
-            $this->reviews->raise($connection, Reviews::CREDIT_NOTE_UNMATCHED, self::subject($id), [
-                'creditnote_id' => $id, 'creditnote_number' => (string) ($note->number ?? ''), 'total' => Decimal::of($note->total ?? '0'), 'currency' => (string) ($note->currency ?? ''),
-                'issued_on' => (string) ($note->issued_on ?? ''), 'invoices' => implode(', ', array_keys($applied)), 'why' => [$why],
-            ]);
+            $this->unmatched($connection, $note, $why, $dismissed);
 
             return 0;
         }
@@ -277,42 +275,73 @@ final class CreditNoteDiscovery
             throw new TransientException(TransientException::INVALID_RESPONSE, 'Zoho answered the invoice of a credit note without the invoice.');
         }
 
-        $this->accountant->compared($connection, $task, $note, CreditNoteReconciler::compare($task, $detail, $refunds, $invoice));
+        if ($this->accountant->compared($connection, $task, $note, CreditNoteReconciler::compare($task, $detail, $refunds, $invoice)) === null) {
+            // Dismissed while the credit note was read.
+            $this->unmatched($connection, $note, 'dismissed', $task);
+
+            return 0;
+        }
 
         return 1;
+    }
+
+    /** @param object|null $dismissed the dismissed task the credit note fits */
+    private function unmatched(Connection $connection, object $note, string $why, ?object $dismissed): void
+    {
+        $id = (string) $note->creditnote_id;
+        $this->accountant->notes($connection)->where('id', $note->id)->update(['task_id' => null]);
+        $this->reviews->raise($connection, Reviews::CREDIT_NOTE_UNMATCHED, self::subject($id), [
+            'creditnote_id' => $id, 'creditnote_number' => (string) ($note->number ?? ''), 'total' => Decimal::of($note->total ?? '0'), 'currency' => (string) ($note->currency ?? ''),
+            'issued_on' => (string) ($note->issued_on ?? ''), 'invoices' => implode(', ', array_keys((array) json_decode((string) ($note->applied ?? ''), true))), 'why' => [$why],
+        ] + ($dismissed === null ? [] : ['dismissed_task' => (int) $dismissed->id, 'order' => (string) $dismissed->local_id]));
     }
 
     /**
      * The one refund task the credit note is for: the one it was linked to, its reference, its invoice, or its customer and amount.
      *
-     * @return array{0: ?object, 1: string} the task, or why none: `none` | `ambiguous`
+     * One that names a dismissed refund by its reference is no other's; one that fits only dismissed tasks names the first of them.
+     *
+     * @return array{0: ?object, 1: string, 2: ?object} the task, or why none: `none` | `ambiguous` | `dismissed`, and then the dismissed task
      */
     private function task(Connection $connection, object $note): array
     {
         $candidates = $this->accountant->candidates($connection, $note);
+        $dismissed = $this->accountant->dismissed($connection, $note);
         $invoices = AccountantRefunds::invoicesOf($note);
         $amount = static fn (object $task): bool => (string) $task->currency === (string) $note->currency && $note->total !== null
             && Decimal::cmp(Decimal::of($task->amount), Decimal::of($note->total)) === 0;
 
-        foreach ([
+        $rules = [
             static fn (object $task): bool => (string) $task->creditnote_id === (string) $note->creditnote_id,
-            static fn (object $task): bool => (string) $note->reference !== '' && $task->reference === (string) $note->reference,
+            'reference' => static fn (object $task): bool => (string) $note->reference !== '' && $task->reference === (string) $note->reference,
             static fn (object $task): bool => in_array((string) $task->invoice_id, $invoices, true) && $amount($task),
             static fn (object $task): bool => in_array((string) $task->invoice_id, $invoices, true),
             static fn (object $task): bool => (string) $task->customer_id === (string) $note->customer_id && $amount($task),
-        ] as $fits) {
+        ];
+
+        foreach ($rules as $by => $fits) {
             $found = array_values(array_filter($candidates, $fits));
 
             if (count($found) === 1) {
-                return [$found[0], ''];
+                return [$found[0], '', null];
             }
 
             if (count($found) > 1) {
-                return [null, 'ambiguous'];
+                return [null, 'ambiguous', null];
+            }
+
+            if ($by === 'reference' && ($named = array_values(array_filter($dismissed, $fits))) !== []) {
+                return [null, 'dismissed', $named[0]];
             }
         }
 
-        return [null, 'none'];
+        foreach ($rules as $fits) {
+            if (($found = array_values(array_filter($dismissed, $fits))) !== []) {
+                return [null, 'dismissed', $found[0]];
+            }
+        }
+
+        return [null, 'none', null];
     }
 
     /** @return array<string, mixed>|null null when Zoho has it no more */

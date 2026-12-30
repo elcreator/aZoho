@@ -55,6 +55,12 @@ final class ValidationException extends AZohoException
     /** A refund task without a credit note found in Zoho, or one approved before, cannot be approved. */
     public const TASK_NOT_APPROVABLE = 'azoho.refund.task_not_approvable';
 
+    /** Only a refund task that waits for its credit note, or whose credit note differs, can be dismissed. */
+    public const TASK_NOT_DISMISSIBLE = 'azoho.refund.task_not_dismissible';
+
+    /** An agent or a command tried to dismiss a refund task; only a signed-in person may. */
+    public const TASK_PEOPLE_ONLY = 'azoho.refund.task_people_only';
+
     /** Refunds can be queued for the accountant only while `refund.export` is `accountant`. */
     public const NOT_ACCOUNTANT = 'azoho.refund.not_accountant';
 

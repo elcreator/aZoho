@@ -216,7 +216,7 @@ final class OrdersPanel
             . ($row->status === InvoiceDocuments::DRAFT ? ' ' . self::t('orders_accepted_draft') : '') . ($url === null ? '' : ' ' . self::link($url, 'orders_open', true));
         $attention = array_merge($attention, array_map(static fn (DeliveryRecord $delivery) => self::waits($delivery, (string) $row->local_id, $ui), $waiting));
         $needs = $needs || array_filter($tasks, static fn (object $task) => in_array($task->status, AccountantRefunds::OPEN, true)) !== [];
-        $attention = array_merge($attention, array_map(static fn (object $task) => self::badge(self::t('refunds_status_' . $task->status), in_array($task->status, AccountantRefunds::OPEN, true) ? 'is-warn' : 'is-ok')
+        $attention = array_merge($attention, array_map(static fn (object $task) => self::badge(self::t('refunds_status_' . $task->status), in_array($task->status, AccountantRefunds::OPEN, true) ? 'is-warn' : ($task->status === AccountantRefunds::DISMISSED ? '' : 'is-ok'))
             . ' ' . self::t('orders_refund_task', ['amount' => PaymentExporter::plain(Decimal::of((string) $task->amount), (string) $task->currency) . ' ' . $task->currency, 'date' => (string) $task->refunded_on])
             . ' ' . self::link($ui->url(['view' => ZohoTab::REFUNDS, 'task' => (string) $task->id, 'q' => null, 'status' => null, 'page' => null]), 'refunds_report'), $tasks));
         $actions = '';

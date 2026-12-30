@@ -30,7 +30,8 @@ Route::post('/orders/{type}/{order}/push', [TabActionsController::class, 'pushOr
 Route::post('/orders/{type}/{order}/void', [TabActionsController::class, 'voidOrder'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_void');
 // Accepts that the invoice of the order differs from it, as both are now; changes nothing in Zoho.
 Route::post('/orders/{type}/{order}/accept-difference', [TabActionsController::class, 'acceptDifference'])->where(['type' => '[a-z0-9_]{1,57}\.order', 'order' => '[A-Za-z0-9_-]{1,64}'])->name('azoho.manager.order_accept_difference');
-// The accountant's (azoho_credit_notes): approve the reconciliation of a refund, and make tasks of the refunds skipped while refund.export was off.
+// The accountant's (azoho_credit_notes): approve the reconciliation of a refund, dismiss its task, and make tasks of the refunds skipped while refund.export was off.
 Route::post('/refund-tasks/{task}/approve', [TabActionsController::class, 'approveRefund'])->where('task', '[1-9][0-9]{0,17}')->name('azoho.manager.refund_approve');
+Route::post('/refund-tasks/{task}/dismiss', [TabActionsController::class, 'dismissRefund'])->where('task', '[1-9][0-9]{0,17}')->name('azoho.manager.refund_dismiss');
 Route::post('/connections/{id}/refund-tasks/queue', [TabActionsController::class, 'queueRefunds'])->where('id', $uuid)->name('azoho.manager.refund_queue');
 Route::post('/connections/{id}/disconnect', [ConnectionsController::class, 'disconnect'])->where('id', $uuid)->name('azoho.manager.disconnect');

@@ -55,6 +55,10 @@ class RefundReportCommand extends Command
             $this->line(($task->status === AccountantRefunds::APPROVED ? 'Approved' : 'Approved for an earlier reconciliation') . " by {$task->approved_by_name} ({$task->approved_by}) at {$task->approved_at} UTC: {$task->approval_reason}");
         }
 
+        if ($task->status === AccountantRefunds::DISMISSED) {
+            $this->line("Dismissed by {$task->dismissed_by_name} ({$task->dismissed_by}) at " . gmdate('Y-m-d H:i:s', (int) $task->dismissed_ts) . " UTC: {$task->dismissal_reason}");
+        }
+
         if (!$this->option('approve')) {
             return self::SUCCESS;
         }

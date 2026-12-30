@@ -139,6 +139,18 @@ final class TabActionsController
         }, Permissions::CREDIT_NOTES);
     }
 
+    /** Ends the task of a refund that is to get no credit note, with a reason; needs `azoho_credit_notes`. */
+    public function dismissRefund(Request $request, string $task, AccountantRefunds $tasks): HttpResponse
+    {
+        return $this->act($request, $this->urls->zohoRefund($task), function (int $user) use ($request, $task, $tasks) {
+            if ($tasks->find((int) $task) === null) {
+                throw new ConnectionStateException(ConnectionStateException::NOT_FOUND, "There is no refund task {$task}.");
+            }
+
+            return ['status' => $tasks->dismiss((int) $task, 'manager:' . $user, $this->access->name($user), self::reason($request))->status];
+        }, Permissions::CREDIT_NOTES);
+    }
+
     /** Makes tasks of the refunds that were skipped while refund.export was off; needs `azoho_credit_notes`. */
     public function queueRefunds(Request $request, string $id, RefundBacklog $backlog): HttpResponse
     {
@@ -192,7 +204,7 @@ final class TabActionsController
             $result = $action($this->access->require($permission));
         } catch (AZohoException $e) {
             $status = match ($e->errorCode) {
-                ConnectionStateException::FORBIDDEN => 403,
+                ConnectionStateException::FORBIDDEN, ValidationException::TASK_PEOPLE_ONLY => 403,
                 ConnectionStateException::NOT_FOUND, ValidationException::ORDER_NOT_FOUND => 404,
                 ValidationException::TASK_NOT_APPROVABLE, ValidationException::NOT_ACCOUNTANT => 409,
                 ValidationException::REASON_MISSING => 422,

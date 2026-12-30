@@ -5,6 +5,11 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A task for the accountant can be dismissed.** A refund that is to get no credit note no longer waits for ever: a person with the permission
+`azoho_credit_notes` dismisses its task on the Refunds view, with a reason. What it held in aFina's correction ledger is free again. Nothing is sent to
+Zoho, the refund delivered again makes no new task, and a credit note found for it later is reported with the name of the dismissed task. Agents and
+console commands cannot do it. A migration adds the columns for it. See [Dismissing a task](docs/refunds.md#dismissing-a-task).
+
 **A link that is only busy is tried again, and an erased customer stops the export.** With aFina 0.1.86 or newer aZoho tells apart why aFina
 refused to link a shop record to its Zoho record. When another worker was changing the link, the export runs again by itself (`AZOHO_REFERENCE_BUSY`) and
 links the record Zoho already made. When the customer was erased it stops for good (`AZOHO_REFERENCE_ERASED`), before a contact is made or its address is

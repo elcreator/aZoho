@@ -269,3 +269,24 @@ it('prints the reconciliation of one refund and records its approval from the co
 
     expect($run(['task' => $id])[1])->toContain('Approved for an earlier reconciliation by Accountant');
 });
+
+it('lets only the accountant dismiss a task that waits, with a reason, and shows who did', function () {
+    $task = (string) ($this->task)()->id;
+    $view = ['view' => ZohoTab::REFUNDS, 'task' => $task];
+
+    expect(($this->html)($view))->toContain('refund-tasks/' . $task . '/dismiss')->toContain('csrf-of-the-session')->toContain('This cannot be undone')
+        ->and(($this->html)($view, 8))->not->toContain('/dismiss')
+        ->and(($this->controller)(7)->dismissRefund(($this->post)(), $task, $this->accountant)->getStatusCode())->toBe(403)
+        ->and(($this->controller)(8)->dismissRefund(($this->post)(), $task, $this->accountant)->getStatusCode())->toBe(403)
+        ->and(($this->controller)(9)->dismissRefund(($this->post)([]), $task, $this->accountant)->getStatusCode())->toBe(422)
+        ->and(($this->controller)(9)->dismissRefund(($this->post)(), '999', $this->accountant)->getStatusCode())->toBe(404);
+
+    $answer = ($this->controller)(9)->dismissRefund(($this->post)(['reason' => 'No correction <needed>']), $task, $this->accountant);
+
+    expect([$answer->getStatusCode(), json_decode($answer->getContent(), true)['status']])->toBe([200, AccountantRefunds::DISMISSED])
+        ->and(($this->controller)(9)->dismissRefund(($this->post)(), $task, $this->accountant)->getStatusCode())->toBe(409)
+        ->and(($this->html)($view))->toContain('dismissed: no credit note')->toContain('by Accountant at 20')->toContain('No correction &lt;needed&gt;')->not->toContain('/dismiss"')->not->toContain('/approve')
+        ->and(($this->html)(['view' => ZohoTab::REFUNDS, 'status' => 'open']))->toContain('No refunds here')
+        ->and(($this->html)(['view' => ZohoTab::REFUNDS, 'status' => 'dismissed']))->toContain('task=' . $task)
+        ->and(($this->html)(['view' => ZohoTab::ORDERS, 'q' => '813']))->toContain('dismissed: no credit note');
+});

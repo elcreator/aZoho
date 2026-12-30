@@ -148,7 +148,7 @@ final class CreditNoteDiscovery
 
     /**
      * Keeps the credit notes that may concern the shop: made for one of its customers or with the reference of one of its refunds. Those of
-     * aZoho are its own business ({@see RefundExporter}).
+     * aZoho are its own business ({@see RefundExporter}); of one voided it is told, as a credit note made by hand may have replaced it.
      *
      * @param list<array<string, mixed>> $rows
      */
@@ -170,6 +170,10 @@ final class CreditNoteDiscovery
             $id = self::id($row['creditnote_id'] ?? null);
             $reference = self::id($row['reference_number'] ?? null);
             $before = $known[$id] ?? null;
+
+            if ($id !== null && in_array($id, $own, true) && ($row['status'] ?? null) === InvoiceDocuments::VOID) {
+                $this->refunds->voidedInZoho($connection, $id, self::state($row));
+            }
 
             if ($id === null || in_array($id, $own, true)
                 || ($before === null && !in_array(self::id($row['customer_id'] ?? null), $contacts, true) && !str_starts_with((string) $reference, 'REFUND-'))) {
@@ -256,6 +260,10 @@ final class CreditNoteDiscovery
         }
 
         [$task, $why, $dismissed] = $this->task($connection, $note);
+
+        if ($why === 'none' && $linked === null) {
+            $task = $this->refunds->replaced($connection, $note);
+        }
 
         if ($task === null) {
             $linked === null || $this->accountant->lost($connection, $linked, 'creditnote_changed');

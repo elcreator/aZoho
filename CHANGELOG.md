@@ -10,6 +10,10 @@ All notable changes to this package are recorded here. The format follows
 Zoho, the refund delivered again makes no new task, and a credit note found for it later is reported with the name of the dismissed task. Agents and
 console commands cannot do it. A migration adds the columns for it. See [Dismissing a task](docs/refunds.md#dismissing-a-task).
 
+**A credit note you make in place of a voided one of aZoho is settled by its refund.** Until now it was reported as fitting no refund. When its reference,
+or its invoice, currency and amount, tell for certain which one it replaces, the refund becomes a task and the credit note is compared, recorded and
+settled. See [When you replace a credit note of aZoho by hand](docs/refunds.md#when-you-replace-a-credit-note-of-azoho-by-hand).
+
 **A link that is only busy is tried again, and an erased customer stops the export.** With aFina 0.1.86 or newer aZoho tells apart why aFina
 refused to link a shop record to its Zoho record. When another worker was changing the link, the export runs again by itself (`AZOHO_REFERENCE_BUSY`) and
 links the record Zoho already made. When the customer was erased it stops for good (`AZOHO_REFERENCE_ERASED`), before a contact is made or its address is

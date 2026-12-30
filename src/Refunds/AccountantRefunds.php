@@ -82,6 +82,8 @@ final class AccountantRefunds
 
     public const FROM_REFUND = 'refund';
     public const FROM_BACKLOG = 'backlog';
+    /** aZoho's own credit note of the refund was voided or deleted in Zoho, and one made by hand took its place. */
+    public const FROM_REPLACED = 'replaced';
 
     /** Where the tasks made now come from. */
     private string $origin = self::FROM_REFUND;
@@ -206,6 +208,29 @@ final class AccountantRefunds
         } finally {
             $this->origin = $before;
         }
+    }
+
+    /**
+     * The task of a refund whose credit note aZoho made was voided or deleted in Zoho and replaced by hand: from now on the refund is the
+     * accountant's. The replacement takes the room of the voided one in aFina's correction ledger, in one lock where its lines are known.
+     *
+     * @param array<string, mixed> $values the columns that tell of the refund
+     */
+    public function replace(Connection $connection, string $refund, array $values): object
+    {
+        $now = $this->now();
+        $task = DB::transaction(function () use ($connection, $refund, $values, $now): object {
+            $made = DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'refund_key' => $refund, 'environment' => $connection->environment(),
+                'reference' => RefundExporter::reference($refund), 'origin' => self::FROM_REPLACED, 'status' => self::WAITING, 'created_at' => $now, 'updated_at' => $now] + $values);
+            $task = $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.');
+            $made > 0 && $this->ask($connection, $task);
+
+            return $task;
+        });
+        $this->reserve($connection, $task, $this->voided($connection, (string) $task->invoice_id));
+        $this->withdrawVoided($connection, (string) $task->invoice_id);
+
+        return $this->find((int) $task->id);
     }
 
     /**
@@ -520,6 +545,13 @@ final class AccountantRefunds
             ->orderBy('id');
     }
 
+    /** Whether another credit note made by hand for no task has the customer, currency and amount of this one, so either may be meant. */
+    public function rival(Connection $connection, object $note): bool
+    {
+        return $this->notes($connection)->where('id', '!=', $note->id)->whereNull('task_id')->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            ->where(['customer_id' => $note->customer_id, 'currency' => $note->currency, 'total' => $note->total])->exists();
+    }
+
     /** @return list<string> the invoices a stored credit note was made from or is applied to */
     public static function invoicesOf(object $note): array
     {
@@ -763,13 +795,22 @@ final class AccountantRefunds
 
     /**
      * aFina's ids of the accountant's credit notes voided or deleted in Zoho that may correct the invoice: made from it, applied to it, or
-     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. The ledger tells which it counts for the invoice.
+     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. With them aZoho's own of the invoice, which
+     * one made by hand may have replaced. The ledger tells which it counts for the invoice.
      *
      * @return list<string>
      */
     public function voided(Connection $connection, string $invoiceId): array
     {
-        return array_values($this->cancelledOf($connection, $invoiceId, true));
+        $ids = array_values($this->cancelledOf($connection, $invoiceId, true));
+
+        foreach (DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE, 'parent_zoho_id' => $invoiceId])
+            ->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->pluck('zoho_id') as $own) {
+            $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $own);
+            $document?->status() === DocumentStatus::CANCELLED && $ids[] = $document->id;
+        }
+
+        return $ids;
     }
 
     /**
@@ -817,8 +858,10 @@ final class AccountantRefunds
      * to the accountant is blocked the same way. A refusal of the ledger is kept with the task and shown with it; the task stays
      * open. Done once per task: an invoice Zoho did not answer is read again only when the refund is delivered again. A task
      * the credit note poller matched meanwhile reserves nothing: its credit note is recorded from what it says.
+     *
+     * @param list<string> $voided aFina's ids of voided credit notes whose room it takes
      */
-    private function reserve(Connection $connection, object $task): void
+    private function reserve(Connection $connection, object $task, array $voided = []): void
     {
         $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
         $original = $ledger === null || !self::reservable($task) ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
@@ -839,7 +882,7 @@ final class AccountantRefunds
                 return;
             }
 
-            $id = $rates === null ? null : $ledger->reserveBlocked($original, $key, $currency, $rates, 'refund');
+            $id = $rates === null ? null : $ledger->reserveBlocked($original, $key, $currency, $rates, 'refund', $ledger->standing($original, $voided));
             $update = ['ledger_state' => $id === null ? self::LEDGER_NOT_RESERVED : self::LEDGER_RESERVED, 'correction_id' => $id];
         } catch (CorrectionException $e) {
             $update = ['ledger_state' => self::LEDGER_REFUSED, 'ledger_refusal' => mb_substr($e->reason, 0, 64)];

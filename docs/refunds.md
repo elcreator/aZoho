@@ -227,6 +227,23 @@ since, nothing is guessed.
   another that waits for its invoice; only aFina's `delivery.park.max_days` does. If all its orders were
   waiting for their invoices first, that deadline stays, because aFina never moves one later.
 
+## When you replace a credit note of aZoho by hand
+
+You void or delete a credit note aZoho made for a refund, and make another in Zoho. The next status check finds yours, reads what became of
+aZoho's, and makes the refund a task for the accountant, also with `auto`: your credit note is compared, recorded and settled by that
+refund like any other of a [task](#your-accountant-makes-the-credit-notes). The voided one is withdrawn from aFina's correction ledger and yours takes its room. How the
+money went back is not kept, so the payment mode and the account are not compared. The refund delivered again makes no second credit note.
+
+That happens only when it is certain which one you replaced:
+
+- your credit note has the reference of aZoho's (`REFUND-…`): use it whenever you can; or
+- exactly one voided or deleted credit note of aZoho has the same invoice, currency and amount and no replacement yet, and no other credit note
+  you made for that customer has that currency and amount.
+
+Anything else is reported as fitting no refund (`ZOHO_CREDIT_NOTE_UNMATCHED`), as before. So is the replacement of a credit note for the
+rest of a cancelled order, which no refund settles. The order of the two steps does not matter when you void: aZoho sees the void in Zoho's list and
+reads yours again. When you make yours first and *delete* aZoho's later, Zoho's list does not tell; change something in yours, and it is read again.
+
 ## aFina's correction ledger
 
 With an aFina that has the correction ledger (`Documents\Corrections`) and its migrations run, aZoho tells it what each credit note
@@ -255,7 +272,8 @@ A refusal of the ledger after the credit note was made never stops the refund: t
 `correction_settlement_error`, and aFina shows the credit note among the corrections a person has to look at.
 
 **A withdrawn credit note and aFina's refund.** The withdrawn correction keeps the record of what settled it, and the ledger asks a
-person where that money belongs (`withdrawn_settled`). Whether the credit note your accountant makes in its place for the same task is
+person where that money belongs (`withdrawn_settled`). With aFina 0.1.87 or later that question closes by itself once the credit note made in its
+place uses the whole refund; with an older one a person closes it. Whether the credit note your accountant makes in its place for the same task is
 settled by the same refund depends on aFina:
 
 - **0.1.85 or later:** yes. The withdrawn correction no longer holds the refund.

@@ -4,8 +4,11 @@
 
 namespace Elcreator\aZoho\Refunds;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\CurrencyTable;
@@ -162,6 +165,11 @@ final class RefundExporter
         }
 
         if (($reference->metadata['settled'] ?? false) !== true) {
+            if (($task = $this->accountant?->forRefund($connection, $refund)) !== null) {
+                // Its credit note was voided before it was settled, and one made by hand took its place.
+                return ['skipped' => 'accountant_task', 'order' => $order->localId, 'task' => (int) $task->id];
+            }
+
             $reference = $this->settle($connection, $event, $order, $refund, $reference);
         }
 
@@ -255,6 +263,97 @@ final class RefundExporter
         $credited = Decimal::add($credited, $this->accountant?->refundedCredits($connection, $invoiceId) ?? '0');
 
         return Decimal::cmp($total, '0') > 0 && Decimal::cmp($credited, $total) >= 0;
+    }
+
+    /** Notes that Zoho has a credit note of aZoho as void, once; the ones made by hand for its invoice are then read again, as one may replace it. */
+    public function voidedInZoho(Connection $connection, string $creditNoteId, array $state): void
+    {
+        $row = DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE, 'zoho_id' => $creditNoteId])->first();
+
+        if ($row === null || in_array($row->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
+            return;
+        }
+
+        // First, so a run that ends in between does it again.
+        $invoice = (string) $row->parent_zoho_id;
+        $this->accountant?->notes($connection)->whereNull('task_id')->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            ->where(static fn ($q) => $q->where('invoice_id', $invoice)->orWhere('applied', 'like', '%' . json_encode($invoice) . '%')->orWhere('reference', 'like', self::PREFIX . '%'))
+            ->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => Carbon::instance($this->clients->clock()->now())->setTimezone('UTC')->format('Y-m-d H:i:s')]);
+        $this->documents->refresh($connection, $creditNoteId, ['status' => InvoiceDocuments::VOID] + array_filter(['total' => $state['total'] ?? null, 'balance' => $state['balance'] ?? null], is_string(...)));
+    }
+
+    /**
+     * The credit note made by hand in the place of one aZoho made for a refund, which was voided or deleted in Zoho: the refund becomes the
+     * accountant's task, so the hand-made one is compared, recorded and settled like any other. Only when it is certain: it has the
+     * reference of that refund, or exactly one voided credit note of the same invoice, currency and amount has no replacement yet and no
+     * other credit note made by hand could be it.
+     *
+     * @throws AZohoException when Zoho does not tell what became of aZoho's credit note
+     */
+    public function replaced(Connection $connection, object $note): ?object
+    {
+        if ($this->accountant === null) {
+            return null;
+        }
+
+        $invoices = AccountantRefunds::invoicesOf($note);
+        $ids = $invoices === [] ? [] : DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE])
+            ->whereIn('parent_zoho_id', $invoices)->where('status', '!=', CreditNoteDocuments::PENDING)->pluck('zoho_id')->map('strval')->all();
+        $made = $ids === [] ? [] : array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment()));
+        $named = str_starts_with((string) $note->reference, self::PREFIX) ? (string) $note->reference : null;
+
+        if ($named !== null) {
+            $made = array_filter($made, static fn (ExternalReference $r) => self::reference($r->local->localId) === $named)
+                ?: array_filter([$this->references->find($this->query(substr($named, strlen(self::PREFIX)), $connection))]);
+        } else {
+            $made = array_filter($made, static fn (ExternalReference $r) => $note->total !== null && ($r->metadata['currency'] ?? null) === $note->currency
+                && Decimal::cmp(Decimal::of($r->metadata['amount'] ?? '0'), Decimal::of($note->total)) === 0);
+        }
+
+        // The rest of a cancelled order has no refund that could settle it.
+        $made = array_filter($made, fn (ExternalReference $r) => Decimal::cmp(Decimal::of($r->metadata['return'] ?? '0'), '0') > 0 && $this->accountant->forRefund($connection, $r->local->localId) === null);
+
+        if ($made === [] || ($named === null && $this->accountant->rival($connection, $note))) {
+            return null;
+        }
+
+        $gone = [];
+
+        foreach ($made as $reference) {
+            $creditNote = $this->read($connection, $reference->externalId);
+            $this->documents->refresh($connection, $reference->externalId, $creditNote);
+
+            if ($creditNote === null || $creditNote['status'] === InvoiceDocuments::VOID) {
+                $gone[] = $reference;
+            }
+        }
+
+        $row = count($gone) !== 1 ? null
+            : DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE, 'zoho_id' => $gone[0]->externalId])->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        $metadata = $gone[0]->metadata;
+        $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), $gone[0]->externalId);
+        $payments = array_values(array_filter($document?->linksOf(DocumentLink::PAYMENT) ?? [], static fn (DocumentLink $link) => $link->relation === 'refund'));
+        $original = $document === null ? null : LedgerCorrections::original($connection, (string) $metadata['invoice_id']);
+
+        // How the money went back is not kept, so the payment mode and the account are not compared.
+        return $this->accountant->replace($connection, $gone[0]->local->localId, [
+            'payment_id' => (string) ($metadata['payment_id'] ?? $payments[0]->id ?? ''),
+            'local_type' => (string) $row->local_type,
+            'local_id' => (string) $row->local_id,
+            'invoice_id' => (string) $metadata['invoice_id'],
+            'invoice_number' => $this->documents->invoice($connection, (string) $metadata['invoice_id'])->value('zoho_number'),
+            'customer_id' => (string) $metadata['customer_id'],
+            'currency' => (string) $metadata['currency'],
+            'amount' => (string) $metadata['amount'],
+            'returned' => (string) $metadata['return'],
+            'refunded_on' => $metadata['date'] ?? null,
+            'afina_refund_id' => $metadata['afina_refund_id'] ?? ($original === null ? null : $this->ledger()?->refundOf($original, $document->id)),
+        ]);
     }
 
     /** Creates the credit note, or finds the one an interrupted run created, and keeps its reference. */
@@ -365,6 +464,9 @@ final class RefundExporter
             'apply' => $apply,
             'currency' => $currency,
             'rate' => $rate,
+            // For the task of the refund, when a credit note made by hand replaces this one.
+            'payment_id' => mb_substr($event->source_entity_id, 0, 64),
+            'afina_refund_id' => trim((string) ($event->payload['refund_id'] ?? '')) ?: null,
         ];
         $body = ['customer_id' => $sent['customer_id'], 'reference_number' => $sent['reference'], 'date' => $sent['date']]
             + ($rate === null ? [] : ['exchange_rate' => (float) $rate]) + $payload;

@@ -177,6 +177,20 @@ final class LedgerCorrections
         return $this->topsUp ?? method_exists(Settlement::class, 'refundId');
     }
 
+    /** The aFina refund that settled the correction of the document, withdrawn or not; null when none or several did. */
+    public function refundOf(string $originalId, string $documentId): ?string
+    {
+        $refunds = [];
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            foreach ($r->documentId === $documentId ? $r->settlements : [] as $s) {
+                $s->kind === Settlement::REFUND && $refunds[explode('#', $s->ref, 2)[0]] = true;
+            }
+        }
+
+        return count($refunds) === 1 ? (string) array_key_first($refunds) : null;
+    }
+
     /**
      * The issued corrections of aZoho's credit notes among `$documentIds`, aFina's ids of credit notes voided or deleted
      * in Zoho: what is left to withdraw.
@@ -269,13 +283,14 @@ final class LedgerCorrections
      * room. One reserved under the key already is only blocked.
      *
      * @param array<string, array{0: int, 1: int}> $rates signed tax base and VAT per VAT rate, in minor units
+     * @param list<string> $withdraw corrections of voided credit notes it takes the place of, as {@see self::reserve()}
      * @return string the id of the correction
      * @throws CorrectionException
      */
-    public function reserveBlocked(string $originalId, string $key, string $currency, array $rates, string $reason): string
+    public function reserveBlocked(string $originalId, string $key, string $currency, array $rates, string $reason, array $withdraw = []): string
     {
-        $id = $this->pending($originalId, $key)
-            ?? $this->ledger->reserve(new Correction($originalId, self::SOURCE, $this->liveKey($originalId, $key), $currency, self::lines($rates), reasonCode: $reason))->id;
+        $id = $this->pending($originalId, $key) ?? ($withdraw !== [] ? $this->reserve($originalId, $key, $currency, $rates, $reason, $withdraw)['id']
+            : $this->ledger->reserve(new Correction($originalId, self::SOURCE, $this->liveKey($originalId, $key), $currency, self::lines($rates), reasonCode: $reason))->id);
         $this->block($id, self::ACCOUNTANT_ISSUES);
 
         return $id;

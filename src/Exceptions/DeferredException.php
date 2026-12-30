@@ -19,6 +19,9 @@ final class DeferredException extends AZohoException
     /** A refund came while the invoice of its order is being voided. */
     public const REFUND_INVOICE_VOIDING = 'azoho.refund.invoice_voiding';
 
+    /** aFina was updated, but its migrations did not run: it cannot tell yet whether the refund needs a credit note. */
+    public const REFUND_AFINA_NOT_MIGRATED = 'azoho.refund.afina_not_migrated';
+
     /** Another credit note of the invoice is on its way and takes the room this one needs, or may give it back. */
     public const REFUND_CREDIT_NOTE_RUNNING = 'azoho.refund.credit_note_running';
 

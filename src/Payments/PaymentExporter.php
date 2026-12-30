@@ -193,6 +193,12 @@ final class PaymentExporter
         return $receipt;
     }
 
+    /** When to look again whether aFina's migrations have run. */
+    public function migrationRetryAt(): \DateTimeImmutable
+    {
+        return $this->clients->clock()->now()->modify('+' . self::MIGRATION_RETRY_SECONDS . ' seconds');
+    }
+
     /**
      * Records the share of an order that was another service's when the payment was recorded. Zoho has that payment without it, so the share
      * becomes a payment of its own.
@@ -230,7 +236,7 @@ final class PaymentExporter
         // Asked before the write: refused inside it, a payment that was never sent would look like one without an answer.
         if (ExternalMoney::refuses()) {
             throw new DeferredException(DeferredException::AFINA_NOT_MIGRATED, "aFina's migrations have not run, so the payment was not sent to Zoho.", ['fact_id' => $fact],
-                retryAt: $this->clients->clock()->now()->modify('+' . self::MIGRATION_RETRY_SECONDS . ' seconds'));
+                retryAt: $this->migrationRetryAt());
         }
 
         $invoices = $this->invoices($connection, $event, $fact, $orders, $amount, $shares);

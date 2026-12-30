@@ -33,6 +33,7 @@ use Elcreator\aZoho\Refunds\RefundExporter;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Routing\ConnectionRouter;
 use Elcreator\aZoho\Vouchers\VoucherUses;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What an event does to the invoices, payments and credit notes of one connection (§9.2, §14.1, §16, §17). The event only says which
@@ -177,6 +178,12 @@ final class InvoiceDelivery
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         $orders = self::orders($event);
+
+        if ($event->source === 'afina' && ($event->payload['backfill'] ?? false) !== true && class_exists(MirroredRefunds::class) && !MirroredRefunds::installed(DB::connection())) {
+            return $this->outcomes->map(new DeferredException(DeferredException::REFUND_AFINA_NOT_MIGRATED, "aFina's migrations have not run, so it cannot tell whether the refund needs a credit note.",
+                retryAt: $this->payments->migrationRetryAt()), null, [['source' => 'afina', 'entity_type' => 'payment', 'entity_id' => $event->source_entity_id]]);
+        }
+
         $skipped = match (true) {
             $event->source === InvoiceDocuments::SOURCE => 'own_event',
             ($event->payload['backfill'] ?? false) === true => 'backfill',

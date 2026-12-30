@@ -918,6 +918,25 @@ it('makes no credit note and no task for a refund that only follows the accounti
         ->not->toBe(['skipped' => 'follows_accounting_service']);
 })->with(['auto', 'accountant', 'off']);
 
+it('lets a refund wait while aFina is not migrated and cannot tell whether it needs a credit note', function (string $mode) {
+    if (!class_exists(MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina does not tell such refunds.');
+    }
+
+    ($this->pay)(azohoCapture());
+    Schema::table(ExternalMoneyLedger::EVENTS, static fn ($table) => $table->renameColumn('refund_uuid', 'refund_away'));
+    $waits = ($this->refund)(azohoRefund(), ['refund' => ['export' => $mode]]);
+    $sent = ($this->sent)();
+    $tasks = DB::table(AccountantRefunds::TABLE)->count();
+    Schema::table(ExternalMoneyLedger::EVENTS, static fn ($table) => $table->renameColumn('refund_away', 'refund_uuid'));
+    $done = ($this->refund)(azohoRefund(), ['refund' => ['export' => $mode]]);
+
+    expect([$waits->kind, $waits->code, $waits->wakeAt !== null])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_AFINA_NOT_MIGRATED', true])
+        ->and([$sent, $tasks])->toBe([[0, 0, 0], 0])
+        ->and($done->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($mode === 'auto' ? ($this->sent)()[0] : DB::table(AccountantRefunds::TABLE)->count())->toBe(1);
+})->with(['auto', 'accountant']);
+
 it('records the credit note in aFina, linked to the invoice it corrects and to Zoho', function () {
     ($this->pay)(azohoCapture());
     $receipt = ($this->refund)(azohoRefund())->receipt;

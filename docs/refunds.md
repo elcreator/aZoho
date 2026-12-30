@@ -23,6 +23,7 @@ Any other value counts as `off`.
 **No credit note for money that only follows Zoho.** When a payment entered in Zoho is reversed or lowered there and a person takes the money, or
 the difference, out of aFina, aFina records a refund, but nothing was sold back. With aFina 0.1.96 or newer aZoho makes neither a credit note nor
 a task for it (`follows_accounting_service` in the receipt of the delivery). An older aFina cannot tell such a refund from any other.
+While the migrations of an updated aFina have not run, a refund waits as `AZOHO_REFUND_AFINA_NOT_MIGRATED` and goes on within minutes after they ran.
 
 ### Returns recorded in the shop
 

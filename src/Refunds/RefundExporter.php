@@ -298,24 +298,19 @@ final class RefundExporter
             return null;
         }
 
-        $invoices = AccountantRefunds::invoicesOf($note);
-        $ids = $invoices === [] ? [] : DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE])
-            ->whereIn('parent_zoho_id', $invoices)->where('status', '!=', CreditNoteDocuments::PENDING)->pluck('zoho_id')->map('strval')->all();
-        $made = $ids === [] ? [] : array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment()));
-        $named = str_starts_with((string) $note->reference, self::PREFIX) ? (string) $note->reference : null;
+        $named = str_starts_with((string) $note->reference, self::PREFIX);
 
-        if ($named !== null) {
-            $made = array_filter($made, static fn (ExternalReference $r) => self::reference($r->local->localId) === $named)
-                ?: array_filter([$this->references->find($this->query(substr($named, strlen(self::PREFIX)), $connection))]);
+        if ($named) {
+            $made = $this->named($connection, $note);
         } else {
-            $made = array_filter($made, static fn (ExternalReference $r) => $note->total !== null && ($r->metadata['currency'] ?? null) === $note->currency
+            $made = array_filter($this->madeFor($connection, $note), static fn (ExternalReference $r) => $note->total !== null && ($r->metadata['currency'] ?? null) === $note->currency
                 && Decimal::cmp(Decimal::of($r->metadata['amount'] ?? '0'), Decimal::of($note->total)) === 0);
         }
 
         // The rest of a cancelled order has no refund that could settle it.
         $made = array_filter($made, fn (ExternalReference $r) => Decimal::cmp(Decimal::of($r->metadata['return'] ?? '0'), '0') > 0 && $this->accountant->forRefund($connection, $r->local->localId) === null);
 
-        if ($made === [] || ($named === null && $this->accountant->rival($connection, $note))) {
+        if ($made === [] || (!$named && $this->accountant->rival($connection, $note))) {
             return null;
         }
 
@@ -362,6 +357,34 @@ final class RefundExporter
             'refunded_on' => $metadata['date'] ?? null,
             'afina_refund_id' => $metadata['afina_refund_id'] ?? ($original === null ? null : $this->ledger()?->refundOf($original, $document->id)),
         ]);
+    }
+
+    /**
+     * aZoho's own credit note of the refund whose reference the credit note made by hand has.
+     *
+     * @return array<ExternalReference> none when the reference names no such refund
+     */
+    public function named(Connection $connection, object $note): array
+    {
+        $named = (string) $note->reference;
+
+        if (!str_starts_with($named, self::PREFIX)) {
+            return [];
+        }
+
+        // A long refund id is hashed in the reference, so it is found through the invoice only.
+        return array_filter($this->madeFor($connection, $note), static fn (ExternalReference $r) => self::reference($r->local->localId) === $named)
+            ?: array_filter([$this->references->find($this->query(substr($named, strlen(self::PREFIX)), $connection))]);
+    }
+
+    /** @return list<ExternalReference> aZoho's own credit notes of the invoices the credit note is for */
+    private function madeFor(Connection $connection, object $note): array
+    {
+        $invoices = AccountantRefunds::invoicesOf($note);
+        $ids = $invoices === [] ? [] : DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE])
+            ->whereIn('parent_zoho_id', $invoices)->where('status', '!=', CreditNoteDocuments::PENDING)->pluck('zoho_id')->map('strval')->all();
+
+        return $ids === [] ? [] : array_values($this->references->reverseMany(ZohoConnections::PROVIDER, self::ENTITY, $ids, $connection->id(), $connection->environment()));
     }
 
     /** Creates the credit note, or finds the one an interrupted run created, and keeps its reference. */

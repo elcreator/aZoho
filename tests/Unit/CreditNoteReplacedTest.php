@@ -160,6 +160,41 @@ it('does not guess between two voided credit notes of the same amount, and takes
         ->and(($this->open)())->toBe($reference === null ? [Reviews::CREDIT_NOTE_UNMATCHED] : []);
 })->with([null, 'REFUND-f0c1d2e3-0000-4000-8000-000000000004']);
 
+it('gives the replacement of a voided credit note to its own refund, not to an open task of the same invoice', function (bool $linkedFirst) {
+    $own = ($this->refund)($this->event)->receipt['creditnote_id'];
+    $this->fake->advance(3600);
+    ($this->void)($own);
+    ($this->poll)();
+    azohoDelivery($this->services, $this->shop, ['refund' => ['export' => 'accountant']])->refund($this->connection->id(), azohoRefund(12300, ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000009']));
+    $other = (int) DB::table(AccountantRefunds::TABLE)->value('id');
+    $hand = ($this->hand)($linkedFirst ? 'REFUND-f0c1d2e3-0000-4000-8000-000000000009' : REPLACED_REFERENCE);
+
+    if ($linkedFirst) {
+        ($this->poll)();
+        expect(DB::table(AccountantRefunds::TABLE)->where('id', $other)->value('creditnote_id'))->toBe($hand);
+        ($this->notes)()[$hand]['reference_number'] = REPLACED_REFERENCE;
+        DB::table('azoho_credit_notes')->where('creditnote_id', $hand)->update(['state' => 'due']);
+    }
+
+    ($this->poll)();
+    $tasks = DB::table(AccountantRefunds::TABLE)->orderBy('id')->get();
+
+    expect($tasks)->toHaveCount(2)
+        ->and([$tasks[0]->status, $tasks[0]->creditnote_id])->toBe([AccountantRefunds::WAITING, null])
+        ->and([$tasks[1]->reference, $tasks[1]->creditnote_id])->toBe([REPLACED_REFERENCE, $hand]);
+})->with(['found with the reference' => false, 'linked to the other task before' => true]);
+
+it('gives a credit note with the reference of a refund whose own credit note stands to no other task', function () {
+    ($this->refund)($this->event);
+    $this->fake->advance(3600);
+    azohoDelivery($this->services, $this->shop, ['refund' => ['export' => 'accountant']])->refund($this->connection->id(), azohoRefund(12300, ['fact_id' => 'f0c1d2e3-0000-4000-8000-000000000009']));
+    ($this->hand)(REPLACED_REFERENCE);
+    ($this->poll)();
+
+    expect(DB::table(AccountantRefunds::TABLE)->pluck('creditnote_id')->all())->toBe([null])
+        ->and(($this->open)())->toContain(Reviews::CREDIT_NOTE_UNMATCHED);
+});
+
 it('makes no second credit note when the voided one was never settled and the refund comes again', function () {
     $own = ($this->refund)($this->event)->receipt['creditnote_id'];
     $this->fake->advance(3600);

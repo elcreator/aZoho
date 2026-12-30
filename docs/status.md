@@ -86,7 +86,8 @@ organization changed since the last list, 200 a request, at most 2 pages a run; 
 exported. It keeps those made for a customer aZoho knows, or with a reference `REFUND-…`; credit notes aZoho made itself are left to
 the refunds. Each kept one that changed is read with its refunds, and compared with the invoice of the refund it fits: 3 requests,
 at most 5 credit notes a run, the others in the next runs. One that cannot be read whole is read again in a later run, and one kept
-before its refund came is read again when the refund comes. It only reads Zoho, and never gives money back in the shop.
+before its refund came is read again when the refund comes. Those that `azoho:creditnotes:scan` [found](refunds.md#finding-older-credit-notes) are read
+only when fewer than 5 others wait. It only reads Zoho, and never gives money back in the shop.
 
 ## Switching it off
 
@@ -98,5 +99,6 @@ Without the check aZoho still updates an invoice whenever it exports, records a 
 
 ## Not covered yet
 
-The status of aZoho's own credit notes is read only when a refund or a cancellation of their invoice runs. A credit note or refund entered
+The status of aZoho's own credit notes is read only when a refund or a cancellation of their invoice runs, or a credit note made by hand may
+replace one; a void it sees in Zoho's list is kept too. A credit note or refund entered
 in Zoho never gives money back in the shop; with `refund.export` = `off` it is not looked for at all.

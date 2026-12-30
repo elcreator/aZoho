@@ -14,6 +14,9 @@ console commands cannot do it. A migration adds the columns for it. See [Dismiss
 or its invoice, currency and amount, tell for certain which one it replaces, the refund becomes a task and the credit note is compared, recorded and
 settled. See [When you replace a credit note of aZoho by hand](docs/refunds.md#when-you-replace-a-credit-note-of-azoho-by-hand).
 
+**Older credit notes in Zoho can be found.** `azoho:creditnotes:scan {connection} --apply` looks through all credit notes, stops at a limit and goes on at the
+next run. The status check compares what it stores after everything newer. See [Finding older credit notes](docs/refunds.md#finding-older-credit-notes).
+
 **A link that is only busy is tried again, and an erased customer stops the export.** With aFina 0.1.86 or newer aZoho tells apart why aFina
 refused to link a shop record to its Zoho record. When another worker was changing the link, the export runs again by itself (`AZOHO_REFERENCE_BUSY`) and
 links the record Zoho already made. When the customer was erased it stops for good (`AZOHO_REFERENCE_ERASED`), before a contact is made or its address is

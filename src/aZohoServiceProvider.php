@@ -46,6 +46,7 @@ use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Console\ConnectionsSyncCommand;
 use Elcreator\aZoho\Console\CorrectionsBackfillCommand;
+use Elcreator\aZoho\Console\CreditNotesScanCommand;
 use Elcreator\aZoho\Console\InvoiceExportCommand;
 use Elcreator\aZoho\Console\IssuerCommand;
 use Elcreator\aZoho\Console\MappingsExportCommand;
@@ -539,7 +540,7 @@ class aZohoServiceProvider extends ServiceProvider
 
         $this->commands([ConnectionsSyncCommand::class, MetadataCommand::class, MappingsExportCommand::class, MappingsImportCommand::class,
             InvoiceExportCommand::class, PollCommand::class, IssuerCommand::class, RefundReportCommand::class, RefundQueueCommand::class,
-            CorrectionsBackfillCommand::class]);
+            CorrectionsBackfillCommand::class, CreditNotesScanCommand::class]);
         Schedules::everyMinute($this->app, IssuerCommand::NAME);
         $this->schedulePoll();
 

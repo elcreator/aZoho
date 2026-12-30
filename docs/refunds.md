@@ -312,8 +312,28 @@ Not covered yet:
 - **What settled an older credit note** is not told to the ledger: aZoho does not know the aFina refund of a credit note recorded by
   the command below, so the ledger shows it as `settlement_due` until a person names it there. A task's credit note is settled by the
   task's refund, as when it is matched.
-- **Credit notes the status check never found**, such as those the accountant made while `refund.export` was `off`, are not looked at by
-  the command below: it knows only aZoho's own credit notes and those the status check found.
+- **Credit notes the status check never found**, such as those made before its first list that did not change since, are not looked at by
+  the backfill below: it knows only aZoho's own credit notes and those the status check found. [Scan for them](#finding-older-credit-notes) first.
+
+### Finding older credit notes
+
+The status check lists only the credit notes that changed since aZoho exported its first invoice over the connection. To find the older ones:
+
+```bash
+php artisan azoho:creditnotes:scan {connection}                      # looks, writes nothing
+php artisan azoho:creditnotes:scan {connection} --apply --pages=10   # stores them and keeps its place
+```
+
+It reads the list of all credit notes in Zoho, 200 with each request, the oldest first, and stores those of the shop's customers and those with a
+reference `REFUND-…`. It stops after `--pages` lists, at Zoho's rate limit, when three quarters of the day's budget are used, and when another run goes on at the same
+time. Each run says how many it looked at and up to which day. Run it again and it goes on there; once it reached the end, the next one starts from the
+oldest again and stores nothing twice. A dry run looks at the pages the next run would, and does not move the place. If a credit note is deleted in Zoho
+between two runs, the ones after it move up and one may be passed over: scan once more to be sure.
+
+The status check then reads and compares what was stored, up to 5 at a check and only after everything that changed now. At a check every 15 minutes
+that is at most 20 an hour, 480 a day: 1000 older credit notes take two days or more, with two or three requests each. **Each one that fits no refund of the
+shop becomes a question for a person** (`ZOHO_CREDIT_NOTE_UNMATCHED`), so expect many when your accountant always made credit notes by hand. Until they are read, `azoho:corrections:backfill`
+counts them as `unread`; and in `auto`, a stored one for the same customer and amount holds a new refund under `AZOHO_CREDITNOTE_SIMILAR`.
 
 ### Recording older credit notes
 

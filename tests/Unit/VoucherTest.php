@@ -791,3 +791,69 @@ it('covers an order with a promotional and a single-purpose card to the cent', f
         ->and(array_map(static fn (array $invoice) => $gross ? $invoice['total'] : (float) azohoTotalByDocument($invoice), ($this->records)('invoices')))->toEqual($fits ? [$left / 100] : [])
         ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
 })->with(['gross prices' => true, 'net prices' => false])->with([[-1, 0, true], [-1, 1, false], [2, 0, true], [2, 1, false]]);
+
+/** Order 813 in Czech crowns, which the cards of these tests, in euro, do not have. */
+function azohoCrownOrder(array $o = []): Elcreator\aFina\Commerce\OrderSnapshot
+{
+    return azohoSimpleOrder($o + ['currency' => 'CZK', 'lines' => [azohoLine(['unitPrice' => new Money(10000, 'CZK'), 'lineTotal' => new Money(10000, 'CZK')])], 'total' => new Money(12300, 'CZK')]);
+}
+
+it('stops an order that a card paid in another currency under a code of its own and asks nobody', function (string $kind, ?string $decided) {
+    ($this->promotionalItem)();
+    $this->shop = azohoShop([azohoCrownOrder()]);
+    $card = ($this->card)($kind, 2000);
+    $decided === null || ($this->map)(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, $decided);
+    $order = fn (): DeliveryOutcome => azohoDelivery($this->services, $this->shop, ['invoice' => ['trigger' => 'on_order']])->order($this->id, azohoOrderEvent('OrderCreated'));
+    $outcomes = [($this->deliver)($card), ($this->deliver)($card), ($this->deliver)(($this->cash)(10300)), $order()];
+
+    expect(array_map(static fn (DeliveryOutcome $outcome) => [$outcome->kind, $outcome->code], $outcomes))->toBe(array_fill(0, 4, [DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_CURRENCY']))
+        ->and(array_map(static fn ($subject) => $subject->toArray(), $outcomes[0]->wakeOn))->toContain(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '813'])
+        ->and(DB::table(Reviews::TABLE)->count())->toBe(0)
+        ->and([$this->fake->writes('/books/v3/invoices'), $this->fake->writes('/books/v3/customerpayments')])->toBe([[], []]);
+})->with(['not known' => ['unknown', null], 'known' => ['promotional', null], 'known, only pays' => ['multi_purpose', null], 'decided' => ['unknown', 'promotional']]);
+
+it('closes a question asked before about a card in another currency, and keeps an answer given first', function (bool $answered) {
+    $this->shop = azohoShop([azohoCrownOrder()]);
+    $card = ($this->card)('unknown', 2000);
+    $clock = $this->services['clients']->clock();
+    (new Reviews($clock))->raise(azohoConnections()->get($this->id), Reviews::VOUCHER_TREATMENT, Reviews::voucher($card->source_entity_id), ['payment_id' => $card->source_entity_id, 'order' => '813']);
+    $source = new ZohoReviewSource(fn () => new Reviews($clock), fn () => new PaymentRows($clock), fn () => true, fn () => null,
+        fn (string $id, string $payment, string $treatment) => azohoMapping(MappingDomains::VOUCHER_TREATMENT, $payment, $treatment, $id));
+    [$item] = $source->open(1);
+    DB::connection()->setTransactionManager(new DatabaseTransactionsManager());
+    $answer = fn () => $source->resolveWith($item->id, 'promotional', 'manager:5', 'Asked before.');
+    $answered && $answer();
+    $outcome = ($this->deliver)($card);
+    $late = $answered ? null : azohoCatch($answer);
+    $review = DB::table(Reviews::TABLE)->first();
+
+    expect($outcome->code)->toBe('AZOHO_POLICY_VOUCHER_CURRENCY')
+        ->and($late === null ? null : $late::class)->toBe($answered ? null : ReviewException::class)
+        ->and([$review->status, $review->closed_by, $review->action])->toBe($answered ? ['resolved', 'manager:5', 'promotional'] : ['resolved', Reviews::ITSELF, null])
+        ->and((new MappingRepository())->getExact(new MappingQuery(MappingDomains::VOUCHER_TREATMENT, $card->source_entity_id, $this->id, 'live'))?->value)->toBe($answered ? 'promotional' : null)
+        ->and(DB::table(Reviews::TABLE)->count())->toBe(1);
+})->with(['answered first' => true, 'delivered first' => false]);
+
+it('goes on, or asks, once the currency of the order is corrected', function (string $kind, string $code, array $asked) {
+    ($this->promotionalItem)();
+    $this->shop = azohoShop([azohoCrownOrder()]);
+    $card = ($this->card)($kind, 2000);
+    $waits = ($this->deliver)($card);
+    $this->shop = azohoShop([azohoSimpleOrder(['revision' => 2])]);
+
+    expect($waits->code)->toBe('AZOHO_POLICY_VOUCHER_CURRENCY')
+        ->and(($this->deliver)($card)->code)->toBe($code)
+        ->and(($this->reviews)())->toBe($asked);
+})->with(['known' => ['promotional', '', []], 'not known' => ['unknown', 'AZOHO_POLICY_VOUCHER_TREATMENT', [Reviews::VOUCHER_TREATMENT]]]);
+
+it('does not pass over a card in another currency that was used after the invoice was issued, unless it was returned', function (string $kind) {
+    $this->shop = azohoShop([azohoCrownOrder()]);
+    azohoInvoices($this->services, $this->shop)['exporter']->export($this->shop->orders['813'], $this->connection, 'on_order');
+    $card = ($this->card)($kind, 2000);
+    $waits = ($this->deliver)($card);
+    $back = ($this->back)(2000, 'use-1');
+
+    expect([$waits->kind, $waits->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_VOUCHER_CURRENCY'])
+        ->and(($this->records)('customerpayments'))->toBe([])
+        ->and($kind === 'unknown' ? ($this->deliver)($back, ['refund' => ['export' => 'auto']])->code : ($this->deliver)($card)->receipt['payment']['skipped'] ?? null)->toBe($kind === 'unknown' ? 'AZOHO_POLICY_VOUCHER_CURRENCY' : 'voucher_discount');
+})->with(['promotional', 'unknown']);

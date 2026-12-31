@@ -995,7 +995,7 @@ final class InvoiceExporter
     /**
      * That the invoice of the order has the lines of a gift card that paid it: a draft gets them now.
      *
-     * @throws AZohoException PolicyException VOUCHER_INVOICED for an invoice that was issued without them
+     * @throws AZohoException PolicyException VOUCHER_INVOICED for an invoice that was issued without them, VOUCHER_CURRENCY for a card in another currency
      */
     public function placeVoucher(OrderSnapshot $order, Connection $connection, string $payment, ?IntegrationEvent $cause): void
     {
@@ -1004,8 +1004,16 @@ final class InvoiceExporter
                 Consumers::invoiceSubject($order->source, $order->localId));
         $placed = static fn (?ExternalReference $of): bool => isset(OrderVouchers::applied($of?->metadata)->uses[$payment]);
 
-        // A cancelled order gets no other invoice, and an amount that went back onto the card since changes nothing.
-        if ($placed($reference) || !self::exportable($order) || !isset($this->vouchers()->ofOrder($order, $connection)->uses[$payment])) {
+        // A cancelled order gets no other invoice.
+        if ($placed($reference) || !self::exportable($order)) {
+            return;
+        }
+
+        $vouchers = $this->vouchers()->ofOrder($order, $connection);
+        in_array($payment, $vouchers->foreign, true) && $this->assertVouchersKnown($order, $vouchers);
+
+        // An amount that went back onto the card since changes nothing.
+        if (!isset($vouchers->uses[$payment])) {
             return;
         }
 
@@ -1020,9 +1028,14 @@ final class InvoiceExporter
         }
     }
 
-    /** @throws PolicyException while nobody decided how a gift card that paid the order is treated: its invoice may cost less */
+    /** @throws PolicyException for a gift card in another currency, and while nobody decided how one that paid the order is treated: its invoice may cost less */
     private function assertVouchersKnown(OrderSnapshot $order, OrderVouchers $vouchers): OrderVouchers
     {
+        if ($vouchers->foreign !== []) {
+            throw new PolicyException(PolicyException::VOUCHER_CURRENCY, "Order {$order->localId} was paid with a gift card in another currency than {$order->currency}.",
+                ['order' => $order->localId, 'payment_ids' => $vouchers->foreign]);
+        }
+
         return $vouchers->unknown === [] ? $vouchers
             : throw new PolicyException(PolicyException::VOUCHER_TREATMENT, "Order {$order->localId} was paid with a gift card whose treatment is not known.",
                 ['order' => $order->localId, 'payment_ids' => $vouchers->unknown]);

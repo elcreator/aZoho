@@ -55,6 +55,7 @@ final class OutcomeMapper
         PolicyException::SPLIT_PAYMENT,
         PolicyException::PAYMENT_RATE,
         PolicyException::VOUCHER_TREATMENT,
+        PolicyException::VOUCHER_CURRENCY,
         PolicyException::VOUCHER_INVOICED,
         PolicyException::VOUCHER_UNPLACED,
         ValidationException::REFUND_CURRENCY,

@@ -20,8 +20,9 @@ final readonly class OrderVouchers
     /**
      * @param array<string, array{treatment: string, amount_minor: int}> $uses by aFina's payment id
      * @param list<string> $unknown payment ids of cards nobody decided about yet
+     * @param list<string> $foreign payment ids of cards that paid in another currency than the order, whatever is known of their treatment
      */
-    public function __construct(public array $uses = [], public array $unknown = [])
+    public function __construct(public array $uses = [], public array $unknown = [], public array $foreign = [])
     {
     }
 

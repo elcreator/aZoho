@@ -42,7 +42,8 @@ final class VoucherLines
      * @param list<array{tax: TaxDecision, amount: string}> $parts the lines, shipping and adjustment line of the order, as the document has its prices
      * @param string $tolerance the largest gap between them and the order total that is rounding
      * @return array{0: list<array{purpose: string, name: string, amount: string, tax: TaxDecision}>, 1: ?TaxDecision, 2: string} the lines, the mapped tax,
-     *         and what a promotional card paid of the rounding adjustment, which is that much smaller
+     *         and what a promotional card worth more than the lines changes in the rounding adjustment: it pays a part of the one of gross prices;
+     *         net prices have none, so the cents it leaves unpaid become one
      * @throws AZohoException
      */
     public function of(OrderVouchers $vouchers, OrderSnapshot $order, Connection $connection, array $parts, bool $inclusive, int $precision, string $tolerance = '0'): array
@@ -88,7 +89,7 @@ final class VoucherLines
             $over = max(0, $promotional - $costs);
             $rest -= $promotional;
 
-            if (!$inclusive && $rounding !== 0 && $rest === 0 && min(array_column($groups, 'gross')) >= 0) {
+            if (!$inclusive && $rounding !== 0 && ($rest === 0 || $over > 0) && min(array_column($groups, 'gross')) >= 0) {
                 foreach ($groups as $i => $group) {
                     $whole(self::PROMOTIONAL_ITEM, $group);
                     $groups[$i]['gross'] = 0;
@@ -104,17 +105,17 @@ final class VoucherLines
             }
         }
 
-        $covered = $inclusive ? (new Money($over, $order->currency))->toDecimalString() : '0';
+        $adjusts = $over === 0 ? '0' : (new Money($inclusive ? -$over : $rest, $order->currency))->toDecimalString();
 
         $paid = array_values(array_filter($groups, static fn (array $group) => $group['gross'] > 0));
 
         if ($single === 0) {
-            return [$lines, null, $covered];
+            return [$lines, null, $adjusts];
         }
 
         // Without a tax there is none to leave out, but the card must still fit what the order costs.
         if (array_filter($paid, static fn (array $group) => $group['rate'] > 0.0) === []) {
-            return $single <= $rest ? [$lines, null, $covered]
+            return $single <= $rest ? [$lines, null, $adjusts]
                 : throw self::unplaced($order, 'The single-purpose gift card paid more than the order costs.');
         }
 
@@ -130,7 +131,7 @@ final class VoucherLines
         }
 
         if ($paid[0]['rate'] === 0.0) {
-            return [$lines, null, $covered];
+            return [$lines, null, $adjusts];
         }
 
         $taxed = min($single, $paid[0]['gross']);
@@ -144,7 +145,7 @@ final class VoucherLines
         // With net prices nothing else has the rounding; otherwise the adjustment keeps it.
         $line(self::SINGLE_PURPOSE_ITEM, $inclusive ? $taxed : $single, ['tax' => $untaxed, 'rate' => 0.0]);
 
-        return [$lines, $untaxed, $covered];
+        return [$lines, $untaxed, $adjusts];
     }
 
     /**

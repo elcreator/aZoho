@@ -75,6 +75,7 @@ pays them as money without a tax to leave out. With net prices, a card that cove
 taxes round differently than the tax of their sum, so nothing is left whichever way your Zoho organization rounds. With net prices and a Zoho
 organization that rounds the tax by line, a cent may still stay due when the order total is the one rounded by sum, or when a promotional and a
 single-purpose card cover the order together.
+With net prices the cents that such a promotional card does not reach become the invoice's adjustment, so the customer can still pay them.
 
 A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery and the
 [adjustment line](invoices.md) included. aZoho does not know which lines of an order sell a gift card, so such a line takes part,

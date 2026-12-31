@@ -746,6 +746,23 @@ it('takes a card a cent short of the order into the rounding only as far as it r
     expect([$invoice['total'], $invoice['adjustment'], $invoice['tax_total'], ($this->extra)()[0][1]])->toEqual([0.01, 0.01, 0.0, -123.0]);
 });
 
+it('leaves the cents of rounding a card does not reach to be paid, with net prices', function (int $card, float $left) {
+    ($this->promotionalItem)();
+    ($this->netPrices)();
+    ($this->map)(MappingDomains::PAYMENT_MODE, 'cash', 'cash');
+    $this->shop = azohoShop([azohoCoveredOrder(false, false, 3)]); // 123.02; the lines cost 122.99, or 123.00 when Zoho rounds the tax by line
+    $outcome = ($this->deliver)(($this->card)('promotional', $card));
+    [$invoice] = ($this->records)('invoices');
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$invoice['total'], $invoice['adjustment'], $invoice['tax_total'], (float) azohoTotalByDocument($invoice)])->toEqual([$left, $left, 0.0, $left]);
+
+    $paid = ($this->deliver)(($this->cash)((int) round($left * 100)));
+    expect([$paid->kind, $paid->code])->toBe([DeliveryOutcome::SUCCEEDED, ''])
+        ->and([($this->records)('invoices')[0]['balance'], ($this->records)('invoices')[0]['status']])->toEqual([0.0, 'paid'])
+        ->and((float) DB::table('azoho_documents')->value('drift_amount'))->toBe(0.0);
+})->with([[12300, 0.02], [12301, 0.01]]);
+
 it('does not rewrite the invoice of a covered order when its deliveries run again', function (bool $gross) {
     ($this->promotionalItem)();
     $gross || ($this->netPrices)();

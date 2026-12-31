@@ -5,6 +5,7 @@
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\Commerce\OrderTotals;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
@@ -32,6 +33,7 @@ use Elcreator\aZoho\Refunds\AccountantRefunds;
 use Elcreator\aZoho\Review\Reviews;
 use Elcreator\aZoho\Review\ZohoReviewSource;
 use Elcreator\aZoho\Testing\FakeZohoBooks;
+use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Lang;
 use Elcreator\aZoho\Tax\TaxDecision;
 use Elcreator\aZoho\Vouchers\OrderVouchers;
@@ -95,6 +97,10 @@ beforeEach(function () {
         static fn (array $line) => str_contains($line['name'], 'gift card'))));
     $this->promotionalItem = fn () => ($this->map)(MappingDomains::ACCOUNT, VoucherLines::PROMOTIONAL_ITEM, AZOHO_SHIPPING_ITEM);
     $this->singleItem = fn () => ($this->map)(MappingDomains::ACCOUNT, VoucherLines::SINGLE_PURPOSE_ITEM, AZOHO_SHIPPING_ITEM);
+    $this->netPrices = function (): void {
+        azohoUnmap(MappingDomains::TAX, '*|*|*|*', $this->id);
+        ($this->map)(MappingDomains::TAX, '*|*|*|*', ['tax_id' => '9000000000111', 'prices_include_tax' => false]);
+    };
     $this->reviews = fn (): array => DB::table(Reviews::TABLE)->where('status', Reviews::OPEN)->pluck('code')->all();
 });
 
@@ -639,3 +645,149 @@ it('takes only treatments, single payments and known accounts as gift card mappi
     ['azoho.voucher_account', 'promotional', '1', false],
     ['azoho.account', 'promotional_use', '1', true],
 ]);
+
+/** Order 813 for the cards that cover it: net prices are three lines of 33.33, whose tax rounds up by line and down in sum. */
+function azohoCoveredOrder(bool $gross, bool $twoTaxes, int $gap): Elcreator\aFina\Commerce\OrderSnapshot
+{
+    if ($gross) {
+        return azohoSimpleOrder(['total' => new Money(12300 + $gap, 'EUR')]);
+    }
+
+    $net = static fn (int $minor, string $key) => azohoLine(['lineKey' => $key, 'unitPriceNet' => new Money($minor, 'EUR'), 'pricesIncludeTax' => false]);
+
+    // 99.99 + 23 % and 10.01 + 19 %.
+    return azohoOrder(['lines' => array_map($net, [3333, 3333, 3333], ['l1', 'l2', 'l3']), 'total' => new Money(12299 + ($twoTaxes ? 1191 : 0) + $gap, 'EUR'), 'shipping' => [],
+        'totals' => $twoTaxes ? new OrderTotals(shippingNet: new Money(1001, 'EUR'), pricesIncludeTax: false) : null]);
+}
+
+/** The total of net lines when the tax is rounded for each tax of the document, as an organization of Zoho may choose, instead of for each line. */
+function azohoTotalByDocument(array $invoice): string
+{
+    $sums = [];
+
+    foreach ($invoice['line_items'] as $line) {
+        $rate = Decimal::of($line['tax_percentage']);
+        $sums[$rate] = Decimal::add($sums[$rate] ?? '0', Decimal::mul(Decimal::of($line['rate']), Decimal::of($line['quantity'])));
+    }
+
+    $total = '0';
+
+    foreach ($sums as $rate => $net) {
+        $total = Decimal::add($total, $net, Decimal::round(bcdiv(bcmul($net, (string) $rate, 10), '100', 10), 2));
+    }
+
+    return Decimal::round(Decimal::add($total, Decimal::of($invoice['adjustment'])), 2);
+}
+
+it('lets a promotional card cover an order to the cent whatever rounding leaves, and no more', function (bool $gross, bool $twoTaxes, int $gap) {
+    ($this->promotionalItem)();
+    $gross || ($this->netPrices)();
+    $twoTaxes && ($this->map)(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_id' => '9000000000112'] + ($gross ? [] : ['prices_include_tax' => false]));
+    $order = azohoCoveredOrder($gross, $twoTaxes, $gap);
+    $this->shop = azohoShop([$order]);
+    $above = ($this->deliver)(($this->card)('promotional', $order->total->amount_minor + 1, 'above'));
+    $none = ($this->records)('invoices');
+    ($this->back)($order->total->amount_minor + 1, 'above');
+    $outcome = ($this->deliver)(($this->card)('promotional', $order->total->amount_minor));
+    [$invoice] = ($this->records)('invoices');
+
+    expect([$above->code, $none])->toBe(['AZOHO_POLICY_VOUCHER_UNPLACED', []])
+        ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::SUCCEEDED, ''])
+        ->and([$invoice['total'], $invoice['balance'], $invoice['tax_total']])->toEqual([0.0, 0.0, 0.0])
+        ->and($gross ? '0.00' : azohoTotalByDocument($invoice))->toBe('0.00')
+        ->and((float) DB::table('azoho_documents')->value('drift_amount'))->toBe(0.0);
+})->with(['gross prices' => true, 'net prices' => false])->with(['one tax' => false, 'two taxes' => true])->with(['a cent below' => -1, 'a cent above' => 1, 'two cents above' => 2]);
+
+it('lets a single-purpose card pay an order to the cent whatever rounding leaves, and no more', function (bool $gross, int $gap) {
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $gross || ($this->netPrices)();
+    $order = azohoCoveredOrder($gross, false, $gap);
+    $this->shop = azohoShop([$order]);
+    $above = ($this->deliver)(($this->card)('single_purpose', $order->total->amount_minor + 1, 'above'));
+    $none = ($this->records)('invoices');
+    ($this->back)($order->total->amount_minor + 1, 'above');
+    $outcome = ($this->deliver)(($this->card)('single_purpose', $order->total->amount_minor));
+    [$invoice] = ($this->records)('invoices');
+
+    expect([$above->code, $none])->toBe(['AZOHO_POLICY_VOUCHER_UNPLACED', []])
+        ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::SUCCEEDED, ''])
+        ->and([$invoice['total'], $invoice['balance'], $invoice['status'], $invoice['tax_total']])->toEqual([$order->total->amount_minor / 100, 0.0, 'paid', 0.0])
+        ->and($gross ? $order->total->toDecimalString() : azohoTotalByDocument($invoice))->toBe($order->total->toDecimalString())
+        ->and((float) DB::table('azoho_documents')->value('drift_amount'))->toBe(0.0);
+})->with(['gross prices' => true, 'net prices' => false])->with(['a cent below' => -1, 'a cent above' => 1, 'two cents above' => 2]);
+
+it('leaves the lines and the adjustment of an order that a card pays in part as they were', function (string $kind, bool $twoTaxes, int $gap, array $lines) {
+    ($this->promotionalItem)();
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $twoTaxes && ($this->map)(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_id' => '9000000000112']);
+    $this->shop = azohoShop([azohoCoveredOrder(true, $twoTaxes, $gap)]);
+
+    expect(($this->deliver)(($this->card)($kind, 1001))->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(static fn (array $line) => array_slice($line, 1), ($this->extra)()))->toEqual($lines)
+        ->and(($this->records)('invoices')[0]['adjustment'])->toEqual($gap / 100);
+})->with([
+    'a discount' => ['promotional', false, 2, [[-10.01, '9000000000111']]],
+    'a discount, below' => ['promotional', false, -2, [[-10.01, '9000000000111']]],
+    'a discount, two taxes' => ['promotional', true, 2, [[-8.14, '9000000000111'], [-1.87, '9000000000112']]],
+    'a single-purpose card' => ['single_purpose', false, 2, [[-10.01, '9000000000111'], [10.01, '9000000000114']]],
+    'a single-purpose card, below' => ['single_purpose', false, -2, [[-10.01, '9000000000111'], [10.01, '9000000000114']]],
+]);
+
+it('takes a card a cent short of the order into the rounding only as far as it reaches', function () {
+    ($this->promotionalItem)();
+    $this->shop = azohoShop([azohoCoveredOrder(true, false, 2)]);
+    ($this->deliver)(($this->card)('promotional', 12301));
+    [$invoice] = ($this->records)('invoices');
+
+    expect([$invoice['total'], $invoice['adjustment'], $invoice['tax_total'], ($this->extra)()[0][1]])->toEqual([0.01, 0.01, 0.0, -123.0]);
+});
+
+it('does not rewrite the invoice of a covered order when its deliveries run again', function (bool $gross) {
+    ($this->promotionalItem)();
+    $gross || ($this->netPrices)();
+    $order = azohoCoveredOrder($gross, false, 1);
+    $this->shop = azohoShop([$order]);
+    $card = ($this->card)('promotional', $order->total->amount_minor);
+    ($this->deliver)($card);
+    $sent = count($this->fake->writes('/books/v3/invoices'));
+    $again = [($this->deliver)($card)->kind, azohoDelivery($this->services, $this->shop)->order($this->id, azohoOrderEvent())->kind];
+
+    expect($again)->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and(count($this->fake->writes('/books/v3/invoices')))->toBe($sent)
+        ->and(DB::table(ReconciliationQueries::RECORDS)->whereNotNull('review_code')->count())->toBe(0);
+})->with(['gross prices' => true, 'net prices' => false]);
+
+it('lets a single-purpose card pay the rounding above its goods, also beside goods of another tax', function (int $minor, bool $fits) {
+    ($this->singleItem)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_id' => '9000000000112']);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX + ['sold_with_tax_id' => '9000000000111']);
+    $this->shop = azohoShop([azohoCoveredOrder(true, true, 2)]);
+
+    expect(($this->deliver)(($this->card)('single_purpose', $minor))->code)->toBe($fits ? '' : 'AZOHO_POLICY_VOUCHER_UNPLACED')
+        ->and(array_column(($this->records)('invoices'), 'total'))->toEqual($fits ? [123.02] : [])
+        ->and($fits ? array_column(($this->extra)(), 1) : [])->toEqual($fits ? [-100.0, 100.0] : []);
+})->with(['the rounding' => [10002, true], 'more' => [10003, false]]);
+
+it('covers an order with a promotional and a single-purpose card to the cent', function (bool $gross, int $gap, int $more, bool $fits) {
+    ($this->promotionalItem)();
+    ($this->singleItem)();
+    $gross || ($this->netPrices)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $order = azohoCoveredOrder($gross, false, $gap);
+    $this->shop = azohoShop([$order]);
+    $left = $order->total->amount_minor - 2000;
+    $promotional = ($this->card)('promotional', 2000, 'use-2');
+    $single = ($this->deliver)(($this->card)('single_purpose', $left + $more));
+    $fits && ($this->deliver)($promotional);
+
+    expect($single->code)->toBe($fits ? '' : 'AZOHO_POLICY_VOUCHER_UNPLACED')
+        // With net prices and the tax rounded by line, two cards on the same lines may leave a cent, which is within the tolerance.
+        ->and(array_map(static fn (array $invoice) => $gross ? $invoice['total'] : (float) azohoTotalByDocument($invoice), ($this->records)('invoices')))->toEqual($fits ? [$left / 100] : [])
+        ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
+})->with(['gross prices' => true, 'net prices' => false])->with([[-1, 0, true], [-1, 1, false], [2, 0, true], [2, 1, false]]);

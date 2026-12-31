@@ -69,6 +69,12 @@ An order with no tax, or 0 %, on every line, delivery and adjustment line includ
 item and tax need no mapping for it. The card must still have paid no more than the order costs, or the order waits
 (`AZOHO_POLICY_VOUCHER_UNPLACED`).
 
+A card can pay what the order costs, to the cent, and no more. When rounding leaves cents between the lines and the order total, a
+promotional card that covers the lines takes those cents off the invoice's rounding adjustment, not off a taxed line; a single-purpose card
+pays them as money without a tax to leave out. With net prices, a card that covers such an order takes the lines off one by one where their
+taxes round differently than the tax of their sum, so nothing is left whichever way your Zoho organization rounds. When a promotional and a
+single-purpose card cover an order with net prices together, a cent may stay due.
+
 A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery and the
 [adjustment line](invoices.md) included. aZoho does not know which lines of an order sell a gift card, so such a line takes part,
 too. An adjustment line that raises the order with a tax of its own is one more tax of the order: a single-purpose card then needs

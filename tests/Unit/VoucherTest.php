@@ -857,3 +857,25 @@ it('does not pass over a card in another currency that was used after the invoic
         ->and(($this->records)('customerpayments'))->toBe([])
         ->and($kind === 'unknown' ? ($this->deliver)($back, ['refund' => ['export' => 'auto']])->code : ($this->deliver)($card)->receipt['payment']['skipped'] ?? null)->toBe($kind === 'unknown' ? 'AZOHO_POLICY_VOUCHER_CURRENCY' : 'voucher_discount');
 })->with(['promotional', 'unknown']);
+
+it('gives an order with net prices that adds up as before one line for the card that covers it', function () {
+    ($this->promotionalItem)();
+    ($this->netPrices)();
+    $this->shop = azohoShop([azohoCoveredOrder(false, false, 0)]);
+    ($this->deliver)(($this->card)('promotional', 12299));
+    [$invoice] = ($this->records)('invoices');
+
+    // Rounded by line, as here, Zoho's tax of the goods is a cent above the one of their sum.
+    expect(($this->extra)())->toEqual([['Promotional gift card', -99.99, '9000000000111']])
+        ->and([azohoTotalByDocument($invoice), $invoice['total']])->toEqual(['0.00', 0.01])
+        ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
+});
+
+it('leaves a card that only pays, in another currency than an issued invoice, to the check of the payment', function () {
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    $this->shop = azohoShop([azohoCrownOrder()]);
+    azohoInvoices($this->services, $this->shop)['exporter']->export($this->shop->orders['813'], $this->connection, 'on_order');
+    $outcome = ($this->deliver)(($this->card)('multi_purpose', 2000));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_PAYMENT_CURRENCY_MISMATCH'])->and(($this->records)('customerpayments'))->toBe([]);
+});

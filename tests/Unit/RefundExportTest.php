@@ -5,6 +5,7 @@
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\LinkingConnectionSource;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\LegalDocument;
@@ -608,7 +609,8 @@ it('never credits more than the invoice', function (Closure $before, string $kin
         ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
         $notes = &azohoBooksRecords($t->fake, 'creditnotes');
         $notes[array_key_first($notes)]['status'] = 'void';
-    }, DeliveryOutcome::SUCCEEDED],
+        // Before aFina 0.1.84 the ledger cannot withdraw a correction, so the voided credit note keeps its room (docs/refunds.md).
+    }, ...(method_exists(CorrectionLedger::class, 'withdraw') ? [DeliveryOutcome::SUCCEEDED] : [DeliveryOutcome::PARKED, 'AZOHO_REFUND_LEDGER_REFUSED'])],
     'credits were applied by hand' => [function ($t) {
         $invoices = &azohoBooksRecords($t->fake, 'invoices');
         $invoices[array_key_first($invoices)]['credits_applied'] = 63.01;

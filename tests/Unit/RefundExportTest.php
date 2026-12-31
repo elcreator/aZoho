@@ -11,9 +11,11 @@ use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\EventValidator;
+use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -274,6 +276,21 @@ it('lets two refunds at once give back no more than was paid', function () {
         ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_REFUND_UNPAID'])
         ->and(array_column(($this->records)('creditnote_refunds'), 'amount'))->toBe([20.0]);
 });
+
+it('finds the money the shop keeps behind more failed attempts than one page of payments holds', function (int $kept, string $code) {
+    ($this->partlyPaid)(5000, ['status' => 9]);
+    azohoShopPayment(5000, 5000 - $kept);
+    $failed = array_map(fn (int $i) => ['uuid' => IntegrationEvent::newId(), 'connection_id' => 'shop', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce',
+        'order_local_type' => 'order', 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => 5000, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'failed',
+        'create_operation_key' => "failed-{$i}"], range(1, PaymentQueries::MAX_LIMIT + 1));
+
+    foreach (array_chunk($failed, 40) as $rows) {
+        DB::table('afina_payments')->insert($rows);
+    }
+
+    expect(($this->refund)(azohoRefund(5000))->code)->toBe($code)
+        ->and(($this->sent)())->toBe($code === '' ? [1, 1, 1] : [0, 0, 0]);
+})->with(['a cent is kept' => [1, 'AZOHO_POLICY_REFUND_UNPAID'], 'all went back' => [0, '']]);
 
 it('makes no credit note of a partly paid invoice that could not be refunded for a missing mapping', function (string $domain, string $code) {
     ($this->partlyPaid)(5000, ['status' => 9]);

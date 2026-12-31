@@ -7,7 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 **A gift card that covers a whole order is right to the cent.** When rounding left cents between the lines and the order total, a card for the whole
 order was refused (`AZOHO_POLICY_VOUCHER_UNPLACED`), or one worth a few cents more was accepted. A card may now pay exactly what the order costs, and the
-invoice adds up to it. Orders without a gift card, and those a card pays in part, get the same invoice as before.
+invoice of an order above its lines adds up to it. Every order that was invoiced before gets the same invoice, except with a card worth more than the order.
 See [Gift cards used to pay](docs/payments.md#gift-cards-used-to-pay).
 
 **A gift card in another currency than its order has a message of its own**, `AZOHO_POLICY_VOUCHER_CURRENCY`. Until now it was reported as a card of

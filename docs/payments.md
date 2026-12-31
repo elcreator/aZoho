@@ -71,13 +71,12 @@ item and tax need no mapping for it. The card must still have paid no more than 
 
 A card can pay what the order costs, to the cent, and no more. When rounding leaves cents between the lines and the order total, a
 promotional card that covers the lines takes those cents off the invoice's rounding adjustment, not off a taxed line; a single-purpose card
-pays them as money without a tax to leave out. With net prices, a card that covers such an order takes the lines off one by one where their
-taxes round differently than the tax of their sum, so nothing is left whichever way your Zoho organization rounds. With net prices and a Zoho
-organization that rounds the tax by line, a cent may still stay due when the order total is the one rounded by sum, or when a promotional and a
-single-purpose card cover the order together.
-When a promotional card is worth more than net-price lines but less than the order, the cents it leaves become the invoice's adjustment, so the
-customer can still pay them. With prices that include tax and an order total a few cents below its lines, a few cents of tax may stay on the invoice of 0.00: such invoices
-are kept as they were always made, so that those issued before still agree with Zoho.
+pays them as money without a tax to leave out. With net prices, a card worth more than the lines takes them off one by one where their taxes
+round differently than the tax of their sum, so nothing is left whichever way your Zoho organization rounds. When a promotional card is worth
+more than net-price lines but less than the order, the cents it leaves become the invoice's adjustment, so the customer can still pay them.
+
+When the order total equals its lines or is a few cents below them, the invoice is made as in earlier versions, so that invoices issued before
+still agree with Zoho. A cent or two may then stay due, or stay as tax on an invoice of 0.00, within the rounding tolerance.
 
 A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery and the
 [adjustment line](invoices.md) included. aZoho does not know which lines of an order sell a gift card, so such a line takes part,

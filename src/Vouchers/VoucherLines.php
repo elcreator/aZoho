@@ -89,7 +89,8 @@ final class VoucherLines
             $over = max(0, $promotional - $costs);
             $rest -= $promotional;
 
-            if (!$inclusive && $rounding !== 0 && ($rest === 0 || $over > 0) && min(array_column($groups, 'gross')) >= 0) {
+            // Only for a card worth more than the lines: any other keeps the lines its invoice always had, or issued invoices would seem changed.
+            if (!$inclusive && $over > 0 && min(array_column($groups, 'gross')) >= 0) {
                 foreach ($groups as $i => $group) {
                     $whole(self::PROMOTIONAL_ITEM, $group);
                     $groups[$i]['gross'] = 0;
@@ -136,7 +137,8 @@ final class VoucherLines
 
         $taxed = min($single, $paid[0]['gross']);
 
-        if (!$inclusive && $rounding !== 0 && ($single === $rest || $single > $taxed)) {
+        // As above: only a card worth more than these goods.
+        if (!$inclusive && $single > $taxed) {
             $whole(self::SINGLE_PURPOSE_ITEM, $paid[0]);
         } else {
             $line(self::SINGLE_PURPOSE_ITEM, -$taxed, $paid[0]);

@@ -696,7 +696,12 @@ it('lets a promotional card cover an order to the cent whatever rounding leaves,
         ->and([$invoice['total'], $invoice['balance'], $invoice['tax_total']])->toEqual([0.0, 0.0, 0.0])
         ->and($gross ? '0.00' : azohoTotalByDocument($invoice))->toBe('0.00')
         ->and((float) DB::table('azoho_documents')->value('drift_amount'))->toBe(0.0);
-})->with(['gross prices' => true, 'net prices' => false])->with(['one tax' => false, 'two taxes' => true])->with(['a cent below' => -1, 'a cent above' => 1, 'two cents above' => 2]);
+})->with([
+    'gross, one tax, a cent below' => [true, false, -1], 'gross, one tax, a cent above' => [true, false, 1], 'gross, one tax, two cents above' => [true, false, 2],
+    'gross, two taxes, a cent below' => [true, true, -1], 'gross, two taxes, a cent above' => [true, true, 1], 'gross, two taxes, two cents above' => [true, true, 2],
+    'net, one tax, a cent above' => [false, false, 1], 'net, one tax, two cents above' => [false, false, 2],
+    'net, two taxes, a cent above' => [false, true, 1], 'net, two taxes, two cents above' => [false, true, 2],
+]);
 
 it('lets a single-purpose card pay an order to the cent whatever rounding leaves, and no more', function (bool $gross, int $gap) {
     ($this->singleItem)();
@@ -716,7 +721,27 @@ it('lets a single-purpose card pay an order to the cent whatever rounding leaves
         ->and([$invoice['total'], $invoice['balance'], $invoice['status'], $invoice['tax_total']])->toEqual([$order->total->amount_minor / 100, 0.0, 'paid', 0.0])
         ->and($gross ? $order->total->toDecimalString() : azohoTotalByDocument($invoice))->toBe($order->total->toDecimalString())
         ->and((float) DB::table('azoho_documents')->value('drift_amount'))->toBe(0.0);
-})->with(['gross prices' => true, 'net prices' => false])->with(['a cent below' => -1, 'a cent above' => 1, 'two cents above' => 2]);
+})->with(['gross, a cent below' => [true, -1], 'gross, a cent above' => [true, 1], 'gross, two cents above' => [true, 2], 'net, a cent above' => [false, 1], 'net, two cents above' => [false, 2]]);
+
+// Invoices like these were issued before cards were placed to the cent: other lines now would make them look changed.
+it('keeps the lines of a card that covers a net-price order below its lines', function (string $kind, bool $twoTaxes, array $lines) {
+    ($this->promotionalItem)();
+    ($this->singleItem)();
+    ($this->netPrices)();
+    ($this->map)(MappingDomains::VOUCHER_ACCOUNT, '*', AZOHO_LIABILITY);
+    ($this->map)(MappingDomains::TAX_CODE, VoucherLines::TAX_KEY, AZOHO_ZERO_TAX);
+    $twoTaxes && ($this->map)(MappingDomains::TAX, 'SK|*|b2c|shipping', ['tax_id' => '9000000000112', 'prices_include_tax' => false]);
+    $order = azohoCoveredOrder(false, $twoTaxes, -1);
+    $this->shop = azohoShop([$order]);
+
+    expect(($this->deliver)(($this->card)($kind, $order->total->amount_minor))->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(static fn (array $line) => array_slice($line, 1), ($this->extra)()))->toEqual($lines)
+        ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
+})->with([
+    'promotional' => ['promotional', false, [[-99.98, '9000000000111']]],
+    'promotional, two taxes' => ['promotional', true, [[-99.99, '9000000000111'], [-10.0, '9000000000112']]],
+    'single-purpose' => ['single_purpose', false, [[-99.98, '9000000000111'], [122.98, '9000000000114']]],
+]);
 
 it('leaves the lines and the adjustment of an order that a card pays in part as they were', function (string $kind, bool $twoTaxes, int $gap, array $lines) {
     ($this->promotionalItem)();
@@ -804,8 +829,8 @@ it('covers an order with a promotional and a single-purpose card to the cent', f
     $fits && ($this->deliver)($promotional);
 
     expect($single->code)->toBe($fits ? '' : 'AZOHO_POLICY_VOUCHER_UNPLACED')
-        // With net prices and the tax rounded by line, two cards on the same lines may leave a cent, which is within the tolerance.
-        ->and(array_map(static fn (array $invoice) => $gross ? $invoice['total'] : (float) azohoTotalByDocument($invoice), ($this->records)('invoices')))->toEqual($fits ? [$left / 100] : [])
+        // Net prices below the lines keep the lines they always had, which may leave a cent: that is within the tolerance.
+        ->and(array_map(static fn (array $invoice) => $gross ? $invoice['total'] : (float) azohoTotalByDocument($invoice), ($this->records)('invoices')))->toEqualWithDelta($fits ? [$left / 100] : [], !$gross && $gap < 0 ? 0.011 : 0.0001)
         ->and((bool) DB::table('azoho_documents')->value('drift_flag'))->toBeFalse();
 })->with(['gross prices' => true, 'net prices' => false])->with([[-1, 0, true], [-1, 1, false], [2, 0, true], [2, 1, false]]);
 

@@ -320,6 +320,23 @@ it('skips the credit note of a task still open, which waits for its comparison t
         ->and($unlinked['skipped']['task_open'])->toBe(1);
 });
 
+it('records the credit note that differed from a task dismissed since as one made for no task', function () {
+    ($this->refund)(azohoRefund(), $this->accountant);
+    $hand = azohoBackfillHandNote($this, 1, 'REFUND-f0c1d2e3-0000-4000-8000-000000000002');
+    ($this->poll)();
+    $tasks = azohoRefunds($this->services, $this->shop, $this->accountant)['accountant'];
+    $tasks->dismiss((int) DB::table(AccountantRefunds::TABLE)->value('id'), 'manager:9', 'Accountant', 'Only the shipping is credited');
+
+    expect(($this->run)()['skipped']['unread'])->toBe(1);
+
+    ($this->poll)();
+    $result = ($this->run)();
+
+    expect(array_column($result['notes'], 'outcome', 'creditnote_id'))->toBe([$hand => 'recorded'])
+        ->and($result['notes'][0]['made_by'])->toBe(CorrectionBackfill::MADE_BY_HAND)
+        ->and(DB::table(AccountantRefunds::TABLE)->value('status'))->toBe(AccountantRefunds::DISMISSED);
+});
+
 it('counts a credit note whose answer cannot be read and goes on, and stops when Zoho does not answer', function () {
     [$own, $hand] = ($this->seed)();
     $this->fake->inject(Fault::invalidJson(200), 'GET', '/books/v3/creditnotes/' . $own);

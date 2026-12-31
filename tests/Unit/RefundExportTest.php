@@ -918,6 +918,20 @@ it('makes no credit note and no task for a refund that only follows the accounti
         ->not->toBe(['skipped' => 'follows_accounting_service']);
 })->with(['auto', 'accountant', 'off']);
 
+it('asks Zoho only every hour while a stuck credit note holds the room, also right after another one was finished', function () {
+    $package = ['refund' => ['partial_mode' => 'single_line']];
+    ($this->map)(MappingDomains::ACCOUNT, 'refund_line', azohoRefundItem($this->services, $this->connection));
+    ($this->pay)(azohoCapture());
+    $this->fake->inject(Fault::timeout(), 'POST', '/books/v3/creditnotes');
+    ($this->refund)(azohoRefund(5000), $package);
+    $this->fake->advance(900);
+    $finished = ($this->refund)(azohoRefund(1000, ['fact_id' => 'finished']), $package);
+    $wait = ($this->refund)(azohoRefund(7000, ['fact_id' => 'last']), $package);
+
+    expect($finished->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$wait->kind, $wait->code, $wait->wakeAt?->format('H:i:s')])->toBe([DeliveryOutcome::PARKED, 'AZOHO_REFUND_CREDIT_NOTE_RUNNING', '11:15:00']);
+});
+
 it('lets a refund wait while aFina is not migrated and cannot tell whether it needs a credit note', function (string $mode) {
     if (!class_exists(MirroredRefunds::class)) {
         $this->markTestSkipped('This aFina does not tell such refunds.');

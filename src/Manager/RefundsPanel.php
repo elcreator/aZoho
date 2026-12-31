@@ -52,14 +52,14 @@ final class RefundsPanel
         $status = (string) ($filters['status'] ?? '');
         $statuses = match ($status) {
             'open' => AccountantRefunds::OPEN,
-            AccountantRefunds::WAITING, AccountantRefunds::DIFFERS, AccountantRefunds::MATCHED, AccountantRefunds::APPROVED => [$status],
+            AccountantRefunds::WAITING, AccountantRefunds::DIFFERS, AccountantRefunds::MATCHED, AccountantRefunds::APPROVED, AccountantRefunds::DISMISSED => [$status],
             default => [],
         };
         $page = self::page($filters);
         $rows = $this->tasks->list($wanted === '' ? null : $wanted, $statuses, ($page - 1) * self::PAGE, self::PAGE + 1, $q === '' ? null : $q);
         $choices = ['open' => Lang::get('refunds_open')];
 
-        foreach ([AccountantRefunds::WAITING, AccountantRefunds::DIFFERS, AccountantRefunds::MATCHED, AccountantRefunds::APPROVED] as $value) {
+        foreach ([AccountantRefunds::WAITING, AccountantRefunds::DIFFERS, AccountantRefunds::MATCHED, AccountantRefunds::APPROVED, AccountantRefunds::DISMISSED] as $value) {
             $choices[$value] = Lang::get('refunds_status_' . $value);
         }
 
@@ -90,6 +90,7 @@ final class RefundsPanel
             AccountantRefunds::LEDGER_RESERVED => self::t('refunds_ledger_reserved'),
             AccountantRefunds::LEDGER_NOT_RESERVED => self::t('refunds_ledger_not_reserved'),
             AccountantRefunds::LEDGER_REFUSED => self::t('refunds_ledger_refused', ['reason' => (string) $task->ledger_refusal]),
+            AccountantRefunds::LEDGER_RELEASING => self::t('refunds_ledger_releasing'),
             AccountantRefunds::LEDGER_RELEASED => self::t('refunds_ledger_released'),
             default => self::t('refunds_ledger_none'),
         };
@@ -113,7 +114,7 @@ final class RefundsPanel
 
     private function report(Connection $connection, object $task, bool $decide, Ui $ui): string
     {
-        $creditNote = $task->creditnote_id === null ? self::t('refunds_no_credit_note')
+        $creditNote = $task->creditnote_id === null ? ($task->creditnote_number === null ? self::t('refunds_no_credit_note') : self::e((string) $task->creditnote_number))
             : self::outside(ZohoLinks::creditNote($connection, (string) $task->creditnote_id), (string) ($task->creditnote_number ?: $task->creditnote_id));
         $html = '<p>' . self::link($ui->url(['view' => ZohoTab::REFUNDS, 'task' => null]), 'refunds_back') . '</p>'
             . '<h3>' . self::t('refunds_report_title', ['order' => (string) $task->local_id]) . '</h3>'
@@ -146,9 +147,20 @@ final class RefundsPanel
                 'user' => (string) ($task->approved_by_name ?: $task->approved_by), 'time' => $ui->time($task->approved_at . ' UTC')]) . ' ' . self::e((string) $task->approval_reason) . '</p>';
         }
 
+        if ($task->status === AccountantRefunds::DISMISSED) {
+            return $html . '<p>' . self::badge(self::t('refunds_status_dismissed'), '') . ' ' . self::t('refunds_approved_text', [
+                'user' => (string) ($task->dismissed_by_name ?: $task->dismissed_by), 'time' => $ui->time('@' . $task->dismissed_ts)]) . ' ' . self::e((string) $task->dismissal_reason) . '</p>';
+        }
+
         if ($decide && $task->creditnote_id !== null) {
             $html .= '<details class="af-act" open><summary>' . self::t('refunds_approve') . '</summary><p class="af-small">' . self::t('refunds_approve_help') . '</p>'
                 . self::post('refund-tasks/' . (int) $task->id . '/approve', '<label>' . self::t('orders_reason') . '<input type="text" name="reason" required maxlength="500"></label>', 'refunds_approve', $ui)
+                . '</details>';
+        }
+
+        if ($decide && in_array($task->status, AccountantRefunds::OPEN, true)) {
+            $html .= '<details class="af-act"><summary>' . self::t('refunds_dismiss') . '</summary><p class="af-small">' . self::t('refunds_dismiss_help') . '</p>'
+                . self::post('refund-tasks/' . (int) $task->id . '/dismiss', '<label>' . self::t('orders_reason') . '<input type="text" name="reason" required maxlength="500"></label>', 'refunds_dismiss', $ui)
                 . '</details>';
         }
 
@@ -172,6 +184,7 @@ final class RefundsPanel
         return self::badge(self::t('refunds_status_' . $task->status), match ($task->status) {
             AccountantRefunds::MATCHED, AccountantRefunds::APPROVED => 'is-ok',
             AccountantRefunds::DIFFERS => 'is-bad',
+            AccountantRefunds::DISMISSED => '',
             default => 'is-warn',
         });
     }

@@ -194,7 +194,7 @@ another currency than the order) or `azoho.difference.accepted` (accepted alread
 The refunds left to the accountant while `refund.export` is `accountant` ([how it works](refunds.md#your-accountant-makes-the-credit-notes)),
 newest first, with a filter by order and state: waits for the accountant, differs, fits, approved. *Reconciliation* opens one: what the
 credit note should be, the credit note found in Zoho, and each compared field with the refund's value, Zoho's and the result. Whoever has
-`azoho_credit_notes` approves it there with a reason, and can make tasks of the refunds skipped while refunds were off. The Orders view
+`azoho_credit_notes` approves it there with a reason, [dismisses](refunds.md#dismissing-a-task) a task that is to get no credit note, and can make tasks of the refunds skipped while refunds were off. The Orders view
 names the task on the invoice it is for.
 
 ## Sync log

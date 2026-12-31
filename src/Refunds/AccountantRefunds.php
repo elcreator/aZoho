@@ -25,6 +25,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aZoho\Connections\ZohoConnections;
 use Elcreator\aZoho\Delivery\Consumers;
 use Elcreator\aZoho\Exceptions\AZohoException;
@@ -41,6 +42,7 @@ use Elcreator\aZoho\Support\Clock;
 use Elcreator\aZoho\Support\Decimal;
 use Elcreator\aZoho\Support\Redactor;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
@@ -57,6 +59,8 @@ final class AccountantRefunds
     public const DIFFERS = 'differs';
     public const MATCHED = 'matched';
     public const APPROVED = 'approved';
+    /** A person said that no credit note is to be made for the refund. Nothing opens it again. */
+    public const DISMISSED = 'dismissed';
 
     /** Why a task lost its credit note: voided, or deleted in Zoho. */
     public const LOST_VOID = 'creditnote_void';
@@ -70,9 +74,16 @@ final class AccountantRefunds
     public const LEDGER_NOT_RESERVED = 'not_reserved';
     public const LEDGER_REFUSED = 'refused';
     public const LEDGER_RELEASED = 'released';
+    /** The task was dismissed and what it reserved is not taken back yet: the status check tries it again. */
+    public const LEDGER_RELEASING = 'releasing';
+
+    /** How many reservations of dismissed tasks one status check takes back. */
+    private const RELEASES = 20;
 
     public const FROM_REFUND = 'refund';
     public const FROM_BACKLOG = 'backlog';
+    /** aZoho's own credit note of the refund was voided or deleted in Zoho, and one made by hand took its place. */
+    public const FROM_REPLACED = 'replaced';
 
     /** Where the tasks made now come from. */
     private string $origin = self::FROM_REFUND;
@@ -200,6 +211,29 @@ final class AccountantRefunds
     }
 
     /**
+     * The task of a refund whose credit note aZoho made was voided or deleted in Zoho and replaced by hand: from now on the refund is the
+     * accountant's. The replacement takes the room of the voided one in aFina's correction ledger, in one lock where its lines are known.
+     *
+     * @param array<string, mixed> $values the columns that tell of the refund
+     */
+    public function replace(Connection $connection, string $refund, array $values): object
+    {
+        $now = $this->now();
+        $task = DB::transaction(function () use ($connection, $refund, $values, $now): object {
+            $made = DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'refund_key' => $refund, 'environment' => $connection->environment(),
+                'reference' => RefundExporter::reference($refund), 'origin' => self::FROM_REPLACED, 'status' => self::WAITING, 'created_at' => $now, 'updated_at' => $now] + $values);
+            $task = $this->forRefund($connection, $refund) ?? throw new \LogicException('The task of the refund was not stored.');
+            $made > 0 && $this->ask($connection, $task);
+
+            return $task;
+        });
+        $this->reserve($connection, $task, $this->voided($connection, (string) $task->invoice_id));
+        $this->withdrawVoided($connection, (string) $task->invoice_id);
+
+        return $this->find((int) $task->id);
+    }
+
+    /**
      * Why aZoho must not make the credit note of this refund itself: the accountant has it, or one made by hand may be it.
      *
      * @return array{task: int}|array{creditnote_id: string, number: string}|null
@@ -244,29 +278,44 @@ final class AccountantRefunds
      * the reconciliation is the one approved.
      *
      * @param array<string, mixed> $report of {@see CreditNoteReconciler::compare()}
+     * @return object|null the task; null when a person dismissed it while the credit note was read, which stands
      */
-    public function compared(Connection $connection, object $task, object $note, array $report): object
+    public function compared(Connection $connection, object $task, object $note, array $report): ?object
     {
-        // An approval holds only for the reconciliation that was approved.
-        $approved = $task->status === self::APPROVED && $task->approved_report !== null
-            && json_decode((string) $task->approved_report, true) === json_decode(json_encode($report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), true);
-        $status = $approved ? self::APPROVED : ($report['matched'] ? self::MATCHED : self::DIFFERS);
-        $now = $this->now();
+        // With its questions in one transaction under the lock dismiss() takes, so neither leaves the other's question open.
+        $task = DB::transaction(function () use ($connection, $task, $note, $report): ?object {
+            $task = DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first();
 
-        DB::table(self::TABLE)->where('id', $task->id)->update(['status' => $status, 'creditnote_id' => $note->creditnote_id, 'creditnote_number' => $note->number,
-            'report' => json_encode($report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'checked_at' => $now, 'updated_at' => $now]);
-        $this->notes($connection)->where('id', $note->id)->update(['task_id' => $task->id, 'updated_at' => $now]);
-        $task = $this->find((int) $task->id);
+            if ($task === null || $task->status === self::DISMISSED) {
+                return null;
+            }
 
-        if ($status === self::DIFFERS) {
-            $this->reviews->settled($connection, self::subject($task), 'The credit note was made in Zoho.', Reviews::CREDIT_NOTE_TASK);
-            $this->reviews->raise($connection, Reviews::CREDIT_NOTE_DIFFERS, self::subject($task), self::details($task) + ['creditnote_number' => (string) $note->number,
-                'differences' => implode(', ', $report['differences'])]);
+            // An approval holds only for the reconciliation that was approved.
+            $approved = $task->status === self::APPROVED && $task->approved_report !== null
+                && json_decode((string) $task->approved_report, true) === json_decode(json_encode($report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), true);
+            $now = $this->now();
 
+            DB::table(self::TABLE)->where('id', $task->id)->update(['status' => $approved ? self::APPROVED : ($report['matched'] ? self::MATCHED : self::DIFFERS),
+                'creditnote_id' => $note->creditnote_id, 'creditnote_number' => $note->number,
+                'report' => json_encode($report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'checked_at' => $now, 'updated_at' => $now]);
+            $this->notes($connection)->where('id', $note->id)->update(['task_id' => $task->id, 'updated_at' => $now]);
+            $task = $this->find((int) $task->id);
+
+            if ($task->status === self::DIFFERS) {
+                $this->reviews->settled($connection, self::subject($task), 'The credit note was made in Zoho.', Reviews::CREDIT_NOTE_TASK);
+                $this->reviews->raise($connection, Reviews::CREDIT_NOTE_DIFFERS, self::subject($task), self::details($task) + ['creditnote_number' => (string) $note->number,
+                    'differences' => implode(', ', $report['differences'])]);
+            } else {
+                $this->reviews->settled($connection, self::subject($task), 'The credit note made in Zoho fits the refund.');
+            }
+
+            return $task;
+        });
+
+        if ($task === null || $task->status === self::DIFFERS) {
             return $task;
         }
 
-        $this->reviews->settled($connection, self::subject($task), 'The credit note made in Zoho fits the refund.');
         $this->correct($connection, $task, $note, $this->register($connection, $task, $note));
         $this->onMatched !== null && ($this->onMatched)(self::source($task), (string) $task->local_id);
 
@@ -276,7 +325,8 @@ final class AccountantRefunds
     /**
      * The credit note no longer fits a task it closed, or is gone: the task waits again, also an approved one. Who approved it and why stay
      * in the `approved_*` columns and in the resolved review until a new approval. One voided or deleted in Zoho is cancelled in aFina's
-     * documents and withdrawn from its correction ledger, so another credit note found for the task can be recorded there.
+     * documents and withdrawn from its correction ledger, so another credit note found for the task can be recorded there. A task dismissed
+     * meanwhile stays dismissed.
      */
     public function lost(Connection $connection, object $task, string $why): void
     {
@@ -284,12 +334,112 @@ final class AccountantRefunds
             $this->withdraw($connection, $task, $why === self::LOST_VOID ? 'void' : 'deleted');
         }
 
-        DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
-        $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
-        $this->ask($connection, $this->find((int) $task->id), $why);
-        // Another credit note of the customer or the invoice that found no free task may be the one now.
+        DB::transaction(function () use ($connection, $task, $why): void {
+            $locked = DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first();
+
+            if ($locked === null || $locked->status === self::DISMISSED) {
+                return;
+            }
+
+            DB::table(self::TABLE)->where('id', $task->id)->update(['status' => self::WAITING, 'creditnote_id' => null, 'creditnote_number' => null, 'report' => null, 'updated_at' => $this->now()]);
+            $this->reviews->settled($connection, self::subject($task), 'The credit note no longer belongs to the refund.', Reviews::CREDIT_NOTE_DIFFERS);
+            $this->ask($connection, $this->find((int) $task->id), $why);
+            $this->readFreeAgain($connection, $task);
+        });
+    }
+
+    /** Another credit note of the customer or the invoice that found no task, or several, may find one now. */
+    private function readFreeAgain(Connection|string $connection, object $task): void
+    {
         $this->free($connection, $task)->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
             ->update(['state' => CreditNoteDiscovery::DUE, 'updated_at' => $this->now()]);
+    }
+
+    /**
+     * Ends a task with no credit note: a person says, and why, that none is to be made. What it reserved in aFina's correction ledger is
+     * free again; a refusal there leaves the dismissal as it is, and the status check tries again. Nothing is sent to Zoho. Nothing opens
+     * the task again: neither the refund delivered again nor a credit note found for it later, which a person is told of.
+     *
+     * @param string $actor `manager:<id>` of a signed-in person; an agent or a command is refused
+     * @throws ValidationException REASON_MISSING, TASK_PEOPLE_ONLY, or TASK_NOT_DISMISSIBLE for a task whose credit note fits or was
+     *     approved, or one dismissed before
+     */
+    public function dismiss(int $id, string $actor, ?string $name, string $reason): object
+    {
+        $reason = trim($reason);
+
+        if (preg_match('~^manager:([1-9]\d{0,9})$~D', $actor, $by) !== 1) {
+            throw new ValidationException(ValidationException::TASK_PEOPLE_ONLY, 'Only a signed-in person can dismiss a refund task.');
+        }
+
+        if ($reason === '') {
+            throw new ValidationException(ValidationException::REASON_MISSING, 'A reason is required to dismiss a refund task.');
+        }
+
+        $installed = $this->ledger?->installed() === true;
+        $task = DB::transaction(function () use ($id, $by, $name, $reason, $installed): object {
+            $task = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
+
+            if ($task === null || !in_array($task->status, self::OPEN, true)) {
+                throw new ValidationException(ValidationException::TASK_NOT_DISMISSIBLE, 'Only a task that waits for its credit note, or whose credit note differs, can be dismissed.');
+            }
+
+            $now = $this->now();
+            $connection = (string) $task->connection_id;
+            $reason = mb_substr(Redactor::text($reason, 500), 0, 500);
+            // A reservation another run is making is not on the task yet, so it is looked for as well.
+            $release = $task->ledger_state === self::LEDGER_RESERVED || ($task->ledger_state === null && $installed);
+            // Its credit note is another's now or nobody's; the number and the comparison stay to be seen.
+            DB::table(self::TABLE)->where('id', $id)->update(['status' => self::DISMISSED, 'creditnote_id' => null, 'dismissed_by' => (int) $by[1],
+                'dismissed_by_name' => $name === null ? null : mb_substr($name, 0, 100), 'dismissal_reason' => $reason, 'dismissed_ts' => $this->clock->now()->getTimestamp(),
+                'dismissed_zone' => class_exists(SiteDay::class) ? SiteDay::zone() : null, 'updated_at' => $now] + ($release ? ['ledger_state' => self::LEDGER_RELEASING] : []));
+            $this->notes($connection)->where('task_id', $id)->update(['task_id' => null, 'state' => CreditNoteDiscovery::DUE, 'updated_at' => $now]);
+            $this->readFreeAgain($connection, $task);
+            DB::table(Reviews::TABLE)->where(['connection_id' => $connection, 'subject_key' => self::subject($task), 'status' => Reviews::OPEN])
+                ->update(['status' => Reviews::DISMISSED, 'open_marker' => null, 'action' => 'dismissed', 'closed_by' => mb_substr($name ?? $by[0], 0, 64),
+                    'reason' => $reason, 'updated_at' => $now]);
+
+            return $this->find($id);
+        });
+
+        // Outside it, as aFina's correction ledger asks.
+        if ($task->ledger_state === self::LEDGER_RELEASING && ($connection = $this->connection($task)) !== null) {
+            $this->releaseDismissed($connection, $task);
+        }
+
+        return $this->find($id);
+    }
+
+    /** Takes back what dismissed tasks still hold in aFina's correction ledger; the ones that failed longest ago first. */
+    public function releaseAllDismissed(Connection $connection): void
+    {
+        if ($this->ledger?->installed() !== true) {
+            return;
+        }
+
+        foreach (DB::table(self::TABLE)->where(['connection_id' => $connection->id(), 'status' => self::DISMISSED, 'ledger_state' => self::LEDGER_RELEASING])
+            ->orderBy('updated_at')->orderBy('id')->limit(self::RELEASES)->get() as $task) {
+            $this->releaseDismissed($connection, $task);
+        }
+    }
+
+    private function releaseDismissed(Connection $connection, object $task): void
+    {
+        if ($this->ledger?->installed() !== true) {
+            return;
+        }
+
+        try {
+            // Nothing reserved any more: the reservation was issued with a credit note that differs since, or was never made. One that
+            // reserve() put on the task since it was read stays to be released.
+            $this->release($connection, $task)
+                || DB::table(self::TABLE)->where(['id' => $task->id, 'correction_id' => $task->correction_id])->update(['ledger_state' => null]);
+        } catch (CorrectionException|QueryException $e) {
+            $this->logger?->warning("aZoho: aFina's correction ledger kept the reservation of a dismissed refund task", ['task' => (int) $task->id,
+                'reason' => $e instanceof CorrectionException ? $e->reason : 'database']);
+        }
+
+        DB::table(self::TABLE)->where('id', $task->id)->update(['updated_at' => $this->now()]);
     }
 
     /**
@@ -310,7 +460,7 @@ final class AccountantRefunds
         [$task, $connection] = DB::connection()->transaction(function () use ($id, $userId, $name, $reason): array {
             $task = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
 
-            if ($task === null || $task->creditnote_id === null || $task->status === self::APPROVED) {
+            if ($task === null || $task->creditnote_id === null || in_array($task->status, [self::APPROVED, self::DISMISSED], true)) {
                 throw new ValidationException(ValidationException::TASK_NOT_APPROVABLE, 'Only a task with a credit note found in Zoho can be approved, and only once.');
             }
 
@@ -342,12 +492,7 @@ final class AccountantRefunds
     /** @return Connection|null the connection the credit note was recorded for; null when it is not there to be recorded */
     private function registerApproved(object $task): ?Connection
     {
-        try {
-            $connection = $this->connections?->get((string) $task->connection_id);
-        } catch (ConnectionException) {
-            $connection = null;
-        }
-
+        $connection = $this->connection($task);
         $note = $this->notes((string) $task->connection_id)->where('creditnote_id', $task->creditnote_id)->first();
 
         if ($connection === null || $note === null || in_array($note->status, [InvoiceDocuments::VOID, InvoiceDocuments::DELETED], true)) {
@@ -357,6 +502,16 @@ final class AccountantRefunds
         $this->register($connection, $task, $note);
 
         return $connection;
+    }
+
+    /** Null when it was removed. */
+    private function connection(object $task): ?Connection
+    {
+        try {
+            return $this->connections?->get((string) $task->connection_id);
+        } catch (ConnectionException) {
+            return null;
+        }
     }
 
     public function find(int $id): ?object
@@ -372,12 +527,31 @@ final class AccountantRefunds
     /** @return list<object> the tasks the credit note may belong to, the oldest first */
     public function candidates(Connection $connection, object $note): array
     {
-        return DB::table(self::TABLE)->where('connection_id', $connection->id())
+        return $this->near($connection, $note)->where('status', '!=', self::DISMISSED)
             // A task keeps the first credit note it was compared with until that one is gone.
             ->where(static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->whereIn('status', self::OPEN)->whereNull('creditnote_id'))->orWhere('creditnote_id', $note->creditnote_id))
+            ->get()->all();
+    }
+
+    /** @return list<object> the dismissed tasks the credit note may have been made for, the oldest first; it never belongs to them */
+    public function dismissed(Connection $connection, object $note): array
+    {
+        return $this->near($connection, $note)->where('status', self::DISMISSED)->get()->all();
+    }
+
+    private function near(Connection $connection, object $note): Builder
+    {
+        return DB::table(self::TABLE)->where('connection_id', $connection->id())
             ->where(static fn (Builder $q) => $q->where('reference', (string) $note->reference)->orWhereIn('invoice_id', self::invoicesOf($note))
                 ->orWhere('customer_id', (string) $note->customer_id))
-            ->orderBy('id')->get()->all();
+            ->orderBy('id');
+    }
+
+    /** Whether another credit note made by hand for no task has the customer, currency and amount of this one, so either may be meant. */
+    public function rival(Connection $connection, object $note): bool
+    {
+        return $this->notes($connection)->where('id', '!=', $note->id)->whereNull('task_id')->whereNotIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])
+            ->where(['customer_id' => $note->customer_id, 'currency' => $note->currency, 'total' => $note->total])->exists();
     }
 
     /** @return list<string> the invoices a stored credit note was made from or is applied to */
@@ -389,7 +563,7 @@ final class AccountantRefunds
     }
 
     /** The credit notes linked to no task that may be the one of this task: of its customer, made from its invoice or applied to it. */
-    private function free(Connection $connection, object $task): Builder
+    private function free(Connection|string $connection, object $task): Builder
     {
         return $this->notes($connection)->whereNull('task_id')->where(static fn (Builder $q) => $q->where('customer_id', $task->customer_id)
             ->orWhere('invoice_id', (string) $task->invoice_id)->orWhere('applied', 'like', '%' . json_encode((string) $task->invoice_id) . '%'));
@@ -623,13 +797,22 @@ final class AccountantRefunds
 
     /**
      * aFina's ids of the accountant's credit notes voided or deleted in Zoho that may correct the invoice: made from it, applied to it, or
-     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. The ledger tells which it counts for the invoice.
+     * of a customer of its refunds; each cancelled in aFina's documents when its task lost it. With them aZoho's own of the invoice, which
+     * one made by hand may have replaced. The ledger tells which it counts for the invoice.
      *
      * @return list<string>
      */
     public function voided(Connection $connection, string $invoiceId): array
     {
-        return array_values($this->cancelledOf($connection, $invoiceId, true));
+        $ids = array_values($this->cancelledOf($connection, $invoiceId, true));
+
+        foreach (DB::table(InvoiceDocuments::TABLE)->where(['connection_id' => $connection->id(), 'doc_type' => CreditNoteDocuments::TYPE, 'parent_zoho_id' => $invoiceId])
+            ->whereIn('status', [InvoiceDocuments::VOID, InvoiceDocuments::DELETED])->pluck('zoho_id') as $own) {
+            $document = (new DocumentQueries())->findByExternal(ZohoConnections::PROVIDER, $connection->id(), $connection->environment(), (string) $own);
+            $document?->status() === DocumentStatus::CANCELLED && $ids[] = $document->id;
+        }
+
+        return $ids;
     }
 
     /**
@@ -677,8 +860,10 @@ final class AccountantRefunds
      * to the accountant is blocked the same way. A refusal of the ledger is kept with the task and shown with it; the task stays
      * open. Done once per task: an invoice Zoho did not answer is read again only when the refund is delivered again. A task
      * the credit note poller matched meanwhile reserves nothing: its credit note is recorded from what it says.
+     *
+     * @param list<string> $voided aFina's ids of voided credit notes whose room it takes
      */
-    private function reserve(Connection $connection, object $task): void
+    private function reserve(Connection $connection, object $task, array $voided = []): void
     {
         $ledger = $this->ledger?->installed() === true ? $this->ledger : null;
         $original = $ledger === null || !self::reservable($task) ? null : LedgerCorrections::original($connection, (string) $task->invoice_id);
@@ -699,7 +884,7 @@ final class AccountantRefunds
                 return;
             }
 
-            $id = $rates === null ? null : $ledger->reserveBlocked($original, $key, $currency, $rates, 'refund');
+            $id = $rates === null ? null : $ledger->reserveBlocked($original, $key, $currency, $rates, 'refund', $ledger->standing($original, $voided));
             $update = ['ledger_state' => $id === null ? self::LEDGER_NOT_RESERVED : self::LEDGER_RESERVED, 'correction_id' => $id];
         } catch (CorrectionException $e) {
             $update = ['ledger_state' => self::LEDGER_REFUSED, 'ledger_refusal' => mb_substr($e->reason, 0, 64)];
@@ -713,12 +898,23 @@ final class AccountantRefunds
         }
 
         // Under the task's lock, which the poller's match waits for, so a task it closed gets no state or question of the reservation.
-        $kept = DB::transaction(function () use ($connection, $task, $update): bool {
+        $kept = DB::transaction(function () use ($connection, $task, $update, $rates): bool {
             $locked = DB::table(self::TABLE)->where('id', $task->id)->lockForUpdate()->first();
 
             if (!self::reservable($locked)) {
+                $id = $update['correction_id'] ?? null;
+
                 // A concurrent delivery of the refund stored the same reservation: it is the task's, so it is kept.
-                return ($update['correction_id'] ?? null) !== null && (string) ($locked->correction_id ?? '') === $update['correction_id'];
+                if ($id !== null && (string) ($locked->correction_id ?? '') === $id) {
+                    return true;
+                }
+
+                // Dismissed before this reservation was there to be released: marked, so a failure below is tried again by the status check.
+                if ($id !== null && $rates !== [] && $locked?->status === self::DISMISSED) {
+                    DB::table(self::TABLE)->where('id', $task->id)->update(['ledger_state' => self::LEDGER_RELEASING, 'correction_id' => $id]);
+                }
+
+                return false;
             }
 
             DB::table(self::TABLE)->where('id', $task->id)->update($update + ['updated_at' => $this->now()]);
@@ -727,9 +923,17 @@ final class AccountantRefunds
             return true;
         });
 
-        // Matched while the ledger reserved: what this call reserved is taken back unless the match issued it already
+        // Matched or dismissed while the ledger reserved: what this call reserved is taken back unless the match issued it already
         // or the task refers to it.
         if (!$kept && $rates !== [] && ($update['correction_id'] ?? null) !== null) {
+            $now = $this->find((int) $task->id);
+
+            if ($now?->status === self::DISMISSED) {
+                $this->releaseDismissed($connection, $now);
+
+                return;
+            }
+
             try {
                 $ledger->abandon($update['correction_id'], LedgerCorrections::TASK_MATCHED);
             } catch (CorrectionException $e) {
@@ -761,8 +965,8 @@ final class AccountantRefunds
 
     /**
      * The task ends with no credit note: what it reserved in aFina's correction ledger is free again, with `$reason` (a reason
-     * code, {@see LedgerCorrections::TASK_ENDED} by default). Nothing changes in Zoho, and the task itself stays as it is: nothing
-     * ends a task yet (no dismissal, no event of a refund taken back), so this is for the one that will.
+     * code, {@see LedgerCorrections::TASK_ENDED} by default). Nothing changes in Zoho, and the task itself stays as it is: it is
+     * ended by {@see self::dismiss()}.
      *
      * @throws ValidationException REASON_MISSING without a reason
      * @throws CorrectionException

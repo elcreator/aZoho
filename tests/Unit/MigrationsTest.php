@@ -283,3 +283,19 @@ it('adds what aFina was told about an invoice to an existing table, twice withou
     $told->down();
     expect(Schema::hasColumn('azoho_documents', 'mail_told'))->toBeFalse()->and(DB::table('azoho_documents')->count())->toBe(1);
 });
+
+it('adds who dismissed a refund task to an existing table, twice without harm, and takes it back', function () {
+    (require azohoPath('database/migrations/2026_12_21_100011_create_azoho_refund_tasks.php'))->up();
+    $migration = require azohoPath('database/migrations/2026_12_30_100001_refund_tasks_dismissed.php');
+    // A run that stopped after its first column.
+    Schema::table('azoho_refund_tasks', fn ($t) => $t->unsignedInteger('dismissed_by')->nullable());
+    $migration->up();
+    $migration->up();
+
+    expect(Schema::hasColumns('azoho_refund_tasks', ['dismissed_by', 'dismissed_by_name', 'dismissal_reason', 'dismissed_ts', 'dismissed_zone']))->toBeTrue();
+
+    $migration->down();
+    $migration->down();
+
+    expect(Schema::hasColumn('azoho_refund_tasks', 'dismissed_ts'))->toBeFalse()->and(Schema::hasColumn('azoho_refund_tasks', 'approved_at'))->toBeTrue();
+});

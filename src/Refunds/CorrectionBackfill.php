@@ -215,7 +215,7 @@ final class CorrectionBackfill
             return $result;
         }
 
-        if (in_array($row->state, [CreditNoteDiscovery::DUE, CreditNoteDiscovery::READING], true)) {
+        if (in_array($row->state, [CreditNoteDiscovery::DUE, CreditNoteDiscovery::READING, CreditNoteDiscovery::OLDER], true)) {
             // The status check has not compared it with the refunds yet: it may be a task's.
             return self::skip($result, 'unread');
         }

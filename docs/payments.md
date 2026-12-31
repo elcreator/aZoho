@@ -74,6 +74,7 @@ promotional card that covers the lines takes those cents off the invoice's round
 pays them as money without a tax to leave out. With net prices, a card worth more than the lines takes them off one by one where their taxes
 round differently than the tax of their sum, so nothing is left whichever way your Zoho organization rounds. When a promotional card is worth
 more than net-price lines but less than the order, the cents it leaves become the invoice's adjustment, so the customer can still pay them.
+When a promotional and a single-purpose card pay such an order together and your Zoho organization rounds the tax by line, a cent may stay due.
 
 When the order total equals its lines or is a few cents below them, the invoice is made as in earlier versions, so that invoices issued before
 still agree with Zoho. A cent or two may then stay due, or stay as tax on an invoice of 0.00, within the rounding tolerance.

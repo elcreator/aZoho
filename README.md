@@ -33,7 +33,7 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 
 - PHP 8.3+ with the `bcmath` extension
 - Evolution CMS 3.5.9+
-- the aFina kernel (`elcreator/afina`) 0.1.81+
+- the aFina kernel (`elcreator/afina`) 0.1.87+
 
 Optional, never required: sCommerce (the order source, through the aFina sCommerce adapter, needs PHP 8.4), sTask
 (task UI only) and eMCP (read-only tools for AI agents).

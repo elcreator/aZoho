@@ -37,6 +37,9 @@ final class PolicyException extends AZohoException
     /** A gift card paid and its treatment is not known: a person decides, and nothing of it goes to Zoho before. */
     public const VOUCHER_TREATMENT = 'azoho.policy.voucher_treatment';
 
+    /** A gift card paid in another currency than the order has. aZoho converts nothing, so no decision about its treatment helps. */
+    public const VOUCHER_CURRENCY = 'azoho.policy.voucher_currency';
+
     /** A promotional or single-purpose gift card was used after the invoice was issued, which aZoho never rewrites. */
     public const VOUCHER_INVOICED = 'azoho.policy.voucher_invoiced';
 

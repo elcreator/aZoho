@@ -16,6 +16,7 @@ use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aZoho\Delivery\PaymentsSubscriber;
 use Elcreator\aZoho\Mappings\MappingDomains;
 use Elcreator\aZoho\Mappings\Mappings;
+use Elcreator\aZoho\Payments\PaymentExporter;
 use Illuminate\Container\Container;
 
 /**
@@ -54,13 +55,16 @@ final class VoucherUses
         $payments = array_filter(self::payments($order, $connection->environment()),
             static fn (PaymentRecord $payment) => $payment->connectionId === '' && $payment->capturedMinor > $payment->refundedMinor);
         $captures = $this->captures($connection, array_values(array_map(static fn (PaymentRecord $payment) => $payment->id, $payments)));
-        $uses = $unknown = [];
+        $uses = $unknown = $foreign = [];
 
         foreach ($payments as $payment) {
             // No delivery: captured before the connection exported, and a plain payment as before.
             $treatment = array_key_exists($payment->id, $captures) ? $this->treatment($connection, $payment->id, $captures[$payment->id]) : null;
 
-            if ($treatment === self::UNKNOWN || ($treatment !== null && strcasecmp($payment->currency, $order->currency) !== 0)) {
+            // First: deciding the treatment of such a card would not help.
+            if ($treatment !== null && strcasecmp($payment->currency, $order->currency) !== 0) {
+                $foreign[] = $payment->id;
+            } elseif ($treatment === self::UNKNOWN) {
                 $unknown[] = $payment->id;
             } elseif (in_array($treatment, [self::PROMOTIONAL, self::SINGLE_PURPOSE], true)) {
                 $uses[$payment->id] = ['treatment' => $treatment, 'amount_minor' => $payment->capturedMinor - $payment->refundedMinor];
@@ -69,7 +73,15 @@ final class VoucherUses
 
         ksort($uses);
 
-        return new OrderVouchers($uses, $unknown);
+        return new OrderVouchers($uses, $unknown, $foreign);
+    }
+
+    /** @param list<OrderSnapshot> $orders those a capture or refund is about: whether one has another currency than its money */
+    public static function foreign(IntegrationEvent $event, array $orders): bool
+    {
+        $currency = PaymentExporter::amount($event)->currency;
+
+        return array_filter($orders, static fn (OrderSnapshot $order) => strcasecmp($order->currency, $currency) !== 0) !== [];
     }
 
     /** @return string|null the treatment of the payment a capture or refund is about; null for one that is no gift card with a treatment */

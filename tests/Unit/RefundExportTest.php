@@ -5,14 +5,17 @@
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\LinkingConnectionSource;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\EventValidator;
+use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aZoho\Connections\ZohoConnectionSource;
 use Elcreator\aZoho\Delivery\Consumers;
@@ -273,6 +276,21 @@ it('lets two refunds at once give back no more than was paid', function () {
         ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AZOHO_POLICY_REFUND_UNPAID'])
         ->and(array_column(($this->records)('creditnote_refunds'), 'amount'))->toBe([20.0]);
 });
+
+it('finds the money Zoho does not show behind more failed attempts than one page of payments holds', function (int $captured, string $code) {
+    ($this->partlyPaid)(5000, ['status' => 9]);
+    azohoShopPayment($captured, 5000);
+    $failed = array_map(fn (int $i) => ['uuid' => IntegrationEvent::newId(), 'connection_id' => 'shop', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce',
+        'order_local_type' => 'order', 'order_local_id' => '813', 'context' => '{}', 'amount_minor' => 5000, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'failed',
+        'create_operation_key' => "failed-{$i}"], range(1, PaymentQueries::MAX_LIMIT + 1));
+
+    foreach (array_chunk($failed, 40) as $rows) {
+        DB::table('afina_payments')->insert($rows);
+    }
+
+    expect(($this->refund)(azohoRefund(5000))->code)->toBe($code)
+        ->and(($this->sent)())->toBe($code === '' ? [1, 1, 1] : [0, 0, 0]);
+})->with(['a cent more was paid' => [5001, 'AZOHO_POLICY_REFUND_UNPAID'], 'Zoho shows all of it' => [5000, '']]);
 
 it('makes no credit note of a partly paid invoice that could not be refunded for a missing mapping', function (string $domain, string $code) {
     ($this->partlyPaid)(5000, ['status' => 9]);
@@ -608,7 +626,8 @@ it('never credits more than the invoice', function (Closure $before, string $kin
         ($t->refund)(azohoRefund(6301), ['refund' => ['partial_mode' => 'single_line']]);
         $notes = &azohoBooksRecords($t->fake, 'creditnotes');
         $notes[array_key_first($notes)]['status'] = 'void';
-    }, DeliveryOutcome::SUCCEEDED],
+        // Before aFina 0.1.84 the ledger cannot withdraw a correction, so the voided credit note keeps its room (docs/refunds.md).
+    }, ...(method_exists(CorrectionLedger::class, 'withdraw') ? [DeliveryOutcome::SUCCEEDED] : [DeliveryOutcome::PARKED, 'AZOHO_REFUND_LEDGER_REFUSED'])],
     'credits were applied by hand' => [function ($t) {
         $invoices = &azohoBooksRecords($t->fake, 'invoices');
         $invoices[array_key_first($invoices)]['credits_applied'] = 63.01;

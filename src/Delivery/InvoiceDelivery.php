@@ -199,7 +199,7 @@ final class InvoiceDelivery
         return $skipped !== null ? self::skipped($skipped)
             : $this->run($connectionId, $orders, fn (OrderSnapshot $order, Connection $connection): array => $this->unlessForeign($order, function () use ($connection, $event, $order): array {
                 $voucher = $this->payments->voucher($connection, $event);
-                $voucher === null || $this->payments->assertVoucher($event, $voucher);
+                $voucher === null || $this->payments->assertVoucher($event, $voucher, [$order]);
 
                 // Nobody paid the discount, so nothing of the invoice is given back with it.
                 return $voucher === VoucherUses::PROMOTIONAL ? ['skipped' => 'voucher_discount', 'order' => $order->localId] : $this->refunds->record($connection, $event, $order);
@@ -436,7 +436,7 @@ final class InvoiceDelivery
         try {
             if ($voucher !== null && array_filter($mine, fn (OrderSnapshot $order) => InvoiceExporter::exportable($order) || $this->exporter->reference($order, $connection) !== null) !== []) {
                 $this->askVoucher($connection, $payment, $voucher, $mine);
-                $this->payments->assertVoucher($payment, $voucher);
+                $this->payments->assertVoucher($payment, $voucher, $mine);
             }
 
             if ($this->payments->assertCustomers($connection, $payment, $mine)) {
@@ -452,14 +452,17 @@ final class InvoiceDelivery
     }
 
     /**
-     * Asks a person in aFina's Reviews how the gift card is treated, or closes the question once it is known.
+     * Asks a person in aFina's Reviews how the gift card is treated, or closes the question once it is known or no answer would help.
      *
      * @param list<OrderSnapshot> $orders
      */
     private function askVoucher(Connection $connection, IntegrationEvent $payment, string $voucher, array $orders): void
     {
-        if ($voucher !== VoucherUses::UNKNOWN) {
-            $this->reviews?->settled($connection, Reviews::voucher($payment->source_entity_id), 'The treatment is known.', Reviews::VOUCHER_TREATMENT);
+        $known = $voucher !== VoucherUses::UNKNOWN;
+
+        if ($known || VoucherUses::foreign($payment, $orders)) {
+            $this->reviews?->settled($connection, Reviews::voucher($payment->source_entity_id),
+                $known ? 'The treatment is known.' : 'The card paid in another currency than the order, so no treatment helps.', Reviews::VOUCHER_TREATMENT);
 
             return;
         }

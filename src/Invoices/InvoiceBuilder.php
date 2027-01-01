@@ -153,10 +153,16 @@ final class InvoiceBuilder
         }
 
         // After the check of the total: the order is right, its gift cards change what the invoice shows of it.
-        [$used, $untaxed] = (new VoucherLines($this->mappings, $this->taxes))->of($vouchers, $order, $connection, $parts, $inclusive, $precision);
+        [$used, $untaxed, $adjusts] = (new VoucherLines($this->mappings, $this->taxes))->of($vouchers, $order, $connection, $parts, $inclusive, $precision, $tolerance);
 
         foreach ($used as $row) {
             $lines[] = $this->extraLine($row['purpose'], $row['name'], $row['amount'], $row['tax'], $connection);
+        }
+
+        // A card that covers the lines pays the rounding, too: as part of its line it would lower their tax below zero.
+        if (Decimal::cmp($adjusts, '0') !== 0) {
+            $left = Decimal::round(Decimal::add(Decimal::of($document['adjustment'] ?? 0), $adjusts), $precision);
+            $document = Decimal::cmp($left, '0') === 0 ? array_diff_key($document, ['adjustment' => 1, 'adjustment_description' => 1]) : ['adjustment' => (float) $left] + $document;
         }
 
         $payload = array_filter([

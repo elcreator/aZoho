@@ -44,6 +44,15 @@ Install the Composer package into the Evolution CMS core next to aFina. The serv
 Laravel package discovery. Public defaults live in `config/aZoho.php`, merged under `cms.settings.aZoho`; override
 them in `core/custom/config/cms/settings/aZoho.php`. Every option is listed in the [Configuration reference](docs/configuration.md).
 
+```sh
+cd core
+php artisan package:installrequire elcreator/azoho "*"
+php artisan migrate
+```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
+
 Secrets never go into configuration files. OAuth client credentials come from the manager UI, the encrypted
 connection store or the environment variables `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET`.
 

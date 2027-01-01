@@ -89,9 +89,16 @@ final class PaymentExporter
         return $this->invoices->vouchers()->ofEvent($connection, $event);
     }
 
-    /** @throws PolicyException VOUCHER_TREATMENT */
-    public function assertVoucher(IntegrationEvent $event, string $voucher): void
+    /**
+     * @param list<OrderSnapshot> $orders what the event is about
+     * @throws PolicyException VOUCHER_TREATMENT, or VOUCHER_CURRENCY when no decision would help
+     */
+    public function assertVoucher(IntegrationEvent $event, string $voucher, array $orders): void
     {
+        if ($voucher === VoucherUses::UNKNOWN && VoucherUses::foreign($event, $orders)) {
+            throw new PolicyException(PolicyException::VOUCHER_CURRENCY, "Payment {$event->source_entity_id} was made with a gift card in another currency than its order.", ['payment_id' => $event->source_entity_id]);
+        }
+
         if ($voucher === VoucherUses::UNKNOWN) {
             throw new PolicyException(PolicyException::VOUCHER_TREATMENT, "Payment {$event->source_entity_id} was made with a gift card whose treatment is not known.", ['payment_id' => $event->source_entity_id]);
         }
@@ -153,7 +160,7 @@ final class PaymentExporter
     public function record(Connection $connection, IntegrationEvent $event, array $orders, array $left = [], array $foreign = []): array
     {
         $voucher = $this->voucher($connection, $event);
-        $voucher === null || $this->assertVoucher($event, $voucher);
+        $voucher === null || $this->assertVoucher($event, $voucher, $orders);
 
         if (in_array($voucher, [VoucherUses::PROMOTIONAL, VoucherUses::SINGLE_PURPOSE], true)) {
             foreach ($orders as $order) {

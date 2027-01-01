@@ -5,6 +5,17 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+**A gift card that covers a whole order is right to the cent.** When rounding left cents between the lines and the order total, a card for the whole
+order was refused (`AZOHO_POLICY_VOUCHER_UNPLACED`), or one worth a few cents more was accepted. A card may now pay exactly what the order costs, and the
+invoice of an order above its lines adds up to it. Every order that was invoiced before gets the same invoice, except with a card worth more than the order.
+See [Gift cards used to pay](docs/payments.md#gift-cards-used-to-pay).
+
+**A gift card in another currency than its order has a message of its own**, `AZOHO_POLICY_VOUCHER_CURRENCY`. Until now it was reported as a card of
+unknown treatment and sent you to Reviews, where no answer helped; such a question is no longer asked, and an open one closes at the next delivery.
+A promotional card in another currency, used after the invoice was issued, was skipped without a word and now waits, too. If you filter
+or alert on `AZOHO_POLICY_VOUCHER_TREATMENT`, add the new code.
+See [A card in another currency](docs/payments.md#a-card-in-another-currency-than-the-order).
+
 **A task for the accountant can be dismissed.** A refund that is to get no credit note no longer waits for ever: a person with the permission
 `azoho_credit_notes` dismisses its task on the Refunds view, with a reason. What it held in aFina's correction ledger is free again. Nothing is sent to
 Zoho, the refund delivered again makes no new task, and a credit note found for it later is reported with the name of the dismissed task. Agents and

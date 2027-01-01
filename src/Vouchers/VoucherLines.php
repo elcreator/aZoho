@@ -40,44 +40,83 @@ final class VoucherLines
 
     /**
      * @param list<array{tax: TaxDecision, amount: string}> $parts the lines, shipping and adjustment line of the order, as the document has its prices
-     * @return array{0: list<array{purpose: string, name: string, amount: string, tax: TaxDecision}>, 1: ?TaxDecision} the lines, and the mapped tax
+     * @param string $tolerance the largest gap between them and the order total that is rounding
+     * @return array{0: list<array{purpose: string, name: string, amount: string, tax: TaxDecision}>, 1: ?TaxDecision, 2: string} the lines, the mapped tax,
+     *         and what a promotional card worth more than the lines changes in the rounding adjustment: it pays a part of the one of gross prices;
+     *         net prices have none, so the cents it leaves unpaid become one
      * @throws AZohoException
      */
-    public function of(OrderVouchers $vouchers, OrderSnapshot $order, Connection $connection, array $parts, bool $inclusive, int $precision): array
+    public function of(OrderVouchers $vouchers, OrderSnapshot $order, Connection $connection, array $parts, bool $inclusive, int $precision, string $tolerance = '0'): array
     {
         $promotional = $vouchers->used(VoucherUses::PROMOTIONAL);
         $single = $vouchers->used(VoucherUses::SINGLE_PURPOSE);
 
         if ($promotional + $single === 0) {
-            return [[], null];
+            return [[], null, '0'];
         }
 
         $groups = $this->groups($parts, $order, $connection, $inclusive);
+        $costs = array_sum(array_column($groups, 'gross'));
+        $rounding = self::rounding($order, $costs, $tolerance, $precision);
+        // What the order costs, and what is left of it for the next card.
+        $rest = $costs + $rounding;
         $lines = [];
-        $line = static function (string $purpose, int $minor, array $group) use ($order, $inclusive, $precision, &$lines): void {
-            $gross = (new Money(abs($minor), $order->currency))->toDecimalString();
-            $amount = Decimal::round($inclusive || $group['rate'] === 0.0 ? $gross : bcdiv($gross, bcadd('1', bcdiv(Decimal::of($group['rate']), '100', 10), 10), 10), $precision);
-            $lines[] = ['purpose' => $purpose, 'name' => Lang::get('invoice_line_' . $purpose), 'amount' => ($minor < 0 ? '-' : '') . $amount, 'tax' => $group['tax']];
+        $add = static function (string $purpose, string $amount, TaxDecision $tax) use (&$lines): void {
+            $lines[] = ['purpose' => $purpose, 'name' => Lang::get('invoice_line_' . $purpose), 'amount' => $amount, 'tax' => $tax];
         };
+        $line = static function (string $purpose, int $minor, array $group) use ($order, $inclusive, $precision, $add): string {
+            $gross = (new Money(abs($minor), $order->currency))->toDecimalString();
+            $amount = Decimal::round($inclusive || $group['rate'] === 0.0 ? $gross : bcdiv($gross, self::factor($group['rate']), 10), $precision);
+            $add($purpose, ($minor < 0 ? '-' : '') . $amount, $group['tax']);
+
+            return $amount;
+        };
+        // Zoho adds the tax to net prices, so nothing is left of a group only when all of its net amount is taken off.
+        $whole = static function (string $purpose, array $group) use ($precision, $add): void {
+            foreach ($group['split'] ?? [$group['net']] as $net) {
+                Decimal::cmp($net, '0') === 0 || $add($purpose, Decimal::round(Decimal::sub('0', $net), $precision), $group['tax']);
+            }
+        };
+        $over = 0;
 
         if ($promotional > 0) {
             $this->assertItem(self::PROMOTIONAL_ITEM, $order, $connection);
 
-            foreach (self::shares($promotional, $groups, $order) as $i => $share) {
-                $share === 0 || $line(self::PROMOTIONAL_ITEM, -$share, $groups[$i]);
-                $groups[$i]['gross'] -= $share;
+            if ($promotional > $rest) {
+                throw self::unplaced($order, 'The promotional gift card is worth more than the order costs.');
+            }
+
+            $over = max(0, $promotional - $costs);
+            $rest -= $promotional;
+
+            // Only for a card worth more than the lines: any other keeps the lines its invoice always had, or issued invoices would seem changed.
+            if (!$inclusive && $over > 0 && min(array_column($groups, 'gross')) >= 0) {
+                foreach ($groups as $i => $group) {
+                    $whole(self::PROMOTIONAL_ITEM, $group);
+                    $groups[$i]['gross'] = 0;
+                }
+            } else {
+                foreach (self::shares($promotional - $over, $groups) as $i => $share) {
+                    if ($share !== 0) {
+                        $groups[$i]['net'] = Decimal::sub($groups[$i]['net'], $line(self::PROMOTIONAL_ITEM, -$share, $groups[$i]));
+                        $groups[$i]['split'] = null;
+                        $groups[$i]['gross'] -= $share;
+                    }
+                }
             }
         }
+
+        $adjusts = $over === 0 ? '0' : (new Money($inclusive ? -$over : $rest, $order->currency))->toDecimalString();
 
         $paid = array_values(array_filter($groups, static fn (array $group) => $group['gross'] > 0));
 
         if ($single === 0) {
-            return [$lines, null];
+            return [$lines, null, $adjusts];
         }
 
         // Without a tax there is none to leave out, but the card must still fit what the order costs.
         if (array_filter($paid, static fn (array $group) => $group['rate'] > 0.0) === []) {
-            return $single <= array_sum(array_column($groups, 'gross')) ? [$lines, null]
+            return $single <= $rest ? [$lines, null, $adjusts]
                 : throw self::unplaced($order, 'The single-purpose gift card paid more than the order costs.');
         }
 
@@ -86,27 +125,37 @@ final class VoucherLines
         // Goods without tax count, too: the card may have paid those.
         $paid = $soldWith === null ? $paid : array_values(array_filter($paid, static fn (array $group) => $group['tax']->taxId === $soldWith));
 
-        // A line below zero with another tax leaves the goods above what the order costs.
-        if (count($paid) !== 1 || $single > min($paid[0]['gross'], array_sum(array_column($groups, 'gross')))) {
+        // A line below zero with another tax leaves the goods above what the order costs. Cents of rounding above the goods have no tax to leave out.
+        if (count($paid) !== 1 || $single > min($paid[0]['gross'] + max(0, $rounding), $rest)) {
             throw self::unplaced($order, count($paid) === 1 ? 'The single-purpose gift card paid more than the order, or its lines with the card\'s tax, cost.'
                 : 'The order has lines with several taxes, or none with the tax the card was sold with, so which of them the single-purpose gift card paid is not known.');
         }
 
         if ($paid[0]['rate'] === 0.0) {
-            return [$lines, null];
+            return [$lines, null, $adjusts];
         }
 
-        $line(self::SINGLE_PURPOSE_ITEM, -$single, $paid[0]);
-        $line(self::SINGLE_PURPOSE_ITEM, $single, ['tax' => $untaxed, 'rate' => 0.0]);
+        $taxed = min($single, $paid[0]['gross']);
 
-        return [$lines, $untaxed];
+        // As above: only a card worth more than these goods.
+        if (!$inclusive && $single > $taxed) {
+            $whole(self::SINGLE_PURPOSE_ITEM, $paid[0]);
+        } else {
+            $line(self::SINGLE_PURPOSE_ITEM, -$taxed, $paid[0]);
+        }
+
+        // With net prices nothing else has the rounding; otherwise the adjustment keeps it.
+        $line(self::SINGLE_PURPOSE_ITEM, $inclusive ? $taxed : $single, ['tax' => $untaxed, 'rate' => 0.0]);
+
+        return [$lines, $untaxed, $adjusts];
     }
 
     /**
-     * What the order costs with tax, by the tax of its lines; the largest first.
+     * What the order costs with tax, by the tax of its lines; the largest first. `net` is the amount the document has, and `split` its
+     * lines when their taxes, rounded one by one, are not the tax of the sum: which of the two Zoho does is a setting there.
      *
      * @param list<array{tax: TaxDecision, amount: string}> $parts
-     * @return list<array{tax: TaxDecision, rate: float, gross: int}>
+     * @return list<array{tax: TaxDecision, rate: float, gross: int, net: string, split: ?list<string>}>
      */
     private function groups(array $parts, OrderSnapshot $order, Connection $connection, bool $inclusive): array
     {
@@ -114,13 +163,16 @@ final class VoucherLines
 
         foreach ($parts as ['tax' => $tax, 'amount' => $amount]) {
             $key = implode('|', [$tax->taxId, $tax->taxExemptionId, $tax->taxTreatmentCode]);
-            $groups[$key] ??= ['tax' => $tax, 'rate' => $this->rate($tax, $order, $connection), 'gross' => '0'];
-            $groups[$key]['gross'] = Decimal::add($groups[$key]['gross'], $amount);
+            $groups[$key] ??= ['tax' => $tax, 'rate' => $this->rate($tax, $order, $connection), 'net' => '0', 'split' => []];
+            $groups[$key]['net'] = Decimal::add($groups[$key]['net'], $amount);
+            $groups[$key]['split'][] = $amount;
         }
 
         foreach ($groups as $key => $group) {
-            $gross = $inclusive ? $group['gross'] : bcmul($group['gross'], bcadd('1', bcdiv(Decimal::of($group['rate']), '100', 10), 10), 10);
-            $groups[$key]['gross'] = (int) Minor::of(Decimal::round($gross, CurrencyTable::exponent($order->currency) ?? 2), $order->currency);
+            $gross = static fn (string $amount): int => (int) Minor::of(Decimal::round($inclusive ? $amount : bcmul($amount, self::factor($group['rate']), 10),
+                CurrencyTable::exponent($order->currency) ?? 2), $order->currency);
+            $groups[$key]['gross'] = $gross($group['net']);
+            $groups[$key]['split'] = array_sum(array_map($gross, $group['split'])) === $groups[$key]['gross'] ? null : $group['split'];
         }
 
         usort($groups, static fn (array $a, array $b) => $b['gross'] <=> $a['gross']);
@@ -128,14 +180,27 @@ final class VoucherLines
         return $groups;
     }
 
+    /** What the order total is above its lines, in minor units: they are rounded one by one. More than the tolerance is no rounding. */
+    private static function rounding(OrderSnapshot $order, int $costs, string $tolerance, int $precision): int
+    {
+        $gap = (int) Minor::of(Decimal::round($order->total->toDecimalString(), $precision), $order->currency) - $costs;
+
+        return Decimal::cmp((new Money(abs($gap), $order->currency))->toDecimalString(), $tolerance) <= 0 ? $gap : 0;
+    }
+
+    private static function factor(float $rate): string
+    {
+        return bcadd('1', bcdiv(Decimal::of($rate), '100', 10), 10);
+    }
+
     /**
-     * @param list<array{tax: TaxDecision, rate: float, gross: int}> $groups
+     * @param list<array{tax: TaxDecision, rate: float, gross: int, net: string, split: ?list<string>}> $groups
      * @return list<int> minor units, by group: together exactly the amount, none below zero or above what its group costs
      */
-    private static function shares(int $amount, array $groups, OrderSnapshot $order): array
+    private static function shares(int $amount, array $groups): array
     {
-        if ($amount > array_sum(array_column($groups, 'gross'))) {
-            throw self::unplaced($order, 'The promotional gift card is worth more than the order costs.');
+        if ($amount <= 0) {
+            return [];
         }
 
         // A group below zero takes no part, so it must not lower the base of the others either.

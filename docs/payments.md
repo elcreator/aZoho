@@ -69,6 +69,16 @@ An order with no tax, or 0 %, on every line, delivery and adjustment line includ
 item and tax need no mapping for it. The card must still have paid no more than the order costs, or the order waits
 (`AZOHO_POLICY_VOUCHER_UNPLACED`).
 
+A card can pay what the order costs, to the cent, and no more. When rounding leaves cents between the lines and the order total, a
+promotional card that covers the lines takes those cents off the invoice's rounding adjustment, not off a taxed line; a single-purpose card
+pays them as money without a tax to leave out. With net prices, a card worth more than the lines takes them off one by one where their taxes
+round differently than the tax of their sum, so nothing is left whichever way your Zoho organization rounds. When a promotional card is worth
+more than net-price lines but less than the order, the cents it leaves become the invoice's adjustment, so the customer can still pay them.
+When a promotional and a single-purpose card pay such an order together and your Zoho organization rounds the tax by line, a cent may stay due.
+
+When the order total equals its lines or is a few cents below them, the invoice is made as in earlier versions, so that invoices issued before
+still agree with Zoho. A cent or two may then stay due, or stay as tax on an invoice of 0.00, within the rounding tolerance.
+
 A promotional discount is shared between the taxes of the order in proportion to what is charged at each, delivery and the
 [adjustment line](invoices.md) included. aZoho does not know which lines of an order sell a gift card, so such a line takes part,
 too. An adjustment line that raises the order with a tax of its own is one more tax of the order: a single-purpose card then needs
@@ -104,11 +114,15 @@ for a person; the readiness check of the connection says so.
 
 ### A card in another currency than the order
 
-A card payment with a treatment, known or decided, whose currency is not the one of the order stops the order with the same
-`AZOHO_POLICY_VOUCHER_TREATMENT`: aZoho does not convert the amount. The message says that the treatment is not known, but no decision
-and no `azoho.voucher_treatment` mapping clears it, and Reviews asks nothing when the treatment is known. Compare the currency
-of the payment with the one of the order. If they differ, make the invoice and its payments in Zoho by hand with your accountant and ignore the waiting
-deliveries of the order and its payments.
+A card payment whose currency is not the one of the order stops the order with `AZOHO_POLICY_VOUCHER_CURRENCY`, whether its treatment is
+known or not: aZoho does not convert the amount, and no decision and no mapping changes that, so Reviews asks nothing. A question an earlier
+version opened for such a card closes by itself when the payment is delivered again; an answer given before that is kept as a mapping, and
+the deliveries then wait under this code. If the currency of the order was wrong, the deliveries go on once it is corrected in the shop.
+If both are right, make the invoice and its payments in Zoho by hand with your accountant and ignore the waiting deliveries of the order
+and its payments.
+
+An invoice that exists already is not changed by such a card; the payment waits under the same code, or under
+`AZOHO_PAYMENT_CURRENCY_MISMATCH` for a card that only pays.
 
 ### Refunds
 
@@ -128,7 +142,8 @@ It is parked in aFina's Deliveries with the reason:
 | --- | --- |
 | `AZOHO_PAYMENT_MODE_UNMAPPED`, `AZOHO_DEPOSIT_ACCOUNT_UNMAPPED` | a mapping is missing |
 | `AZOHO_VOUCHER_ACCOUNT_UNMAPPED`, `AZOHO_VOUCHER_ITEM_UNMAPPED`, `AZOHO_VOUCHER_TAX_UNMAPPED` | a mapping for [gift cards](#gift-cards-used-to-pay) is missing |
-| `AZOHO_POLICY_VOUCHER_TREATMENT` | a gift card paid the order and nobody has decided how it is treated, or it paid in [another currency](#a-card-in-another-currency-than-the-order) than the order |
+| `AZOHO_POLICY_VOUCHER_TREATMENT` | a gift card paid the order and nobody has decided how it is treated |
+| `AZOHO_POLICY_VOUCHER_CURRENCY` | a gift card paid in [another currency](#a-card-in-another-currency-than-the-order) than the order |
 | `AZOHO_POLICY_VOUCHER_INVOICED` | a gift card that changes the invoice was used after it was issued |
 | `AZOHO_POLICY_VOUCHER_UNPLACED` | the lines of a gift card cannot be told: a promotional card is worth more than the order; a single-purpose card paid more than the order, or than its lines with the card's tax, cost; several taxes fit, or no line has the `sold_with_tax_id` tax; the mapped tax is not 0 %; or the organization data has no rate of a Zoho tax |
 | `AZOHO_PAYMENT_INVOICE_MISSING` | the order has no invoice yet; the payment goes on once it has one |

@@ -59,7 +59,7 @@ the order never gets a second invoice; payments and other deliveries that wait f
   and with the item mapped as `azoho.account` `adjustment`. Ask your accountant first.
 - **Gift cards**: a promotional card that paid the order adds a discount line, a single-purpose card two lines that take the tax off its
   part ([Gift cards used to pay](payments.md#gift-cards-used-to-pay)). The order total is checked before them, and a card is measured
-  against what the order costs, the adjustment line included.
+  against what the order costs, the adjustment line and the rounding included.
 - **Number**: Zoho's own series (`zoho_auto`), or the shop's (`evo`) from `invoice.number_template`. Use the shop's
   only if nobody creates invoices in Zoho by hand. A number Zoho already has stops the export.
 - **Reference**: `invoice.reference_template`, the order number by default. Keep it unique per order: aZoho finds its

@@ -33,7 +33,7 @@ Zoho contacts and items, and taxed only by rules your accountant approves.
 
 - PHP 8.3+ with the `bcmath` extension
 - Evolution CMS 3.5.9+
-- the aFina kernel (`elcreator/afina`) 0.1.81+
+- the aFina kernel (`elcreator/afina`) 0.1.87+
 
 Optional, never required: sCommerce (the order source, through the aFina sCommerce adapter, needs PHP 8.4), sTask
 (task UI only) and eMCP (read-only tools for AI agents).
@@ -43,6 +43,15 @@ Optional, never required: sCommerce (the order source, through the aFina sCommer
 Install the Composer package into the Evolution CMS core next to aFina. The service provider registers itself through
 Laravel package discovery. Public defaults live in `config/aZoho.php`, merged under `cms.settings.aZoho`; override
 them in `core/custom/config/cms/settings/aZoho.php`. Every option is listed in the [Configuration reference](docs/configuration.md).
+
+```sh
+cd core
+php artisan package:installrequire elcreator/azoho "*"
+php artisan migrate
+```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 Secrets never go into configuration files. OAuth client credentials come from the manager UI, the encrypted
 connection store or the environment variables `AZOHO_CLIENT_ID` and `AZOHO_CLIENT_SECRET`.
